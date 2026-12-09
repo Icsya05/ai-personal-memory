@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS memories (
     updated_at TEXT NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
     deleted INTEGER NOT NULL DEFAULT 0,
+    superseded_by TEXT,
     UNIQUE (user_id, app, source_id)
 );
 CREATE INDEX IF NOT EXISTS memories_user ON memories(user_id, deleted);
@@ -88,6 +89,7 @@ def public(row):
     for field in ("user_id", "fingerprint", "deleted", "topic_key"):
         result.pop(field, None)
     result["readers"] = json.loads(result["readers"])
+    result["superseded"] = result.pop("superseded_by") is not None
     return result
 
 
@@ -106,6 +108,8 @@ class Store:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
             if "fact_key" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN fact_key TEXT")
+            if "superseded_by" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN superseded_by TEXT")
             topics.initialize(db, columns)
             index.initialize(db)
             index.initialize_vectors(db)
@@ -229,8 +233,24 @@ class Store:
             raise Problem(400, "topic or topic_id required", code="required_field", fields=("topic", "topic_id"))
         return topics.ensure(db, user, name)[1]
 
+    def mark_superseded(self, db, client, replaces, replacement):
+        old = db.execute("SELECT * FROM memories WHERE user_id=? AND id=? AND deleted=0",
+                         (client["user"], replaces["id"])).fetchone()
+        if old is None or (client["role"] != "owner" and old["app"] != client["app"]):
+            raise Problem(404, "memory to replace not found", code="not_found", fields=("replaces",))
+        if old["superseded_by"] is not None or old["version"] != replaces["version"]:
+            raise Problem(409, "memory to replace has changed", code="version_conflict", fields=("replaces",))
+        if (old["topic_id"] != replacement["topic_id"] or old["fact_key"] != replacement["fact_key"]
+                or old["subject"] != "self"):
+            raise Problem(400, "replacement must refer to the same personal fact and topic",
+                          code="conflicting_fields", fields=("replaces", "subject", "fact_key", "topic", "topic_id"))
+        if replacement["valid_until"] and replacement["valid_until"] < date.today().isoformat():
+            raise Problem(400, "replacement has already expired", code="invalid_range", fields=("valid_until",))
+        db.execute("UPDATE memories SET superseded_by=?, updated_at=?, version=version+1 WHERE id=?",
+                   (replacement["id"], replacement["updated_at"], old["id"]))
+
     def create(self, data, client):
-        unknown_fields = data.keys() - (FIELDS | {"source_id"})
+        unknown_fields = data.keys() - (FIELDS | {"source_id", "replaces"})
         if unknown_fields:
             raise Problem(400, "unknown memory field", code="unknown_field", fields=sorted(unknown_fields))
         record = self.clean(data, client["user"])
@@ -245,6 +265,19 @@ class Store:
         if record["fact_key"] is None:
             # Keep existing source fingerprints valid after adding this optional field.
             del fingerprint_fields["fact_key"]
+        replaces = None
+        if "replaces" in data:
+            ref = data["replaces"]
+            if (not isinstance(ref, dict) or ref.keys() != {"id", "version"}
+                    or type(ref["version"]) is not int or ref["version"] < 1
+                    or not isinstance(ref["id"], str) or not ref["id"].strip() or len(ref["id"]) > 64):
+                raise Problem(400, "replaces must contain a memory ID and positive integer version",
+                              code="invalid_value", fields=("replaces",))
+            if record["fact_key"] is None or record["subject"] != "self":
+                raise Problem(400, "replacement requires a personal fact", code="conflicting_fields",
+                              fields=("replaces", "fact_key", "subject"))
+            replaces = {"id": ref["id"].strip(), "version": ref["version"]}
+            fingerprint_fields["replaces"] = replaces
         fingerprint = hashlib.sha256(
             json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
@@ -260,6 +293,8 @@ class Store:
             record.update(topic=resolved["name"], topic_id=resolved["id"])
             record.update(id=uuid4().hex, user_id=key[0], app=key[1], source_id=key[2],
                           fingerprint=fingerprint, updated_at=now())
+            if replaces is not None:
+                self.mark_superseded(db, client, replaces, record)
             db.execute("""
                 INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,topic,topic_id,subject,kind,fact_key,
                                       readers,occurred_on,valid_until,updated_at)
@@ -285,7 +320,7 @@ class Store:
         statement = "SELECT * FROM memories WHERE user_id=? AND deleted=0"
         params = [client["user"]]
         if active:
-            statement += " AND (valid_until IS NULL OR valid_until>=?)"
+            statement += " AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until>=?)"
             params.append(date.today().isoformat())
         statement += " ORDER BY occurred_on DESC, updated_at DESC, id"
         with self.connection() as db:
@@ -336,7 +371,7 @@ class Store:
             if delete:
                 db.execute("""
                     UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL, topic_id=NULL,
-                        readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL,
+                        readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL, superseded_by=NULL,
                         updated_at=?, version=version+1 WHERE id=?
                 """, (now(), item_id))
                 index.clear_projection(db, item_id)

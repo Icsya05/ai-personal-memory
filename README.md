@@ -53,7 +53,7 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 | 操作 | 接口 | 行为 |
 | --- | --- | --- |
-| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`subject`、`occurred_on`，并提供 `topic` 或 `topic_id`。可选 `readers`、`kind`、`valid_until`。默认只向写入应用及本人可见。 |
+| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`subject`、`occurred_on`，并提供 `topic` 或 `topic_id`。可选 `readers`、`kind`、`valid_until`、`fact_key`、`replaces`。默认只向写入应用及本人可见。 |
 | 按当前需要找证据 | `POST /search` | 必填 `query`。可选 `topic` 或 `topic_id`，还可指定 `limit` 和 `task`。任务支持 `general`、`explain` 和 `plan`。结果含原文、应用、来源编号和命中原因。 |
 | 查回原文 | `GET /memories/{id}` | 按访问范围返回原文或 404。 |
 | 查看个人记录 | `GET /memories` | 仅本人。可看到已到期的历史记录。 |
@@ -79,6 +79,14 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 查询省略主题时，可以跨主题查找。关键词和混合查询还会识别查询原文中完整出现的已登记主题名或别名。
 
 如果两个应用已经各自建过主题，可以先用 `PATCH /memories/{id}` 把记录改到选定的主题编号，再删除空主题并登记它原来的名字为别名。
+
+## 明确更新一项个人事实
+
+用户明确更新了一项事实时，接入应用可以在 `POST /memories` 写入新原话，同时通过 `replaces` 提供旧记录的 `id` 和 `version`，例如 `{"replaces":{"id":"旧记录编号","version":1}}`。新旧记录须是同一主题、同一个 `fact_key`，并且都描述本人。应用只能替换自己写入的记录，本人可以更新自己名下的记录。
+
+新记录写入成功后，旧记录会标为 `superseded: true` 并退出主动检索和证据检查。获准者仍可以按编号查看旧原文。新记录按本次提交的 `readers` 授权。旧记录已经被替换或版本变化时，接口返回 `409`，便于应用重新读取后核对。已经到期的记录作为普通历史材料写入。删除新版后，旧版仍保留历史状态。
+
+如果应用只有一条不同的说法，暂时无法确认两条记录是否存在替换关系，可以照常写入。证据检查会把并存的不同原文标为 `ambiguous`，交给接入 AI 结合上下文处理。
 
 ## 可选的本地向量召回
 

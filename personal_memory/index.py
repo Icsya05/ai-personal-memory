@@ -58,7 +58,7 @@ def project(db, item_id, user, data, replace=False):
 
 
 def scope(client, day, topic, topic_id=None):
-    conditions = ["m.user_id=:user", "m.deleted=0", "m.subject='self'",
+    conditions = ["m.user_id=:user", "m.deleted=0", "m.subject='self'", "m.superseded_by IS NULL",
                   "(m.valid_until IS NULL OR m.valid_until>=:day)"]
     params = {"user": client["user"], "day": day}
     if client["role"] != "owner":

@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ class MemoryServiceTests(unittest.TestCase):
         self.path = Path(self.directory.name) / "memory.sqlite3"
         self.clients = {
             "writer-token": {"app": "notes", "user": "test", "role": "writer"},
+            "second-writer-token": {"app": "planner", "user": "test", "role": "writer"},
             "reader-token": {"app": "tutor", "user": "test", "role": "reader"},
             "owner-token": {"app": "owner", "user": "test", "role": "owner"},
             "other-token": {"app": "other", "user": "another", "role": "owner"},
@@ -271,6 +273,94 @@ class MemoryServiceTests(unittest.TestCase):
         self.assertEqual(self.check_coverage("社区值班", required_kinds=["time", "time"])[0], 400)
         self.assertEqual(self.check_coverage("社区值班", required_facts=["?"])[0], 400)
         self.assertEqual(self.check_coverage("社区值班")[0], 400)
+
+    def test_explicit_replacement_keeps_history_with_only_new_evidence_active(self):
+        fact = {"topic": "家庭账单", "fact_key": "electricity.paid_until"}
+        _, original = self.write("original", "账单原先交到六月底。", **fact)
+        replaces = {"id": original["id"], "version": original["version"]}
+        status, updated = self.write("update", "账单现在交到七月底。", replaces=replaces, **fact)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.write("update", "账单现在交到七月底。", replaces=replaces, **fact), (200, updated))
+
+        needs = {"required_facts": [fact["fact_key"]]}
+        report = self.check_coverage(fact["topic"], **needs)[1]
+        self.assertTrue(report["complete"])
+        self.assertEqual([row["id"] for row in report["requirements"][0]["evidence"]], [updated["id"]])
+        self.assertEqual([row["id"] for row in self.search("家庭账单", "general")], [updated["id"]])
+
+        self.stop(self.server, self.thread)
+        self.start(semantic=lambda query, passages: [1.0] * len(passages))
+        for strategy in ("semantic", "hybrid"):
+            _, found = self.request("POST", "/search", {"query": "家庭账单", "strategy": strategy},
+                                    token="reader-token")
+            self.assertEqual([row["id"] for row in found["evidence"]], [updated["id"]])
+
+        path = "/memories/" + original["id"]
+        status, history = self.request("GET", path, token="reader-token")
+        self.assertEqual(status, 200)
+        self.assertEqual(history["text"], original["text"])
+        self.assertTrue(history["superseded"])
+        self.assertEqual(self.request("PATCH", path, {"version": 1, "text": "旧版本修改"})[0], 409)
+
+        self.assertEqual(self.request("DELETE", "/memories/" + updated["id"], {"version": 1})[0], 200)
+        self.assertFalse(self.check_coverage(fact["topic"], **needs)[1]["complete"])
+        self.assertEqual(self.write("new-attempt", "拿旧版再写一次。", replaces=replaces, **fact)[0], 409)
+
+    def test_replacement_checks_authority_version_and_subject_of_the_fact(self):
+        fact = {"topic": "家庭账单", "fact_key": "electricity.paid_until"}
+        _, original = self.write("owned", "原先交到六月底。", **fact)
+        replaces = {"id": original["id"], "version": original["version"]}
+        data = {**fact, "replaces": replaces, "subject": "self", "source_id": "update",
+                "text": "现在交到七月底。", "occurred_on": "2026-12-09"}
+        for token in ("second-writer-token", "other-token"):
+            self.assertEqual(self.request("POST", "/memories", data, token=token)[0], 404)
+        for changes in ({"topic": "另一个住址"}, {"fact_key": "water.paid_until"}, {"subject": "other"}):
+            self.assertEqual(self.request("POST", "/memories", {**data, **changes}, token="writer-token")[0], 400)
+        status, invalid = self.request("POST", "/memories",
+                                       {**data, "occurred_on": "2000-01-01", "valid_until": "2000-02-01"},
+                                       token="writer-token")
+        self.assertEqual(status, 400)
+        self.assertEqual(invalid["issue"], {"code": "invalid_range", "fields": ["valid_until"]})
+        self.assertEqual(self.request("PATCH", "/memories/" + original["id"],
+                                      {"version": 1, "text": "六月底是旧账单。"})[0], 200)
+        self.assertEqual(self.request("POST", "/memories", data, token="writer-token")[0], 409)
+        self.assertEqual(len(self.request("GET", "/memories")[1]["memories"]), 1)
+
+    def test_replacement_visibility_uses_the_new_records_sharing_permissions(self):
+        fact = {"topic": "汇报安排", "fact_key": "presentation.venue"}
+        _, original = self.write("old", "汇报先定在东厅。", **fact)
+        payload = {**fact, "source_id": "new", "text": "汇报改到西厅。", "subject": "self",
+                   "occurred_on": "2026-12-09", "replaces": {"id": original["id"], "version": 1}}
+        status, updated = self.request("POST", "/memories", payload)
+        self.assertEqual(status, 201)
+        self.assertFalse(self.check_coverage(fact["topic"], required_facts=[fact["fact_key"]])[1]["complete"])
+        self.assertEqual(self.request("GET", "/memories/" + updated["id"], token="reader-token")[0], 404)
+        status, history = self.request("GET", "/memories/" + original["id"], token="reader-token")
+        self.assertEqual(status, 200)
+        self.assertTrue(history["superseded"])
+        self.assertNotIn(updated["id"], json.dumps(history))
+
+    def test_replacement_rolls_back_with_a_failed_write(self):
+        fact = {"topic": "通勤", "fact_key": "commute.preferred_station"}
+        _, original = self.write("original", "我从东门站出发。", **fact)
+        replaces = {"id": original["id"], "version": original["version"]}
+        with patch("personal_memory.store.index.update_vector", side_effect=ValueError("write failed")):
+            self.assertEqual(self.write("next", "改从西门站出发。", replaces=replaces, **fact)[0], 400)
+        self.assertEqual(self.request("GET", "/memories/" + original["id"])[1], original)
+        self.assertEqual(self.write("next", "改从西门站出发。", replaces=replaces, **fact)[0], 201)
+
+    def test_only_one_concurrent_write_can_replace_the_same_version(self):
+        fact = {"topic": "通勤", "fact_key": "commute.preferred_station"}
+        _, original = self.write("original", "我从东门站出发。", **fact)
+        replaces = {"id": original["id"], "version": original["version"]}
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(self.write, "update-a", "改从南门站出发。", replaces=replaces, **fact)
+            second = workers.submit(self.write, "update-b", "改从西门站出发。", replaces=replaces, **fact)
+            results = (first.result(), second.result())
+        self.assertEqual(sorted(status for status, _ in results), [201, 409])
+        winner = next(row for status, row in results if status == 201)
+        report = self.check_coverage(fact["topic"], required_facts=[fact["fact_key"]])[1]
+        self.assertEqual([row["id"] for row in report["requirements"][0]["evidence"]], [winner["id"]])
 
     def test_indexed_queries_bypass_full_memory_list_and_follow_edits(self):
         from unittest.mock import patch
