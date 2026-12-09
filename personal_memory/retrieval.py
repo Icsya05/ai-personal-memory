@@ -1,3 +1,4 @@
+import math
 import re
 
 from .store import Problem, choice, string
@@ -8,6 +9,7 @@ TASKS = {
     "explain": ("skill", "goal"),
     "plan": ("goal", "skill", "time", "constraint", "decision"),
 }
+STRATEGIES = ("keyword", "semantic", "hybrid")
 
 
 def terms(text):
@@ -15,39 +17,51 @@ def terms(text):
     return {part[i:i+2] for part in pieces for i in range(max(1, len(part)-1))}
 
 
-def search(records, data):
-    if data.keys() - {"query", "task", "topic", "limit"}:
+def search(records, data, semantic=None, semantic_threshold=0.87):
+    if data.keys() - {"query", "task", "topic", "limit", "strategy"}:
         raise Problem(400, "unknown search field")
-    query = string(data, "query", 2000).casefold()
+    query = string(data, "query", 2000)
     topic = string(data, "topic", 150).casefold() if "topic" in data else None
     task = choice(data, "task", TASKS, "general")
+    strategy = choice(data, "strategy", STRATEGIES, "keyword")
     limit = data.get("limit", 6)
     if type(limit) is not int or not 1 <= limit <= 20:
         raise Problem(400, "limit must be an integer between 1 and 20")
+    if strategy != "keyword" and semantic is None:
+        raise Problem(503, "semantic model not configured")
+
+    eligible = [row for row in records if row["subject"] == "self"
+                and (topic is None or topic == row["topic"].casefold())]
+    scores = [None] * len(eligible)
+    if eligible and strategy != "keyword":
+        passages = [f'{row["topic"]}。{row["text"]}' for row in eligible]
+        scores = semantic(query, passages)
+        if len(scores) != len(eligible) or not all(math.isfinite(score) for score in scores):
+            raise Problem(503, "semantic model returned invalid scores")
+
     query_terms = terms(query)
     candidates = []
-    for row in records:
-        if row["subject"] != "self":
-            continue
+    for row, similarity in zip(eligible, scores):
         candidate_topic = row["topic"].casefold()
-        if topic is not None and topic != candidate_topic:
+        same_topic = candidate_topic in query.casefold() or candidate_topic == topic
+        keyword_score = 3 * len(terms(candidate_topic) & query_terms) + len(terms(row["text"]) & query_terms)
+        lexical = strategy != "semantic" and (same_topic or keyword_score >= 2)
+        vector = similarity is not None and similarity >= semantic_threshold
+        if not lexical and not vector:
             continue
-        same_topic = candidate_topic in query or candidate_topic == topic
-        text_matches = len(terms(row["text"]) & query_terms)
-        score = 3 * len(terms(row["topic"]) & query_terms) + text_matches
-        if same_topic or score >= 2:
-            candidates.append((row, 100 * same_topic + score))
-    candidates.sort(key=lambda pair: -pair[1])
+        rank = (int(same_topic) if strategy != "semantic" else 0,
+                (min(keyword_score, 12) / 24 if lexical else 0)
+                + (0.5 + max(0, similarity - semantic_threshold) if vector else 0))
+        reason = "关键词与向量均命中" if lexical and vector else ("向量相近，请核对原文" if vector else "主题或原文命中")
+        candidates.append((rank, {**row, "reason": reason}))
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
 
     result = []
-    used = set()
-    for kind in TASKS[task]:
-        match = next((row for row, _ in candidates if row["kind"] == kind), None)
+    kinds = TASKS[task]
+    for kind in kinds:
+        match = next((row for _, row in candidates if row["kind"] == kind), None)
         if match:
-            result.append({**match, "reason": "当前任务需要此类信息，主题或原文与请求匹配"})
-            used.add(match["id"])
-    if task == "general" or len(used) < len(TASKS[task]):
-        for row, _ in candidates:
-            if row["id"] not in used and (task == "general" or row["kind"] == "unclassified"):
-                result.append({**row, "reason": "主题或原文匹配，请核对内容及适用范围"})
+            result.append(match)
+    if task == "general" or len(result) < len(kinds):
+        result.extend(row for _, row in candidates if task == "general" or row["kind"] == "unclassified")
     return result[:limit]

@@ -12,7 +12,7 @@ from .store import Problem, Store
 ROLES = {"reader", "writer", "owner"}
 
 
-def make_server(path, clients, port=8765):
+def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87):
     if not isinstance(clients, dict) or not clients:
         raise ValueError("configure at least one client")
     for token, client in clients.items():
@@ -60,7 +60,7 @@ def make_server(path, clients, port=8765):
                     return (201 if created else 200), memory
             if path == "/search" and method == "POST":
                 data = self.body()
-                result = search(store.list(client, active=True), data)
+                result = search(store.list(client, active=True), data, semantic, semantic_threshold)
                 return 200, {"evidence": result}
             if path.startswith("/memories/") and path.count("/") == 2:
                 item = path.rsplit("/", 1)[1]
@@ -102,9 +102,21 @@ def main():
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--clients", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--embedding-dir", type=Path)
+    parser.add_argument("--semantic-threshold", type=float, default=0.87)
     args = parser.parse_args()
+    if not 0 < args.semantic_threshold <= 1:
+        parser.error("--semantic-threshold must be in (0, 1]")
+    semantic = None
+    if args.embedding_dir:
+        from .embeddings import LocalE5
+
+        try:
+            semantic = LocalE5(args.embedding_dir)
+        except (ImportError, OSError) as error:
+            parser.error(f"cannot load embedding model: {error}")
     clients = json.loads(args.clients.read_text(encoding="utf-8-sig"))
-    with make_server(args.db, clients, args.port) as server:
+    with make_server(args.db, clients, args.port, semantic, args.semantic_threshold) as server:
         print(f"Personal memory service listening on http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

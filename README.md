@@ -2,7 +2,7 @@
 
 这是一个本地记忆服务。获准接入的应用可以共享带来源的个人经历。本人能检查原文、修改记录、收回共享权限或删除记录。
 
-当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。检索采用关键词与应用提交的类别。资料归纳、向量检索和生成最终答复属于后续工作。服务仅监听本机回环地址。
+当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。默认检索使用关键词和应用提交的类别。可选装本地向量模型，用来查措辞不同的经历。应用仍需核对检索证据并生成最终答复。服务仅监听本机回环地址。
 
 ## 运行演示
 
@@ -62,4 +62,21 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 `subject` 是记录所描述的主体，取 `self`、`other` 或 `assistant`。只有本人相关记录进入当前的主动检索。`kind` 支持 `skill`、`goal`、`time`、`constraint`、`experience`、`decision`、`preference` 和 `unclassified`。学习或计划所需类别缺失时，系统也会返回主题匹配、尚未归类的原文供应用检查。时间字段用 `YYYY-MM-DD`。设定 `valid_until` 的记录到期后会退出搜索，获准应用仍可凭编号查看历史原文。需要永久撤回该条记录的共享时，请更新其 `readers`。
 
-演示模拟了大三学生提到“空表跑崩了”但未被归类为能力证据的情形。真实试用需要进一步比较词面搜索、语义召回和模型生成质量。运行时的数据库、令牌和真实档案应保留在个人环境中，备份和导出副本由本人管理。
+演示模拟了大三学生提到“空表跑崩了”但未被归类为能力证据的情形。真实试用还需验证回答质量，以及对没有答案的请求能否稳妥处理。运行时的数据库、令牌和真实档案应保留在个人环境中，备份和导出副本由本人管理。
+
+## 可选的本地向量召回
+
+向量模型在本机 CPU 上运行。本节使用 Python 3.12 测试，基础服务继续支持前面的 Python 版本。
+
+```powershell
+python -m pip install -r requirements-semantic.txt
+New-Item -ItemType Directory -Force models/e5-small
+curl.exe -fL "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/model_qint8_avx512_vnni.onnx" -o models/e5-small/model.onnx
+curl.exe -fL "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/tokenizer.json" -o models/e5-small/tokenizer.json
+python -m personal_memory.api --db memory.sqlite3 --clients clients.json --embedding-dir models/e5-small
+python -X utf8 -m personal_memory.compare_retrieval models/e5-small
+```
+
+`POST /search` 的 `strategy` 可设为 `keyword`、`semantic` 或 `hybrid`。省略时采用 `keyword`。显式启用语义检索需要加载模型。向量仅比较已授权、未过期并符合指定主题的本人记录，返回的是待核对的候选原文。当前版本在查询时计算候选向量，耗时会随可读记录数量增加。
+
+用本仓库的 12 条虚构记录测试了 8 个应找回、4 个应返回空的请求。前 3 条候选的命中数从关键词的 1/8 增至向量和混合的 7/8。阈值 0.87 时三种方式都只有 3/4 次正确返回空，漏掉的正例是从观景台逐边处理联想到字母计数。阈值降到 0.83 时向量方法的 4 个空题全部返回了候选，阈值升到 0.89 时又只找回 3/8 个正例。这是探索样本，阈值需要独立样本复查。模型输入格式见 [multilingual-e5-small 模型资料](https://huggingface.co/intfloat/multilingual-e5-small)。

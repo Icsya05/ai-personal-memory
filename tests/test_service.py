@@ -143,3 +143,31 @@ class MemoryServiceTests(unittest.TestCase):
         status, updated = self.request("PATCH", path, {"version": 1, "text": "后来重新做对了"})
         self.assertEqual(status, 200)
         self.assertEqual(updated["readers"], [])
+
+    def test_semantic_search_respects_visibility_and_expiry(self):
+        _, target = self.write("offline", "现场掉线，靠手提电脑预存的展品撑完路演。",
+                               topic="客户活动", kind="experience")
+        self.write("private", "不该送去向量模型的私密资料", readers=[])
+        self.write("third-party", "室友的私事", subject="other")
+        self.write("expired", "旧设定", occurred_on="2000-01-01", valid_until="2000-01-02")
+        body = {"query": "明天去外面做产品展示，要提前准备什么？", "strategy": "hybrid"}
+        no_model, _ = self.request("POST", "/search", body, token="reader-token")
+        self.assertEqual(no_model, 503)
+        self.stop(self.server, self.thread)
+        observed = []
+
+        def scorer(query, passages):
+            observed.extend(passages)
+            return [.95] * len(passages)
+
+        self.server = make_server(self.path, self.clients, port=0, semantic=scorer)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop, self.server, self.thread)
+        status, payload = self.request("POST", "/search", body, token="reader-token")
+        self.assertEqual(status, 200)
+        self.assertEqual([entry["id"] for entry in payload["evidence"]], [target["id"]])
+        self.assertEqual(len(observed), 1)
+        self.assertIn("现场掉线", observed[0])
+        self.assertIn("向量", payload["evidence"][0]["reason"])
+        self.assertEqual(self.request("POST", "/search", {**body, "topic": "其他"}, token="reader-token")[1]["evidence"], [])
