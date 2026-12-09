@@ -1,5 +1,5 @@
 import math
-from .index import terms
+from .index import required_method_terms, terms
 
 from .store import Problem, choice, string
 
@@ -13,49 +13,59 @@ STRATEGIES = ("keyword", "semantic", "hybrid")
 
 
 def options(data):
-    unknown_fields = data.keys() - {"query", "task", "topic", "limit", "strategy"}
+    unknown_fields = data.keys() - {"query", "task", "topic", "limit", "strategy", "search_field"}
     if unknown_fields:
         raise Problem(400, "unknown search field", code="unknown_field", fields=sorted(unknown_fields))
     query = string(data, "query", 2000)
     topic = string(data, "topic", 150).casefold() if "topic" in data else None
     task = choice(data, "task", TASKS, "general")
     strategy = choice(data, "strategy", STRATEGIES, "keyword")
+    search_field = choice(data, "search_field", ("text", "method"), "text")
     limit = data.get("limit", 6)
     if type(limit) is not int or not 1 <= limit <= 20:
         raise Problem(400, "limit must be an integer between 1 and 20", code="invalid_value", fields=("limit",))
-    return query, topic, task, strategy, limit
+    return query, topic, task, strategy, limit, search_field
 
 
 def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=None):
-    query, topic, task, strategy, limit = options(data)
+    query, topic, task, strategy, limit, search_field = options(data)
+    by_method = search_field == "method"
     if strategy != "keyword" and semantic is None and vector_scores is None:
         raise Problem(503, "semantic model not configured")
 
-    eligible = [row for row in records if row["subject"] == "self"
+    eligible = [row for row in records if row["subject"] == "self" and (not by_method or row.get("method"))
                 and (topic is None or topic == row["topic"].casefold())]
     scores = [None] * len(eligible)
     if vector_scores is not None:
         scores = [vector_scores.get(row["id"]) for row in eligible]
     elif eligible and strategy != "keyword":
-        passages = [f'{row["topic"]}。{row["text"]}' for row in eligible]
+        passages = [row["method"] if by_method else f'{row["topic"]}。{row["text"]}' for row in eligible]
         scores = semantic(query, passages)
         if len(scores) != len(eligible) or not all(math.isfinite(score) for score in scores):
             raise Problem(503, "semantic model returned invalid scores")
 
     query_terms = terms(query)
+    min_terms = required_method_terms(query_terms) if by_method else 2
     candidates = []
     for row, similarity in zip(eligible, scores):
-        candidate_topic = row["topic"].casefold()
-        same_topic = row.get("topic_match") or candidate_topic in query.casefold() or candidate_topic == topic
-        keyword_score = 3 * len(terms(candidate_topic) & query_terms) + len(terms(row["text"]) & query_terms)
-        lexical = strategy != "semantic" and (same_topic or keyword_score >= 2)
+        if by_method:
+            same_topic = False
+            keyword_score = len(terms(row["method"]) & query_terms)
+        else:
+            candidate_topic = row["topic"].casefold()
+            same_topic = row.get("topic_match") or candidate_topic in query.casefold() or candidate_topic == topic
+            keyword_score = 3 * len(terms(candidate_topic) & query_terms) + len(terms(row["text"]) & query_terms)
+        lexical = strategy != "semantic" and (same_topic or keyword_score >= min_terms)
         vector = similarity is not None and similarity >= semantic_threshold
         if not lexical and not vector:
             continue
         rank = (int(same_topic) if strategy != "semantic" else 0,
                 (min(keyword_score, 12) / 24 if lexical else 0)
                 + (0.5 + max(0, similarity - semantic_threshold) if vector else 0))
-        reason = "关键词与向量均命中" if lexical and vector else ("向量相近，请核对原文" if vector else "主题或原文命中")
+        if by_method:
+            reason = "做法相近，请核对原文" if vector else "做法关键词命中"
+        else:
+            reason = "关键词与向量均命中" if lexical and vector else ("向量相近，请核对原文" if vector else "主题或原文命中")
         output = dict(row)
         output.pop("topic_match", None)
         output["reason"] = reason

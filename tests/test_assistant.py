@@ -62,6 +62,20 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(memory.requests[0][1], "/coverage")
         self.assertEqual(len(memory.requests), 1)
 
+    def test_capture_indexes_a_method_when_supported_by_original_words(self):
+        model = ScriptedModel({"observations": [
+            {"sentence": 1, "kind": "experience", "subject": "self",
+             "method": "保留本地备份以便断网后继续", "method_quote": "改播本地字幕"},
+            {"sentence": 2, "kind": "experience", "subject": "self",
+             "method": "录制双机位", "method_quote": "两台摄像机"},
+        ]})
+        memory = Memory()
+        app = MemoryAssistant(memory, model, "展览")
+        app.remember("上次地下室断网，我改播本地字幕把讲解做完了。我也换了新的标签。",
+                     "source-1", date(2026, 12, 9))
+        self.assertEqual(memory.notes[0]["method"], "保留本地备份以便断网后继续")
+        self.assertNotIn("method", memory.notes[1])
+
     def test_plan_answer_gets_only_approved_evidence_and_reports_missing(self):
         model = ScriptedModel(
             {"task": "plan", "required_kinds": ["goal", "constraint"], "required_facts": [], "recall_query": ""},
@@ -103,7 +117,8 @@ class AssistantTests(unittest.TestCase):
         app = MemoryAssistant(memory, model, "学习", strategy="hybrid")
         app.ask("这个场景和我之前的哪个办法相通？")
         self.assertEqual([call[1] for call in memory.requests],
-                         ["/coverage", "/search", "/search"])
+                         ["/coverage", "/search", "/search", "/search"])
+        self.assertEqual(memory.requests[1][2]["search_field"], "method")
         self.assertEqual(memory.requests[-1][2]["query"], "逐个处理并直接更新结果")
 
     def test_exact_date_uses_verbatim_evidence_without_guessing_year(self):
@@ -119,6 +134,14 @@ class AssistantTests(unittest.TestCase):
         self.assertNotIn("2026年6月30日", result["answer"])
         self.assertEqual(result["sources"][0]["id"], "date")
         self.assertEqual(len(model.calls), 1)
+
+    def test_semantic_example_keeps_original_and_rewritten_queries(self):
+        model = ScriptedModel({"task": "general", "recall_query": "逐步扩大验证范围"},
+                              {"answer": "先试一小组。", "citations": []})
+        memory = Memory()
+        MemoryAssistant(memory, model, "相册迁移", strategy="semantic").ask("先怎么下手？")
+        self.assertEqual([body["query"] for _, path, body in memory.requests if path == "/search"],
+                         ["先怎么下手？", "逐步扩大验证范围"])
 
     def test_uncertain_or_ungrounded_value_is_not_saved_as_fact(self):
         model = ScriptedModel({"observations": [

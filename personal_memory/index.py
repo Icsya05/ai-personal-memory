@@ -8,11 +8,17 @@ NAMED_TOPICS = """
     SELECT DISTINCT topic_id FROM memory_topic_names
     WHERE user_id=:user AND instr(:query, name_key)>0
 """
+VECTOR_TABLES = {"text": "memory_vectors", "method": "memory_method_vectors"}
+METHOD_TERM_PREFIX = "method:"
 
 
 def terms(text):
     pieces = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold())
     return {part[i:i+2] for part in pieces for i in range(max(1, len(part)-1))}
+
+
+def required_method_terms(query_terms):
+    return 1 if len(query_terms) == 1 else 2
 
 
 def initialize(db):
@@ -55,6 +61,10 @@ def project(db, item_id, user, data, replace=False):
             (user, term, item_id, 3 * (term in in_topic) + (term in in_text))
             for term in sorted(in_topic | in_text)
         ])
+        if data["method"]:
+            db.executemany("INSERT INTO memory_terms VALUES (?,?,?,?)", (
+                (user, METHOD_TERM_PREFIX + term, item_id, 1) for term in sorted(terms(data["method"]))
+            ))
 
 
 def scope(client, day, topic, topic_id=None):
@@ -97,24 +107,37 @@ def coverage_rows(db, client, day, topic, kinds, facts, topic_id=None):
     """, params).fetchall()
 
 
-def semantic_rows(db, client, day, topic, query, topic_id):
+def semantic_rows(db, client, day, topic, query, topic_id, search_field="text"):
     predicate, params = scope(client, day, topic, topic_id)
+    exact = f"m.topic_id IN ({NAMED_TOPICS})"
+    if search_field == "method":
+        exact = "0"
+        predicate += " AND m.method IS NOT NULL"
     return db.execute(f"""
-        SELECT m.*, m.topic_id IN ({NAMED_TOPICS}) AS topic_match
+        SELECT m.*, {exact} AS topic_match
         FROM memories m WHERE {predicate}
         ORDER BY m.occurred_on DESC, m.updated_at DESC, m.id
     """, {**params, "query": query.casefold()}).fetchall()
 
 
-def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=None):
+def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=None, search_field="text"):
     predicate, params = scope(client, day, topic, topic_id)
     db.execute("CREATE TEMP TABLE search_tokens(term TEXT PRIMARY KEY)")
-    db.executemany("INSERT INTO search_tokens VALUES (?)", ((term,) for term in terms(query)))
+    prefix = METHOD_TERM_PREFIX if search_field == "method" else ""
+    query_terms = terms(query)
+    db.executemany("INSERT INTO search_tokens VALUES (?)", ((prefix + term,) for term in query_terms))
     params.update(query=query.casefold(), limit=limit)
     if kinds:
         predicate += f" AND m.kind IN ({listed_values(params, 'need', (*kinds, 'unclassified'))})"
     partition = "PARTITION BY kind" if kinds else ""
-    if topic is None and topic_id is None:
+    if search_field == "method":
+        candidates = ""
+        source = "hits h CROSS JOIN memories m ON m.id=h.memory_id"
+        hit_join = ""
+        predicate += " AND h.score>=:min_method_terms"
+        params["min_method_terms"] = required_method_terms(query_terms)
+        exact = "0"
+    elif topic is None and topic_id is None:
         candidates = f"""
             named_topics AS ({NAMED_TOPICS}), candidates AS (
                 SELECT memory_id, 0 AS exact FROM hits WHERE score>=2
@@ -126,10 +149,12 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
             ),
         """
         source = "selected s CROSS JOIN memories m ON m.id=s.memory_id"
+        hit_join = "LEFT JOIN hits h ON h.memory_id=m.id"
         exact = "s.exact"
     else:
         candidates = ""
         source = "memories m"
+        hit_join = "LEFT JOIN hits h ON h.memory_id=m.id"
         exact = "1"
     return db.execute(f"""
         WITH hits AS (
@@ -141,7 +166,7 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
             SELECT m.id, m.kind, m.occurred_on, m.updated_at,
                    {exact} AS exact,
                    MIN(COALESCE(h.score, 0), 12) AS score
-            FROM {source} LEFT JOIN hits h ON h.memory_id=m.id
+            FROM {source} {hit_join}
             WHERE {predicate}
         ), ranked AS (
             SELECT id, exact, ROW_NUMBER() OVER (
@@ -154,26 +179,32 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
     """, params).fetchall()
 
 def initialize_vectors(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS memory_vectors (
-        memory_id TEXT PRIMARY KEY, model TEXT NOT NULL, embedding BLOB NOT NULL
-    )""")
+    for table in VECTOR_TABLES.values():
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
+            memory_id TEXT PRIMARY KEY, model TEXT NOT NULL, embedding BLOB NOT NULL
+        )""")
 
 
 def update_vector(db, item_id, data, model):
-    db.execute("DELETE FROM memory_vectors WHERE memory_id=?", (item_id,))
-    if model is not None and data["subject"] == "self":
-        source = f'{data["topic"]}。{data["text"]}'
-        db.execute("INSERT INTO memory_vectors VALUES (?,?,?)",
-                   (item_id, model.database_id, model.embed_passage(source)))
+    for table in VECTOR_TABLES.values():
+        db.execute(f"DELETE FROM {table} WHERE memory_id=?", (item_id,))
+    if model is None or data["subject"] != "self":
+        return
+    for field, source in (("text", f'{data["topic"]}。{data["text"]}'), ("method", data["method"])):
+        if source:
+            db.execute(f"INSERT INTO {VECTOR_TABLES[field]} VALUES (?,?,?)",
+                       (item_id, model.database_id, model.embed_passage(source)))
 
 
 def backfill_vectors(db, model):
     while True:
         rows = db.execute("""
-            SELECT m.id, m.topic, m.text, m.subject FROM memories m
+            SELECT m.id, m.topic, m.text, m.method, m.subject FROM memories m
             LEFT JOIN memory_vectors v ON v.memory_id=m.id AND v.model=?
-            WHERE m.deleted=0 AND m.subject='self' AND v.memory_id IS NULL LIMIT 32
-        """, (model.database_id,)).fetchall()
+            LEFT JOIN memory_method_vectors w ON w.memory_id=m.id AND w.model=?
+            WHERE m.deleted=0 AND m.subject='self' AND m.superseded_by IS NULL
+                AND (v.memory_id IS NULL OR (m.method IS NOT NULL AND w.memory_id IS NULL)) LIMIT 32
+        """, (model.database_id, model.database_id)).fetchall()
         if not rows:
             return
         for row in rows:
@@ -204,7 +235,8 @@ def vector_distance(db):
         db.create_function("vec_distance_cosine", 2, cosine_distance)
 
 
-def vector_candidates(db, client, day, topic, query_vector, model_id, kinds, limit, cutoff, topic_id=None):
+def vector_candidates(db, client, day, topic, query_vector, model_id, kinds, limit, cutoff, topic_id=None,
+                      search_field="text"):
     predicate, params = scope(client, day, topic, topic_id)
     params.update(embedding=query_vector, model=model_id, limit=limit, max_distance=1-cutoff)
     if kinds:
@@ -215,7 +247,7 @@ def vector_candidates(db, client, day, topic, query_vector, model_id, kinds, lim
         WITH distances AS (
             SELECT m.id, m.kind, m.occurred_on, m.updated_at,
                    vec_distance_cosine(v.embedding, :embedding) AS distance
-            FROM memories m JOIN memory_vectors v ON v.memory_id=m.id
+            FROM memories m JOIN {VECTOR_TABLES[search_field]} v ON v.memory_id=m.id
             WHERE {predicate} AND v.model=:model
         ), ranked AS (
             SELECT id, distance, ROW_NUMBER() OVER (

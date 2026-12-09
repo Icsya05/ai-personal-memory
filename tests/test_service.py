@@ -221,6 +221,61 @@ class MemoryServiceTests(unittest.TestCase):
         self.assertIn("向量", payload["evidence"][0]["reason"])
         self.assertEqual(self.request("POST", "/search", {**body, "topic": "其他"}, token="reader-token")[1]["evidence"], [])
 
+    def test_method_search_uses_annotation_without_changing_source_search(self):
+        method = "分批试行并收集反馈，再推广到全部。"
+        _, old = self.write("pilot", "戏服先给两个人试穿，改好袖口才做齐三十套。", topic="戏服", method=method)
+        _, decoy = self.write("decoy", "会议里提到分批试行和收集反馈，但最后只排了仓库的照明。",
+                              topic="仓库", method="先布置照明再盘货。")
+        self.write("private-method", "只留在本人库里。", method=method, readers=[])
+        self.write("expired-method", "旧流程。", method=method, occurred_on="2000-01-01", valid_until="2000-01-02")
+        self.write("other-method", "同事说的做法。", method=method, subject="other")
+        body = {"query": "分批试行，收集反馈"}
+        _, raw = self.request("POST", "/search", body, token="reader-token")
+        self.assertEqual([row["id"] for row in raw["evidence"]], [decoy["id"]])
+        body["search_field"] = "method"
+        status, result = self.request("POST", "/search", body, token="reader-token")
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in result["evidence"]], [old["id"]])
+        self.assertEqual((result["evidence"][0]["text"], result["evidence"][0]["method"]), (old["text"], method))
+        _, wrong_topic = self.request("POST", "/search", {**body, "topic_id": decoy["topic_id"]}, token="reader-token")
+        self.assertEqual(wrong_topic["evidence"], [])
+        self.assertEqual(self.write("pilot", old["text"], topic="戏服", method=method)[0], 200)
+        self.assertEqual(self.write("pilot", old["text"], topic="戏服", method="试做一批"), (200, old))
+        self.assertEqual(self.write("pilot", "正文被更换了。", topic="戏服", method=method)[0], 409)
+        _, edited = self.request("PATCH", "/memories/" + old["id"], {"version": 1, "text": "新版是直接做全套。"})
+        self.assertIsNone(edited.get("method"))
+        self.assertEqual(self.request("POST", "/search", body, token="reader-token")[1]["evidence"], [])
+
+    def test_method_keyword_search_accepts_a_single_term(self):
+        _, saved = self.write("short-method", "店铺先在单个柜台验证流程。", method="试点")
+        body = {"query": "试点", "search_field": "method"}
+        _, found = self.request("POST", "/search", body, token="reader-token")
+        self.assertEqual([row["id"] for row in found["evidence"]], [saved["id"]])
+
+    def test_method_vector_can_match_a_separate_representation(self):
+        import struct
+
+        class Embedding:
+            database_id = "method-test"
+
+            def embed_passage(self, text):
+                return struct.pack("<2f", 1, 0) if text == "主路径中断时切换备用途径" else struct.pack("<2f", 0, 1)
+
+            def embed_query(self, query):
+                return struct.pack("<2f", 1, 0)
+
+        _, old = self.write("method-before-embedding", "地下一层改播预先下载的字幕。", topic="展览",
+                            method="主路径中断时切换备用途径")
+        self.stop(self.server, self.thread)
+        self.start_with_embedding(Embedding())
+        for strategy in ("semantic", "hybrid"):
+            body = {"query": "临时掉线如何继续", "strategy": strategy, "search_field": "method"}
+            status, found = self.request("POST", "/search", body, token="reader-token")
+            self.assertEqual(status, 200)
+            self.assertEqual([row["id"] for row in found["evidence"]], [old["id"]])
+        self.request("PATCH", "/memories/" + old["id"], {"version": 1, "method": "先调节音量"})
+        self.assertEqual(self.request("POST", "/search", body, token="reader-token")[1]["evidence"], [])
+
     def check_coverage(self, topic, token="reader-token", **needs):
         return self.request("POST", "/coverage", {"topic": topic, **needs}, token=token)
 

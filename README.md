@@ -49,12 +49,12 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 ## 接口
 
-每个请求使用 `Authorization: Bearer <令牌>`。用户归属与应用身份由服务配置决定。请使用应用自己的稳定来源编号。重试时保持原来的写入字段（包括主题名或编号的传法），服务会返回已有的记录。
+每个请求使用 `Authorization: Bearer <令牌>`。用户归属与应用身份由服务配置决定。请使用应用自己的稳定来源编号。重试时保持原来的写入字段（包括主题名或编号的传法），服务会返回已有的记录。`method` 作为派生的检索提示，可以在重试时传入不同表述，已保存的做法以首次写入为准，之后由本人通过 `PATCH` 更正。
 
 | 操作 | 接口 | 行为 |
 | --- | --- | --- |
-| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`subject`、`occurred_on`，并提供 `topic` 或 `topic_id`。可选 `readers`、`kind`、`valid_until`、`fact_key`、`replaces`。默认只向写入应用及本人可见。 |
-| 按当前需要找证据 | `POST /search` | 必填 `query`。可选 `topic` 或 `topic_id`，还可指定 `limit` 和 `task`。任务支持 `general`、`explain` 和 `plan`。结果含原文、应用、来源编号和命中原因。 |
+| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`subject`、`occurred_on`，并提供 `topic` 或 `topic_id`。可选 `readers`、`kind`、`valid_until`、`fact_key`、`replaces`、`method`。默认只向写入应用及本人可见。 |
+| 按当前需要找证据 | `POST /search` | 必填 `query`。可选 `topic` 或 `topic_id`，还可指定 `limit`、`task` 和 `search_field`。任务支持 `general`、`explain` 和 `plan`。结果含原文、应用、来源编号和命中原因。 |
 | 查回原文 | `GET /memories/{id}` | 按访问范围返回原文或 404。 |
 | 查看个人记录 | `GET /memories` | 仅本人。可看到已到期的历史记录。 |
 | 更正或撤回共享 | `PATCH /memories/{id}` | 仅本人。发送当前 `version` 与要修改的字段，可将 `readers` 设为空。 |
@@ -87,6 +87,14 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 新记录写入成功后，旧记录会标为 `superseded: true` 并退出主动检索和证据检查。获准者仍可以按编号查看旧原文。新记录按本次提交的 `readers` 授权。旧记录已经被替换或版本变化时，接口返回 `409`，便于应用重新读取后核对。已经到期的记录作为普通历史材料写入。删除新版后，旧版仍保留历史状态。
 
 如果应用只有一条不同的说法，暂时无法确认两条记录是否存在替换关系，可以照常写入。证据检查会把并存的不同原文标为 `ambiguous`，交给接入 AI 结合上下文处理。
+
+## 跨场景按做法找旧经历
+
+接入 AI 可以在写入原话时附一条可选的 `method`，用最多 300 字记录原话里的做法。例如原话是「给两个人试穿后改好袖口，才做齐三十套」，应用可提炼成「先小批试做，修正问题后再扩大」。服务分别为原话和做法建立索引。修改原话时可以同时更新 `method`，省略它则清除旧做法。
+
+查找可以迁移的经验时，应用把这次的问题改写成想找的做法，例如 `{"query":"如何先用少量数据验证转换，再扩大范围","search_field":"method","strategy":"semantic"}`。配置本地向量模型后，`semantic` 可以找措辞不同的做法。`keyword` 可以查做法里的关键词，也可用 `hybrid` 合并这两种结果。省略 `search_field` 时，查询照常匹配主题和原话。
+
+结果含原话、做法和来源。权限、时效和历史版本规则同时适用。做法由接入 AI 提交，候选是否真能迁移仍要回到原话核对。可选接入示例会在提取做法时要求附上能对照的原句片段。[跨场景检索对照结果](benchmarks/README.md#跨场景按做法检索)
 
 ## 可选的本地向量召回
 

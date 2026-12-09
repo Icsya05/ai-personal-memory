@@ -18,7 +18,7 @@ class Problem(Exception):
 
 KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified"}
 SUBJECTS = {"self", "other", "assistant"}
-FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key", "topic_id"}
+FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key", "topic_id", "method"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS memories (
     source_id TEXT NOT NULL,
     fingerprint TEXT,
     text TEXT,
+    method TEXT,
     topic TEXT,
     subject TEXT,
     kind TEXT,
@@ -90,6 +91,8 @@ def public(row):
         result.pop(field, None)
     result["readers"] = json.loads(result["readers"])
     result["superseded"] = result.pop("superseded_by") is not None
+    if result.get("method") is None:
+        result.pop("method", None)
     return result
 
 
@@ -110,6 +113,8 @@ class Store:
                 db.execute("ALTER TABLE memories ADD COLUMN fact_key TEXT")
             if "superseded_by" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN superseded_by TEXT")
+            if "method" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN method TEXT")
             topics.initialize(db, columns)
             index.initialize(db)
             index.initialize_vectors(db)
@@ -138,6 +143,7 @@ class Store:
         fact = data.get("fact_key")
         record = {
             "text": string(data, "text", 8000),
+            "method": string(data, "method", 300) if data.get("method") is not None else None,
             "fact_key": fact_name(fact) if fact is not None else None,
             "topic": string(data, "topic", 150) if "topic" in data else None,
             "subject": choice(data, "subject", SUBJECTS, None),
@@ -256,6 +262,8 @@ class Store:
         record = self.clean(data, client["user"])
         key = (client["user"], client["app"], string(data, "source_id", 200))
         fingerprint_fields = dict(record)
+        # A new phrasing of a derived search hint does not change the source observation.
+        del fingerprint_fields["method"]
         if "topic_id" in data:
             fingerprint_fields["topic_id"] = string(data, "topic_id", 64)
             if record["topic"] is None:
@@ -296,9 +304,9 @@ class Store:
             if replaces is not None:
                 self.mark_superseded(db, client, replaces, record)
             db.execute("""
-                INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,topic,topic_id,subject,kind,fact_key,
+                INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,method,topic,topic_id,subject,kind,fact_key,
                                       readers,occurred_on,valid_until,updated_at)
-                VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:topic,:topic_id,:subject,:kind,:fact_key,
+                VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:method,:topic,:topic_id,:subject,:kind,:fact_key,
                         :readers,:occurred_on,:valid_until,:updated_at)
             """, record)
             index.project(db, record["id"], client["user"], record)
@@ -331,12 +339,13 @@ class Store:
             rows = index.coverage_rows(db, client, date.today().isoformat(), topic, kinds, facts, topic_id)
             return [public(row) for row in rows]
 
-    def semantic_records(self, client, topic, query, *, topic_id=None):
+    def semantic_records(self, client, topic, query, *, topic_id=None, search_field="text"):
         with self.connection() as db:
-            rows = index.semantic_rows(db, client, date.today().isoformat(), topic, query, topic_id)
+            rows = index.semantic_rows(db, client, date.today().isoformat(), topic, query, topic_id, search_field)
             return [public(row) for row in rows]
 
-    def indexed_records(self, client, topic, query, kinds, limit, strategy, threshold, *, topic_id=None):
+    def indexed_records(self, client, topic, query, kinds, limit, strategy, threshold, *, topic_id=None,
+                        search_field="text"):
         today = date.today().isoformat()
         vectors = {}
         query_vector = self.vectorizer.embed_query(query) if strategy != "keyword" else None
@@ -345,11 +354,12 @@ class Store:
             rows = {}
             if strategy != "semantic":
                 rows.update((row["id"], public(row)) for row in
-                            index.keyword_candidates(db, client, today, topic, query, kinds, limit, topic_id))
+                            index.keyword_candidates(db, client, today, topic, query, kinds, limit, topic_id, search_field))
             if query_vector is not None:
                 index.vector_distance(db)
                 for raw in index.vector_candidates(db, client, today, topic, query_vector,
-                                                   self.vectorizer.database_id, kinds, limit, threshold, topic_id):
+                                                   self.vectorizer.database_id, kinds, limit, threshold, topic_id,
+                                                   search_field):
                     row = public(raw)
                     vectors[row["id"]] = row.pop("similarity")
                     rows.setdefault(row["id"], row)
@@ -370,7 +380,7 @@ class Store:
                 raise Problem(409, "memory version changed")
             if delete:
                 db.execute("""
-                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL, topic_id=NULL,
+                    UPDATE memories SET deleted=1, text=NULL, method=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL, topic_id=NULL,
                         readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL, superseded_by=NULL,
                         updated_at=?, version=version+1 WHERE id=?
                 """, (now(), item_id))
@@ -385,6 +395,8 @@ class Store:
             if "topic" in changes and "topic_id" not in changes:
                 del payload["topic_id"]
             new = self.clean(payload, client["user"])
+            if "method" not in changes and new["text"] != old["text"]:
+                new["method"] = None
             if changes & {"topic", "topic_id"}:
                 topic = self.resolve_write_topic(db, client["user"], payload, new)
                 new.update(topic=topic["name"], topic_id=topic["id"])
@@ -392,11 +404,11 @@ class Store:
                 new["topic_id"] = old["topic_id"]
             new.update(id=item_id, updated_at=now())
             db.execute("""
-                UPDATE memories SET text=:text, topic=:topic, topic_id=:topic_id, subject=:subject, kind=:kind,
+                UPDATE memories SET text=:text, method=:method, topic=:topic, topic_id=:topic_id, subject=:subject, kind=:kind,
                     readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until, fact_key=:fact_key,
                     updated_at=:updated_at, version=version+1 WHERE id=:id
             """, new)
             index.project(db, item_id, client["user"], new, replace=True)
-            if any(new[field] != old[field] for field in ("text", "topic", "subject")):
+            if any(new[field] != old.get(field) for field in ("text", "method", "topic", "subject")):
                 index.update_vector(db, item_id, new, self.vectorizer)
             return self.get(item_id, client, db)

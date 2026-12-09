@@ -22,7 +22,9 @@ decision=已决定的行动。preference=用户自己的喜好。忽略单纯问
 每条输出真实的 sentence 编号、kinds 与 subject。kinds 通常只填一个。原句同时明确提供了可用时段和设备约束时可同时填 time、constraint。仅标注本人陈述，subject 为 self。
 无须重写句子。fact_key 只可取提供的标签，且原句须实际给出该事实的值；value_quote 逐字摘出这个值。
 提过话题或明确说不知道都不能打事实标签。无对应事实时两个字段均填 null。
-只输出 {"observations":[{"sentence":1,"kinds":["skill"],"subject":"self","fact_key":null,"value_quote":null}]}。"""
+原句描述本人实际用过的做法时，填写 method 和 method_quote。这两项独立于 fact_key。method 用一句话提炼可迁移的动作，method_quote 必须逐字摘自该原句。如果原句没有做法，两项填 null。
+例如原句是「我一页一页记录错字，最后直接知道哪页要重印。」，应输出 {"observations":[{"sentence":1,"kinds":["experience"],"subject":"self","fact_key":null,"value_quote":null,"method":"逐页记录异常位置，避免事后重查","method_quote":"一页一页记录错字"}]}。
+示例字段要根据输入替换。只输出 JSON。"""
 
 PLAN = """决定此时用哪些个人记忆。只输出 JSON，不回答问题。
 如果请你按用户当前基础带练、问从哪一步开始、按本人条件排计划，或询问本人过去或当前的事，
@@ -30,7 +32,7 @@ use_memory 应为 true。只有一般知识查询或明确不使用历史时才�
 task 可为 general、explain、plan。required_facts 只从提供的标签选，适合明确的个人事实。
 带练和解释学习起点时，通常需 skill 和 goal。排具体练习时间时查 goal 和 time。
 只有计划涉及设备、场地、沟通等具体限制才追加 constraint。
-若用户想借鉴以前的做法，recall_query 用一句话表达新问题的目的、约束和希望找到的思路。
+若用户想借鉴以前的做法，recall_query 用一句话描述通用的障碍和要找的做法，保留硬限制，省略当前场景特有的人名、物品名和项目名，避免只查同一个场景。
 返回 {"task":"general","use_memory":true,"required_facts":[],"required_kinds":[],"recall_query":""}。"""
 
 ANALOGY = """检查检索到的旧经历是否可以用作新问题的类比。只输出 JSON。
@@ -171,6 +173,11 @@ class MemoryAssistant:
                 fact = None
             if fact is not None and not has_fact_value(quote, item.get("value_quote")):
                 fact, kinds = None, ["unclassified"]
+            method = item.get("method")
+            method_quote = item.get("method_quote")
+            supported_method = (isinstance(method, str) and 0 < len(method.strip()) <= 300
+                                and isinstance(method_quote, str) and bool(method_quote.strip())
+                                and method_quote in quote)
             for kind in kinds:
                 # Use the observed span and label, rather than its position in model output.
                 identity = (turn_id, quote, kind, fact)
@@ -184,6 +191,8 @@ class MemoryAssistant:
                 }
                 if fact is not None:
                     body["fact_key"] = fact
+                if supported_method:
+                    body["method"] = method.strip()
                 if kind in ("time", "constraint", "goal"):
                     next_week = quote.startswith(("下周", "下星期", "我下周", "我下星期"))
                     this_week = quote.startswith(("本周", "这周", "我本周", "我这周"))
@@ -306,12 +315,16 @@ class MemoryAssistant:
         return accepted
 
     def _recall(self, question, rewrite, evidence):
-        queries = [question]
-        if self.strategy != "keyword" and isinstance(rewrite, str) and rewrite.strip() and rewrite != question:
-            queries.append(rewrite.strip()[:1000])
+        queries = [{"query": question}]
+        if self.strategy != "keyword" and isinstance(rewrite, str) and rewrite.strip():
+            focus = rewrite.strip()[:1000]
+            if self.strategy == "hybrid":
+                queries.insert(0, {"query": focus, "search_field": "method"})
+            if focus != question:
+                queries.append({"query": focus})
         for query in queries:
             result = self.memory.request("POST", "/search", {
-                "query": query, "strategy": self.strategy, "limit": 4 if len(queries) > 1 else 6,
+                **query, "strategy": self.strategy, "limit": 4 if len(queries) > 1 else 6,
             })
             for row in result["evidence"]:
                 evidence.setdefault(row["id"], row)

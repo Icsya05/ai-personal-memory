@@ -83,15 +83,16 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
                 return 200, coverage(rows, data)
             if path == "/search" and method == "POST":
                 data, topic_id = store.query_topic(self.body(), client)
-                query, topic, task, strategy, limit = options(data)
+                query, topic, task, strategy, limit, search_field = options(data)
                 if strategy != "keyword" and semantic is None:
                     raise Problem(503, "semantic model not configured")
                 scores = None
                 if strategy == "keyword" or vectorizer is not None:
                     rows, scores = store.indexed_records(client, topic, query, TASKS[task], limit,
-                                                         strategy, semantic_threshold, topic_id=topic_id)
+                                                         strategy, semantic_threshold, topic_id=topic_id,
+                                                         search_field=search_field)
                 else:
-                    rows = store.semantic_records(client, topic, query, topic_id=topic_id)
+                    rows = store.semantic_records(client, topic, query, topic_id=topic_id, search_field=search_field)
                 result = search(rows, data, semantic, semantic_threshold, scores)
                 return 200, {"evidence": result}
             if path.startswith("/memories/") and path.count("/") == 2:
