@@ -59,6 +59,51 @@ class MemoryServiceTests(unittest.TestCase):
     def search(self, query="二分查找为什么能找到目标？", task="explain", token="reader-token"):
         return self.request("POST", "/search", {"query": query, "task": task}, token=token)[1]["evidence"]
 
+    def test_invalid_write_reports_field_for_client_to_correct_and_retry(self):
+        raw = "房东说账单大概到月底，没给具体日期。"
+        data = {"source_id": "ambiguous-source", "text": raw, "topic": "电费", "subject": "self",
+                "readers": ["tutor"]}
+        cases = (
+            ({}, "required_field", ["occurred_on"]),
+            ({"occurred_on": "上个月"}, "invalid_date", ["occurred_on"]),
+            ({"occurred_on": "2026-12-09", "valid_until": "2026-12-08"},
+             "invalid_range", ["occurred_on", "valid_until"]),
+            ({"occurred_on": "2026-12-09", "fact_key": "缴费日期"}, "invalid_value", ["fact_key"]),
+        )
+        for changes, code, fields in cases:
+            with self.subTest(code=code):
+                status, result = self.request("POST", "/memories", {**data, **changes}, token="writer-token")
+                self.assertEqual(status, 400)
+                self.assertEqual(result["issue"], {"code": code, "fields": fields})
+                self.assertNotIn(raw, json.dumps(result, ensure_ascii=False))
+
+        status, saved = self.request("POST", "/memories", {**data, "occurred_on": "2026-12-09"},
+                                     token="writer-token")
+        self.assertEqual(status, 201)
+        self.assertEqual(saved["text"], raw)
+        self.assertEqual(saved["kind"], "unclassified")
+        _, found = self.request("POST", "/search", {"query": "电费账单说了什么？", "topic_id": saved["topic_id"]},
+                                token="reader-token")
+        self.assertEqual(set(found), {"evidence"})
+        self.assertEqual(found["evidence"][0]["text"], raw)
+        _, report = self.request("POST", "/coverage", {"topic_id": saved["topic_id"],
+                                                       "required_facts": ["electricity.paid_until"]},
+                                 token="reader-token")
+        self.assertEqual(report["requirements"][0]["status"], "missing")
+        self.assertEqual(set(report), {"complete", "requirements"})
+
+    def test_invalid_read_reports_query_fields_to_the_caller(self):
+        cases = (("/search", {"task": "plan"}, "required_field", ["query"]),
+                 ("/coverage", {"topic": "电费", "required_facts": ["日期"]},
+                  "invalid_value", ["required_facts"]),
+                 ("/search", {"topic": "电费", "topic_id": "abc", "query": "账单"},
+                  "conflicting_fields", ["topic", "topic_id"]))
+        for path, body, code, fields in cases:
+            with self.subTest(path=path, code=code):
+                status, result = self.request("POST", path, body, token="reader-token")
+                self.assertEqual(status, 400)
+                self.assertEqual(result["issue"], {"code": code, "fields": fields})
+
     def test_cross_app_retry_restart_correction_and_removal(self):
         status, record = self.write()
         self.assertEqual(status, 201)

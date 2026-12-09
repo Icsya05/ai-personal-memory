@@ -10,9 +10,10 @@ from . import index, topics
 
 
 class Problem(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, code=None, fields=()):
         super().__init__(message)
         self.status = status
+        self.issue = {"code": code, "fields": list(fields)} if code is not None else None
 
 
 KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified"}
@@ -45,20 +46,22 @@ CREATE INDEX IF NOT EXISTS memories_user ON memories(user_id, deleted);
 def string(data, key, maximum, default=None):
     value = data.get(key, default)
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
-        raise Problem(400, f"{key} must be a non-empty string up to {maximum} characters")
+        code = "required_field" if key not in data and default is None else "invalid_value"
+        raise Problem(400, f"{key} must be a non-empty string up to {maximum} characters", code=code, fields=(key,))
     return value.strip()
 
 
 def choice(data, key, options, default):
     value = string(data, key, 32, default)
     if value not in options:
-        raise Problem(400, f"invalid {key}")
+        raise Problem(400, f"invalid {key}", code="invalid_value", fields=(key,))
     return value
 
 
-def fact_name(value):
+def fact_name(value, field="fact_key"):
     if not isinstance(value, str) or len(value) > 80 or not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*", value):
-        raise Problem(400, "fact labels must be lower-case identifiers of up to 80 characters")
+        raise Problem(400, "fact labels must be lower-case identifiers of up to 80 characters",
+                      code="invalid_value", fields=(field,))
     return value
 
 
@@ -70,9 +73,10 @@ def day(data, key, optional=False):
         parsed = date.fromisoformat(value)
         if parsed.isoformat() == value:
             return value
-    except ValueError:
+    except (ValueError, Problem):
         pass
-    raise Problem(400, f"{key} must be YYYY-MM-DD")
+    code = "required_field" if key not in data else "invalid_date"
+    raise Problem(400, f"{key} must be YYYY-MM-DD", code=code, fields=(key,))
 
 
 def now():
@@ -125,7 +129,8 @@ class Store:
         apps = self.apps_for(user)
         if (not isinstance(readers, list) or len(readers) > 100
                 or any(not isinstance(app, str) or app not in apps for app in readers)):
-            raise Problem(400, "readers must name configured apps for this user")
+            raise Problem(400, "readers must name configured apps for this user",
+                          code="invalid_value", fields=("readers",))
         fact = data.get("fact_key")
         record = {
             "text": string(data, "text", 8000),
@@ -138,7 +143,8 @@ class Store:
             "valid_until": day(data, "valid_until", optional=True),
         }
         if record["valid_until"] and record["valid_until"] < record["occurred_on"]:
-            raise Problem(400, "valid_until precedes occurred_on")
+            raise Problem(400, "valid_until precedes occurred_on", code="invalid_range",
+                          fields=("occurred_on", "valid_until"))
         return record
 
     def topic_for_id(self, db, user, topic_id):
@@ -195,7 +201,8 @@ class Store:
         with self.connection() as db:
             if "topic_id" in data:
                 if "topic" in data:
-                    raise Problem(400, "use either topic or topic_id")
+                    raise Problem(400, "use either topic or topic_id", code="conflicting_fields",
+                                  fields=("topic", "topic_id"))
                 topic_id = string(data, "topic_id", 64)
                 topic = self.topic_for_id(db, user, topic_id)
                 result = dict(data)
@@ -215,15 +222,17 @@ class Store:
             if name:
                 alias = topics.by_name(db, user, name)
                 if not alias or alias["id"] != topic["id"]:
-                    raise Problem(400, "topic and topic_id refer to different topics")
+                    raise Problem(400, "topic and topic_id refer to different topics", code="conflicting_fields",
+                                  fields=("topic", "topic_id"))
             return topic
         if name is None:
-            raise Problem(400, "topic or topic_id required")
+            raise Problem(400, "topic or topic_id required", code="required_field", fields=("topic", "topic_id"))
         return topics.ensure(db, user, name)[1]
 
     def create(self, data, client):
-        if data.keys() - (FIELDS | {"source_id"}):
-            raise Problem(400, "unknown memory field")
+        unknown_fields = data.keys() - (FIELDS | {"source_id"})
+        if unknown_fields:
+            raise Problem(400, "unknown memory field", code="unknown_field", fields=sorted(unknown_fields))
         record = self.clean(data, client["user"])
         key = (client["user"], client["app"], string(data, "source_id", 200))
         fingerprint_fields = dict(record)
@@ -232,7 +241,7 @@ class Store:
             if record["topic"] is None:
                 del fingerprint_fields["topic"]
         elif record["topic"] is None:
-            raise Problem(400, "topic or topic_id required")
+            raise Problem(400, "topic or topic_id required", code="required_field", fields=("topic", "topic_id"))
         if record["fact_key"] is None:
             # Keep existing source fingerprints valid after adding this optional field.
             del fingerprint_fields["fact_key"]

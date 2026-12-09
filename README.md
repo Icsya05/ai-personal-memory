@@ -1,6 +1,6 @@
 # AI 个人记忆库
 
-这是一个本地记忆服务。获准接入的应用可以共享带来源的个人经历。本人能检查原文、修改记录、收回共享权限或删除记录。
+这是一个本地记忆服务。获准接入的应用可以共享带来源的个人经历。记忆服务负责校验字段、存原文、检索和返回证据状态。接入的 AI 负责理解信息、给出答复，以及决定何时确实需要向用户澄清。本人能检查原文、修改记录、收回共享权限或删除记录。
 
 当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。默认检索使用关键词和应用提交的类别。可选装本地向量模型，用来查措辞不同的经历。应用仍需核对检索证据并生成最终答复。服务仅监听本机回环地址。
 
@@ -62,6 +62,10 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 `subject` 是记录所描述的主体，取 `self`、`other` 或 `assistant`。只有本人相关记录进入当前的主动检索。`kind` 支持 `skill`、`goal`、`time`、`constraint`、`experience`、`decision`、`preference` 和 `unclassified`。学习或计划所需类别缺失时，系统也会返回主题匹配、尚未归类的原文供应用检查。时间字段用 `YYYY-MM-DD`。设定 `valid_until` 的记录到期后会退出搜索，获准应用仍可凭编号查看历史原文。需要永久撤回该条记录的共享时，请更新其 `readers`。
 
+分类尚未确定时，可以省略 `kind`，服务会按 `unclassified` 保存。如果原话只给了大致时间，应用可以保留原话并省略具体事实标签。记录本身的 `occurred_on` 仍需使用可确认的日期，例如用户作出这条陈述的日期。
+
+读写参数有格式问题时，服务把 `issue.code` 和 `issue.fields` 随 HTTP 400 返回给调用方。例如记录缺少 `occurred_on` 时返回 `{"code":"required_field","fields":["occurred_on"]}`，日期格式错误时返回 `invalid_date`。应用可结合本轮上下文或自己的配置修正请求再提交。查询结果用 `evidence` 或 `available`、`missing`、`ambiguous` 状态及对应原文返回。是否需要向用户澄清，由接入 AI 根据这些信息和当前任务决定。
+
 演示模拟了大三学生提到“空表跑崩了”但未被归类为能力证据的情形。真实试用还需验证回答质量，以及对没有答案的请求能否稳妥处理。运行时的数据库、令牌和真实档案应保留在个人环境中，备份和导出副本由本人管理。
 
 ## 多个应用共用主题
@@ -110,9 +114,9 @@ python -X utf8 -m personal_memory.compare_retrieval models/e5-small
 
 预算复盘题另外比较了宽泛的“经历”类别和具体的“上次预算被退回的原因”。宽泛查询会带回差旅报销记录。需要回答具体事实时，应传具体要求。
 
-## 用本地模型自然对话
+## 可选的接入示例
 
-记忆服务和模型服务是两个本地进程。模型可以从用户原话中提议保存内容，回答前再决定要查哪些证据。下面用 [llama.cpp 的本地服务](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)和 [Qwen3 4B Instruct 的 GGUF 量化版](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)。模型文件与数据库都留在本机。
+下面的命令运行一个独立的示例客户端，用于验证接入 AI 如何向记忆服务提交原话、查找证据并使用结果。记忆服务可单独运行，接入时只需调用上面的 HTTP 接口。示例使用 [llama.cpp 的本地服务](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)和 [Qwen3 4B Instruct 的 GGUF 量化版](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)。模型文件与数据库都留在本机。
 
 ```powershell
 llama-server --model models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf --host 127.0.0.1 --port 8080 --ctx-size 4096 --alias local
@@ -133,8 +137,6 @@ python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习 --sa
 模型给出的具体事实标签超出接入应用的配置时，会丢弃该标签，已通过检查的原话和类别仍可保存。
 
 聊天启动时会显示本次是否开启保存。平时只显示回答。输入 `/sources` 可查看上一条回答所用的记忆原文和编号。自动保存连续中断时只提醒一次，仍继续尝试回答当前问题。
-
-普通计划即使缺少可用时段，也可以先给能灵活执行的步骤。明确要求按个人空闲时间排日程时，助手先用当前对话和库里已有的时段，两处都没有时再问缺的那一项。一般建议和可选的个性化信息留给应用自行处理。
 
 运行端到端对照：
 

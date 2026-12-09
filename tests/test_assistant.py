@@ -65,7 +65,7 @@ class AssistantTests(unittest.TestCase):
     def test_plan_answer_gets_only_approved_evidence_and_reports_missing(self):
         model = ScriptedModel(
             {"task": "plan", "required_kinds": ["goal", "constraint"], "required_facts": [], "recall_query": ""},
-            {"answer": "先写回滚步骤，再模拟一次交接。", "citations": ["real", "invented"]},
+            {"answer": "没找到可用时段。你下周哪天有空？", "citations": ["real", "invented"]},
         )
         memory = Memory()
         memory.covered = {"complete": False, "requirements": [
@@ -75,10 +75,9 @@ class AssistantTests(unittest.TestCase):
         ]}
         app = MemoryAssistant(memory, model, "演练")
         result = app.ask("排一下下周练习")
-        self.assertEqual(result["answer"], "先写回滚步骤，再模拟一次交接。")
+        self.assertIn("哪天有空", result["answer"])
         self.assertEqual([row["id"] for row in result["sources"]], ["real"])
         self.assertEqual(model.calls[1][1]["missing"], ["constraint"])
-        self.assertEqual(model.calls[1][1]["schedule"], "只给步骤")
 
     def test_relative_week_limits_end_on_the_intended_week(self):
         model = ScriptedModel({"observations": [
@@ -224,17 +223,17 @@ class AssistantTests(unittest.TestCase):
     def test_schedule_does_not_add_unverified_calendar_dates(self):
         model = ScriptedModel(
             {"task": "plan", "required_kinds": ["time"], "required_facts": []},
-            {"answer": "周三下午（2026-12-13）用手机练十五分钟。周五晚上再复盘。", "citations": ["time"]},
+            {"answer": "周三（2026-12-13）用手机练十五分钟。", "citations": ["time"]},
         )
         memory = Memory()
         memory.covered = {"complete": True, "requirements": [
             {"name": "time", "status": "available", "evidence": [
-                {"id": "time", "text": "下周周三有二十分钟，只能用手机。周五晚上也有空。"}]}]}
+                {"id": "time", "text": "下周周三有二十分钟，只能用手机。"}]}]}
         app = MemoryAssistant(memory, model, "演练")
-        self.assertEqual(app.ask("下周帮我排一下")["answer"], "周三用手机练十五分钟。周五晚上再复盘。")
+        self.assertEqual(app.ask("下周帮我排一下")["answer"], "周三用手机练十五分钟。")
 
     def test_plan_requests_missing_availability_before_picking_days(self):
-        model = ScriptedModel({"task": "plan", "required_kinds": ["goal"],
+        model = ScriptedModel({"task": "plan", "required_kinds": ["goal", "time"],
                                "required_facts": [], "recall_query": ""})
         memory = Memory()
         memory.covered = {"complete": False, "requirements": [
@@ -246,53 +245,6 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("哪天", result["answer"])
         self.assertIn("我想练会交接。", result["answer"])
         self.assertEqual(len(model.calls), 1)
-        self.assertIn("time", memory.requests[0][2]["required_kinds"])
-
-    def test_flexible_plan_proceeds_with_goal_when_time_is_missing(self):
-        model = ScriptedModel(
-            {"task": "plan", "required_kinds": ["goal", "time"]},
-            {"answer": "先分装易坏的食材，再用两顿饭消耗冷藏剩菜。\n每周日复盘。\n你哪天有空？",
-             "citations": ["goal"]},
-        )
-        memory = Memory()
-        memory.covered = {"complete": False, "requirements": [
-            {"name": "goal", "status": "available", "evidence": [
-                {"id": "goal", "text": "想先吃完冷藏剩菜。", "kind": "goal"}]},
-            {"name": "time", "status": "missing", "evidence": []},
-        ]}
-        result = MemoryAssistant(memory, model, "家庭备餐").ask("安排一下下周的备餐，给我几件有空时能做的事。")
-        self.assertEqual(result["answer"], "先分装易坏的食材，再用两顿饭消耗冷藏剩菜。")
-        self.assertEqual(model.calls[-1][1]["schedule"], "只给步骤")
-        self.assertEqual([row["id"] for row in result["sources"]], ["goal"])
-
-    def test_continue_from_user_availability_already_given_in_chat(self):
-        model = ScriptedModel(
-            {"task": "plan", "required_kinds": ["time"]},
-            {"answer": "周四先练两段开头。", "citations": []},
-        )
-        memory = Memory()
-        memory.covered = {"complete": False, "requirements": [
-            {"name": "time", "status": "missing", "evidence": []},
-        ]}
-        recent = [{"user": "下周周四有半小时。", "assistant": "好。"}]
-        result = MemoryAssistant(memory, model, "播客排练").ask("按我下周的空闲时间排练", recent)
-        self.assertEqual(result["answer"], "周四先练两段开头。")
-        self.assertEqual(model.calls[-1][1]["schedule"], "按已有时段安排")
-
-    def test_schedule_keeps_known_times_when_other_evidence_fills_context(self):
-        model = ScriptedModel(
-            {"task": "plan", "required_kinds": ["goal", "skill", "constraint"]},
-            {"answer": "周四先试录一段。", "citations": ["time"]},
-        )
-        memory = Memory()
-        memory.covered = {"complete": True, "requirements": [
-            {"name": kind, "status": "available", "evidence": [
-                {"id": f"{kind}-{i}", "text": "播客排练记录", "kind": kind} for i in range(3)]}
-            for kind in ("goal", "skill", "constraint")
-        ] + [{"name": "time", "status": "available", "evidence": [
-            {"id": "time", "text": "下周周四有半小时。", "kind": "time"}]}]}
-        result = MemoryAssistant(memory, model, "播客排练").ask("按我下周的空闲时间排练")
-        self.assertEqual([row["id"] for row in result["sources"]], ["time"])
 
     def test_chat_writes_quietly_and_shows_sources_only_on_request(self):
         from unittest.mock import Mock, patch

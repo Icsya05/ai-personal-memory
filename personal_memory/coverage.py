@@ -5,27 +5,29 @@ from .store import KINDS, Problem, fact_name, string
 def requested(data, field, validate):
     values = data.get(field, [])
     if not isinstance(values, list) or len(values) > 12:
-        raise Problem(400, f"{field} must be an array of up to 12 labels")
+        raise Problem(400, f"{field} must be an array of up to 12 labels", code="invalid_value", fields=(field,))
     names = [validate(value) for value in values]
     if len(names) != len(set(names)):
-        raise Problem(400, f"{field} contains duplicate labels")
+        raise Problem(400, f"{field} contains duplicate labels", code="invalid_value", fields=(field,))
     return names
 
 
 def kind_name(value):
     if not isinstance(value, str) or value not in KINDS or value == "unclassified":
-        raise Problem(400, "invalid required kind")
+        raise Problem(400, "invalid required kind", code="invalid_value", fields=("required_kinds",))
     return value
 
 
 def requirements_for(data):
-    if data.keys() - {"topic", "required_kinds", "required_facts"}:
-        raise Problem(400, "unknown coverage field")
+    unknown_fields = data.keys() - {"topic", "required_kinds", "required_facts"}
+    if unknown_fields:
+        raise Problem(400, "unknown coverage field", code="unknown_field", fields=sorted(unknown_fields))
     topic = string(data, "topic", 150).casefold()
     kinds = requested(data, "required_kinds", kind_name)
-    facts = requested(data, "required_facts", fact_name)
+    facts = requested(data, "required_facts", lambda value: fact_name(value, "required_facts"))
     if not 1 <= len(kinds) + len(facts) <= 12:
-        raise Problem(400, "request between 1 and 12 requirements")
+        raise Problem(400, "request between 1 and 12 requirements", code="invalid_value",
+                      fields=("required_kinds", "required_facts"))
     return topic, kinds, facts
 
 

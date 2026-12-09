@@ -13,15 +13,16 @@ STRATEGIES = ("keyword", "semantic", "hybrid")
 
 
 def options(data):
-    if data.keys() - {"query", "task", "topic", "limit", "strategy"}:
-        raise Problem(400, "unknown search field")
+    unknown_fields = data.keys() - {"query", "task", "topic", "limit", "strategy"}
+    if unknown_fields:
+        raise Problem(400, "unknown search field", code="unknown_field", fields=sorted(unknown_fields))
     query = string(data, "query", 2000)
     topic = string(data, "topic", 150).casefold() if "topic" in data else None
     task = choice(data, "task", TASKS, "general")
     strategy = choice(data, "strategy", STRATEGIES, "keyword")
     limit = data.get("limit", 6)
     if type(limit) is not int or not 1 <= limit <= 20:
-        raise Problem(400, "limit must be an integer between 1 and 20")
+        raise Problem(400, "limit must be an integer between 1 and 20", code="invalid_value", fields=("limit",))
     return query, topic, task, strategy, limit
 
 

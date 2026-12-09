@@ -114,6 +114,8 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
                 status, data = self.dispatch()
             except Problem as error:
                 status, data = error.status, {"error": str(error)}
+                if error.issue is not None:
+                    data["issue"] = error.issue
             except (ValueError, UnicodeError):
                 status, data = 400, {"error": "invalid request"}
             result = json.dumps(data, ensure_ascii=False).encode()
