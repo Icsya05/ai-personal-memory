@@ -171,3 +171,56 @@ class MemoryServiceTests(unittest.TestCase):
         self.assertIn("现场掉线", observed[0])
         self.assertIn("向量", payload["evidence"][0]["reason"])
         self.assertEqual(self.request("POST", "/search", {**body, "topic": "其他"}, token="reader-token")[1]["evidence"], [])
+
+    def check_coverage(self, topic, token="reader-token", **needs):
+        return self.request("POST", "/coverage", {"topic": topic, **needs}, token=token)
+
+    def test_fact_requires_exact_label_and_respects_scope(self):
+        self.write("discussion", "只讨论过这套房的电费", topic="自住房")
+        self.write("friend", "室友家电费已经交到月底", topic="自住房",
+                   subject="other", fact_key="electricity.paid_until")
+        self.write("private", "只留本人可见的电费缴费日期", topic="自住房",
+                   readers=[], fact_key="electricity.paid_until")
+        self.write("wrong-topic", "另一套房交到七月", topic="父母家",
+                   fact_key="electricity.paid_until")
+        self.write("old", "以前的账单日期", topic="自住房", occurred_on="2000-01-01",
+                   valid_until="2000-01-02", fact_key="electricity.paid_until")
+        need = {"required_facts": ["electricity.paid_until"]}
+        status, report = self.check_coverage("自住房", **need)
+        self.assertEqual(status, 200)
+        self.assertTrue(all(entry["status"] == "missing" for entry in report["requirements"]))
+        self.assertFalse(report["complete"])
+        self.assertFalse(report["requirements"][0]["evidence"])
+
+        status, row = self.write("current", "电费预缴到六月三十日", topic="自住房",
+                                 fact_key="electricity.paid_until")
+        self.assertEqual(status, 201)
+        report = self.check_coverage("自住房", **need)[1]
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["requirements"][0]["evidence"][0]["id"], row["id"])
+        self.assertEqual(report["requirements"][0]["status"], "available")
+
+        _, alternative = self.write("next-date", "电费预缴到六月二十日", topic="自住房",
+                                    fact_key="electricity.paid_until")
+        report = self.check_coverage("自住房", **need)[1]
+        self.assertEqual(report["requirements"][0]["status"], "ambiguous")
+        self.assertFalse(report["complete"])
+        self.assertEqual(self.request("DELETE", "/memories/" + alternative["id"], {"version": 1})[0], 200)
+        self.assertTrue(self.check_coverage("自住房", **need)[1]["complete"])
+        self.assertEqual(self.request("PATCH", "/memories/" + row["id"], {"version": 1, "fact_key": None})[0], 200)
+        self.assertFalse(self.check_coverage("自住房", **need)[1]["complete"])
+
+    def test_plan_checks_each_requested_kind(self):
+        self.write("goal", "独立写出能用的交接清单", topic="社区值班", kind="goal")
+        needs = {"required_kinds": ["goal", "time"]}
+        expected = ["available", "missing"]
+        report = self.check_coverage("社区值班", **needs)[1]
+        self.assertEqual([row["status"] for row in report["requirements"]], expected)
+        self.assertFalse(report["complete"])
+        self.write("times", "周二与周四各十五分钟", topic="社区值班", kind="time")
+        report = self.check_coverage("社区值班", **needs)[1]
+        self.assertEqual([row["status"] for row in report["requirements"]], ["available", "available"])
+        self.assertTrue(report["complete"])
+        self.assertEqual(self.check_coverage("社区值班", required_kinds=["time", "time"])[0], 400)
+        self.assertEqual(self.check_coverage("社区值班", required_facts=["?"])[0], 400)
+        self.assertEqual(self.check_coverage("社区值班")[0], 400)

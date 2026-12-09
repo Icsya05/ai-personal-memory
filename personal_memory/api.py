@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .coverage import coverage
 from .retrieval import search
 from .store import Problem, Store
 
@@ -58,6 +59,8 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
                         raise Problem(403, "write access required")
                     created, memory = store.create(self.body(), client)
                     return (201 if created else 200), memory
+            if path == "/coverage" and method == "POST":
+                return 200, coverage(store.list(client, active=True), self.body())
             if path == "/search" and method == "POST":
                 data = self.body()
                 result = search(store.list(client, active=True), data, semantic, semantic_threshold)

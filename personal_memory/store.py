@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
@@ -14,7 +15,7 @@ class Problem(Exception):
 
 KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified"}
 SUBJECTS = {"self", "other", "assistant"}
-FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until"}
+FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS memories (
     topic TEXT,
     subject TEXT,
     kind TEXT,
+    fact_key TEXT,
     readers TEXT NOT NULL,
     occurred_on TEXT,
     valid_until TEXT,
@@ -49,6 +51,12 @@ def choice(data, key, options, default):
     value = string(data, key, 32, default)
     if value not in options:
         raise Problem(400, f"invalid {key}")
+    return value
+
+
+def fact_name(value):
+    if not isinstance(value, str) or len(value) > 80 or not re.fullmatch(r"[a-z0-9]+(?:[._-][a-z0-9]+)*", value):
+        raise Problem(400, "fact labels must be lower-case identifiers of up to 80 characters")
     return value
 
 
@@ -87,6 +95,10 @@ class Store:
         self.clients = clients
         with self.connection() as db:
             db.executescript(SCHEMA)
+        with self.connection(write=True) as db:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
+            if "fact_key" not in columns:
+                db.execute("ALTER TABLE memories ADD COLUMN fact_key TEXT")
 
     @contextmanager
     def connection(self, write=False):
@@ -106,8 +118,10 @@ class Store:
         if (not isinstance(readers, list) or len(readers) > 100
                 or any(not isinstance(app, str) or app not in apps for app in readers)):
             raise Problem(400, "readers must name configured apps for this user")
+        fact = data.get("fact_key")
         record = {
             "text": string(data, "text", 8000),
+            "fact_key": fact_name(fact) if fact is not None else None,
             "topic": string(data, "topic", 150),
             "subject": choice(data, "subject", SUBJECTS, None),
             "kind": choice(data, "kind", KINDS, "unclassified"),
@@ -124,7 +138,13 @@ class Store:
             raise Problem(400, "unknown memory field")
         record = self.clean(data, client["user"])
         key = (client["user"], client["app"], string(data, "source_id", 200))
-        fingerprint = hashlib.sha256(json.dumps(record, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        fingerprint_fields = dict(record)
+        if record["fact_key"] is None:
+            # Keep existing source fingerprints valid after adding this optional field.
+            del fingerprint_fields["fact_key"]
+        fingerprint = hashlib.sha256(
+            json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest()
         with self.connection(write=True) as db:
             old = db.execute(
                 "SELECT * FROM memories WHERE user_id=? AND app=? AND source_id=?", key
@@ -136,9 +156,9 @@ class Store:
             record.update(id=uuid4().hex, user_id=key[0], app=key[1], source_id=key[2],
                           fingerprint=fingerprint, updated_at=now())
             db.execute("""
-                INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,topic,subject,kind,
+                INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,topic,subject,kind,fact_key,
                                       readers,occurred_on,valid_until,updated_at)
-                VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:topic,:subject,:kind,
+                VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:topic,:subject,:kind,:fact_key,
                         :readers,:occurred_on,:valid_until,:updated_at)
             """, record)
             return True, self.get(record["id"], client, db)
@@ -177,7 +197,7 @@ class Store:
                 raise Problem(409, "memory version changed")
             if delete:
                 db.execute("""
-                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL,
+                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL,
                         readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL,
                         updated_at=?, version=version+1 WHERE id=?
                 """, (now(), item_id))
@@ -188,7 +208,7 @@ class Store:
             new.update(id=item_id, updated_at=now())
             db.execute("""
                 UPDATE memories SET text=:text, topic=:topic, subject=:subject, kind=:kind,
-                    readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until,
+                    readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until, fact_key=:fact_key,
                     updated_at=:updated_at, version=version+1 WHERE id=:id
             """, new)
             return self.get(item_id, client, db)
