@@ -97,3 +97,31 @@ python -X utf8 -m personal_memory.compare_retrieval models/e5-small
 运行 `python -X utf8 -m benchmarks.check_coverage` 可复查八道先前设计的留出题，涵盖缴费日期、课程基础、练习时间、更正和未知信息。
 
 预算复盘题另外比较了宽泛的“经历”类别和具体的“上次预算被退回的原因”。宽泛查询会带回差旅报销记录。需要回答具体事实时，应传具体要求。
+
+## 用本地模型自然对话
+
+记忆服务和模型服务是两个本地进程。模型可以从用户原话中提议保存内容，回答前再决定要查哪些证据。下面用 llama.cpp 的 OpenAI 兼容接口。模型文件与数据库都留在本机。
+
+```powershell
+llama-server --model models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf --host 127.0.0.1 --port 8080 --ctx-size 4096
+python -m personal_memory.api --db memory.sqlite3 --clients clients.json
+```
+
+两个进程分别在终端运行。自用真实资料时，可给 llama-server 配置 API 令牌并为客户端设置 `MEMORY_MODEL_TOKEN`。准备好 `MEMORY_TOKEN` 后，可在第三个终端用同一个主题连续对话。默认聊天只读取记忆。使用有写入权限的令牌并指定 `--save-observations`，聊天时会选择性保存用户自己的陈述。
+
+```powershell
+python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习
+python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习 --save-observations --share-with tutor
+```
+
+单独留一条经历也可以用 `remember`，另一款接入应用用 `ask`。两个应用需要使用同一主题，并按权限分享记录。查询结构化个人事实时，可用一个小 JSON 文件定义这个主题下共用的标签，如 `{"electricity.paid_until":"本人出租房电费已经缴到的日期"}`，两个客户端都传 `--facts <文件>`。具体对话的原文和查询无需人工标注。聊天使用最近四轮对话作为当前线索。
+
+自动写入保存模型选中的可核对原话，也会保留模型给出的类别和可选事实标签。目前更正与删除由本人经管理接口完成。属于同一具体事实的多条不同记录会提示核对。
+
+运行端到端对照：
+
+```powershell
+python -X utf8 -m benchmarks.dialogue --trace --baseline
+```
+
+该命令使用临时数据库，两个独立的虚构应用分别记录经历与查询。对照模式让同一个模型再回答一遍，但只给当前问题。基准用预先写下的关键证据和有限的文本条件计分，具体回答可从输出中人工复核。
