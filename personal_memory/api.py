@@ -1,0 +1,116 @@
+import argparse
+import hmac
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .retrieval import search
+from .store import Problem, Store
+
+
+ROLES = {"reader", "writer", "owner"}
+
+
+def make_server(path, clients, port=8765):
+    if not isinstance(clients, dict) or not clients:
+        raise ValueError("configure at least one client")
+    for token, client in clients.items():
+        if (not isinstance(token, str) or not token or not isinstance(client, dict)
+                or any(not isinstance(client.get(key), str) or not client[key].strip()
+                       for key in ("app", "user", "role")) or client["role"] not in ROLES):
+            raise ValueError("invalid client configuration")
+    entries = [(token.encode(), client.copy()) for token, client in clients.items()]
+    store = Store(path, clients)
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def log_message(self, *_):
+            # Request metadata can expose personal queries.
+            pass
+
+        def body(self):
+            try:
+                data = json.loads(self.raw_body)
+                if not isinstance(data, dict):
+                    raise Problem(400, "request body must be a JSON object")
+                return data
+            except (UnicodeError, ValueError, RecursionError):
+                raise Problem(400, "body must be valid JSON") from None
+
+        def dispatch(self):
+            method = self.command
+            path = urlsplit(self.path).path
+            header = self.headers.get("Authorization", "").encode()
+            client = next((value for token, value in entries
+                           if hmac.compare_digest(header, b"Bearer " + token)), None)
+            if client is None:
+                raise Problem(401, "valid client token required")
+            is_owner = client["role"] == "owner"
+            if path == "/memories":
+                if method == "GET":
+                    if not is_owner:
+                        raise Problem(403, "owner access required")
+                    return 200, {"memories": store.list(client)}
+                if method == "POST":
+                    if client["role"] == "reader":
+                        raise Problem(403, "write access required")
+                    created, memory = store.create(self.body(), client)
+                    return (201 if created else 200), memory
+            if path == "/search" and method == "POST":
+                data = self.body()
+                result = search(store.list(client, active=True), data)
+                return 200, {"evidence": result}
+            if path.startswith("/memories/") and path.count("/") == 2:
+                item = path.rsplit("/", 1)[1]
+                if method == "GET":
+                    return 200, store.get(item, client)
+                if method in ("PATCH", "DELETE"):
+                    if not is_owner:
+                        raise Problem(403, "owner access required")
+                    return 200, store.edit(item, self.body(), client, delete=method == "DELETE")
+            raise Problem(404, "endpoint not found")
+
+        def handle_request(self):
+            try:
+                # Consume a bounded body before replying, even when access is denied.
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get("Transfer-Encoding") or not 0 <= size <= 65536:
+                    raise Problem(400, "invalid request body length")
+                self.raw_body = self.rfile.read(size)
+                status, data = self.dispatch()
+            except Problem as error:
+                status, data = error.status, {"error": str(error)}
+            except (ValueError, UnicodeError):
+                status, data = 400, {"error": "invalid request"}
+            result = json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(result)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(result)
+
+        do_GET = do_POST = do_PATCH = do_DELETE = handle_request
+
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the local personal memory service.")
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--clients", type=Path, required=True)
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    clients = json.loads(args.clients.read_text(encoding="utf-8-sig"))
+    with make_server(args.db, clients, args.port) as server:
+        print(f"Personal memory service listening on http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
