@@ -68,5 +68,26 @@ def main():
               f"正确返回空={total['empty']}/4, 平均每次={1000 * total['time'] / len(CASES):.0f}ms")
 
 
+    print("人工提炼方法的小实验（不计入上述分数）")
+    show_analogy_example(model)
+
+
+def show_analogy_example(model):
+    query = next(query for _, query, expected in CASES if expected == "split")
+    abstract_query = "有没有处理一个输入后立即更新它影响的结果、之后不用再扫描这条输入的旧经验？"
+    cue = " 思路：处理一次输入就直接更新受影响的结果，只保留中间状态，输入之后无需重复访问。"
+    affected = [(key, topic + "。" + text) for key, topic, text in FACTS]
+    for label, prompt, add_cue in (
+        ("原问与原文", query, False),
+        ("只补旧经历的方法", query, True),
+        ("同时改写查询和补旧经历的方法", abstract_query, True),
+    ):
+        passages = [text + (cue if add_cue and key == "split" else "") for key, text in affected]
+        scores = model(prompt, passages)
+        order = sorted(zip(scores, (key for key, _ in affected)), reverse=True)
+        rank = next(i for i, (_, key) in enumerate(order, 1) if key == "split")
+        print(f"  {label}：观景台排第 {rank}/{len(order)}")
+
+
 if __name__ == "__main__":
     main()
