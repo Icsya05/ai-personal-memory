@@ -1,0 +1,5 @@
+{
+  "REPLACE_WITH_NOTES_TOKEN": {"app": "notes", "user": "local", "role": "writer"},
+  "REPLACE_WITH_TUTOR_TOKEN": {"app": "tutor", "user": "local", "role": "reader"},
+  "REPLACE_WITH_OWNER_TOKEN": {"app": "owner", "user": "local", "role": "owner"}
+}

@@ -1,2 +1,171 @@
-# ai-personal-memory
-AI 个人记忆库：跨应用共享、可追溯、可纠正的个人记忆服务
+# AI 个人记忆库
+
+这是一个本地记忆服务。获准接入的应用可以共享带来源的个人经历。记忆服务负责校验字段、存原文、检索和返回证据状态。接入的 AI 负责理解信息、给出答复，以及决定何时确实需要向用户澄清。本人能检查原文、修改记录、收回共享权限或删除记录。
+
+当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。默认检索使用关键词和应用提交的类别。可选装本地向量模型，用来查措辞不同的经历。应用仍需核对检索证据并生成最终答复。服务仅监听本机回环地址。
+
+## 运行演示
+
+需要 Python 3.7 或以上，建议使用仍在维护的 Python 版本。演示使用标准库，启动临时服务，创建四份虚构档案，用两个独立应用身份写入和检索，随后验证一处更正和删除。
+
+```powershell
+python -X utf8 -m personal_memory.demo
+python -m unittest discover -s tests -v
+```
+
+## 启动自己的服务
+
+复制 `clients.example.json` 为 `clients.json`。将三个示例键替换为不同的随机令牌，令牌生成命令为 `python -c "import secrets; print(secrets.token_urlsafe(32))"`。三个应用同属 `local` 用户，`notes` 可写，`tutor` 只读，`owner` 管理记录。设置或修改身份后重启服务。
+
+```powershell
+python -m personal_memory.api --db memory.sqlite3 --clients clients.json
+```
+
+在另一终端把该应用的令牌设为 `MEMORY_TOKEN` 环境变量，使用 PowerShell 发送结构化 JSON。下面使用虚构资料。
+
+```powershell
+$memoryHeaders = @{ Authorization = "Bearer $env:MEMORY_TOKEN" }
+$observation = @{
+    source_id = "practice-1"
+    subject = "self"
+    text = "上次写对了普通二分查找，重复值仍需提示。"
+    topic = "二分查找"
+    kind = "skill"
+    occurred_on = "2026-12-08"
+    readers = @("tutor")
+} | ConvertTo-Json -Compress
+Invoke-RestMethod http://127.0.0.1:8765/memories -Method Post -Headers $memoryHeaders -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($observation))
+```
+
+切换为 `tutor` 的令牌后，查询同一个主题。
+
+```powershell
+$memoryHeaders = @{ Authorization = "Bearer $env:MEMORY_TOKEN" }
+$recall = @{ query = "这题从哪一步讲？"; topic = "二分查找"; task = "explain" } | ConvertTo-Json -Compress
+Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHeaders -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($recall))
+```
+
+也可以用 `python -X utf8 -m personal_memory.client --help` 查看命令行客户端用法。
+
+## 接口
+
+每个请求使用 `Authorization: Bearer <令牌>`。用户归属与应用身份由服务配置决定。请使用应用自己的稳定来源编号。重试时保持原来的写入字段（包括主题名或编号的传法），服务会返回已有的记录。`method` 作为派生的检索提示，可以在重试时传入不同表述，已保存的做法以首次写入为准，之后由本人通过 `PATCH` 更正。
+
+| 操作 | 接口 | 行为 |
+| --- | --- | --- |
+| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`subject`、`occurred_on`，并提供 `topic` 或 `topic_id`。可选 `readers`、`kind`、`valid_until`、`fact_key`、`replaces`、`method`。默认只向写入应用及本人可见。 |
+| 按当前需要找证据 | `POST /search` | 必填 `query`。可选 `topic` 或 `topic_id`，还可指定 `limit`、`task` 和 `search_field`。任务支持 `general`、`explain` 和 `plan`。结果含原文、应用、来源编号和命中原因。 |
+| 查回原文 | `GET /memories/{id}` | 按访问范围返回原文或 404。 |
+| 查看个人记录 | `GET /memories` | 仅本人。可看到已到期的历史记录。 |
+| 更正或撤回共享 | `PATCH /memories/{id}` | 仅本人。发送当前 `version` 与要修改的字段，可将 `readers` 设为空。 |
+| 删除 | `DELETE /memories/{id}` | 仅本人。发送当前 `version`。服务清除在线内容，保留内部来源标识来阻止重试恢复已删记录。 |
+
+`subject` 是记录所描述的主体，取 `self`、`other` 或 `assistant`。只有本人相关记录进入当前的主动检索。`kind` 支持 `skill`、`goal`、`time`、`constraint`、`experience`、`decision`、`preference` 和 `unclassified`。学习或计划所需类别缺失时，系统也会返回主题匹配、尚未归类的原文供应用检查。时间字段用 `YYYY-MM-DD`。设定 `valid_until` 的记录到期后会退出搜索，获准应用仍可凭编号查看历史原文。需要永久撤回该条记录的共享时，请更新其 `readers`。
+
+分类尚未确定时，可以省略 `kind`，服务会按 `unclassified` 保存。如果原话只给了大致时间，应用可以保留原话并省略具体事实标签。记录本身的 `occurred_on` 仍需使用可确认的日期，例如用户作出这条陈述的日期。
+
+读写参数有格式问题时，服务把 `issue.code` 和 `issue.fields` 随 HTTP 400 返回给调用方。例如记录缺少 `occurred_on` 时返回 `{"code":"required_field","fields":["occurred_on"]}`，日期格式错误时返回 `invalid_date`。应用可结合本轮上下文或自己的配置修正请求再提交。查询结果用 `evidence` 或 `available`、`missing`、`ambiguous` 状态及对应原文返回。是否需要向用户澄清，由接入 AI 根据这些信息和当前任务决定。
+
+演示模拟了大三学生提到“空表跑崩了”但未被归类为能力证据的情形。真实试用还需验证回答质量，以及对没有答案的请求能否稳妥处理。运行时的数据库、令牌和真实档案应保留在个人环境中，备份和导出副本由本人管理。
+
+## 多个应用共用主题
+
+类别回答“这是什么信息”，例如目标、偏好或能力。主题回答“它说的是哪件事”，例如「汇报练习」。两者可以一起帮应用缩小查找范围。同一个主题可以包含多种类别。
+
+1. 本人用 `POST /topics` 提交 `{"name":"汇报练习"}`，获得稳定的 `id`。旧库会为已有主题自动补编号，按名称写入新主题时也会分配编号。
+2. 本人用 `POST /topics/{id}/aliases` 提交 `{"name":"路演排练"}`。接入应用按「汇报练习」、「路演排练」或共享的 `topic_id` 写入和查找时，都使用同一个主题。查询限定主题后，服务仍按原来的共享授权和时效条件选出证据。
+3. 本人可以通过 `GET /topics` 查看主题和别名，通过 `DELETE /topics/{id}/aliases` 提交指定别名并撤销它。若该名称已属于另一个主题，新增别名返回 `409`。要清理主题名称和编号，应先移走或删除该主题下现存的记录，再使用 `DELETE /topics/{id}`。
+
+查询省略主题时，可以跨主题查找。关键词和混合查询还会识别查询原文中完整出现的已登记主题名或别名。
+
+如果两个应用已经各自建过主题，可以先用 `PATCH /memories/{id}` 把记录改到选定的主题编号，再删除空主题并登记它原来的名字为别名。
+
+## 明确更新一项个人事实
+
+用户明确更新了一项事实时，接入应用可以在 `POST /memories` 写入新原话，同时通过 `replaces` 提供旧记录的 `id` 和 `version`，例如 `{"replaces":{"id":"旧记录编号","version":1}}`。新旧记录须是同一主题、同一个 `fact_key`，并且都描述本人。应用只能替换自己写入的记录，本人可以更新自己名下的记录。
+
+新记录写入成功后，旧记录会标为 `superseded: true` 并退出主动检索和证据检查。获准者仍可以按编号查看旧原文。新记录按本次提交的 `readers` 授权。旧记录已经被替换或版本变化时，接口返回 `409`，便于应用重新读取后核对。已经到期的记录作为普通历史材料写入。删除新版后，旧版仍保留历史状态。
+
+如果应用只有一条不同的说法，暂时无法确认两条记录是否存在替换关系，可以照常写入。证据检查会把并存的不同原文标为 `ambiguous`，交给接入 AI 结合上下文处理。
+
+## 跨场景按做法找旧经历
+
+接入 AI 可以在写入原话时附一条可选的 `method`，用最多 300 字记录原话里的做法。例如原话是「给两个人试穿后改好袖口，才做齐三十套」，应用可提炼成「先小批试做，修正问题后再扩大」。服务分别为原话和做法建立索引。修改原话时可以同时更新 `method`，省略它则清除旧做法。
+
+查找可以迁移的经验时，应用把这次的问题改写成想找的做法，例如 `{"query":"如何先用少量数据验证转换，再扩大范围","search_field":"method","strategy":"semantic"}`。配置本地向量模型后，`semantic` 可以找措辞不同的做法。`keyword` 可以查做法里的关键词，也可用 `hybrid` 合并这两种结果。省略 `search_field` 时，查询照常匹配主题和原话。
+
+结果含原话、做法和来源。权限、时效和历史版本规则同时适用。做法由接入 AI 提交，候选是否真能迁移仍要回到原话核对。可选接入示例会在提取做法时要求附上能对照的原句片段。[跨场景检索对照结果](benchmarks/README.md#跨场景按做法检索)
+
+## 可选的本地向量召回
+
+向量模型在本机 CPU 上运行。本节使用 Python 3.12 测试，基础服务继续支持前面的 Python 版本。
+
+```powershell
+python -m pip install -r requirements-semantic.txt
+New-Item -ItemType Directory -Force models/e5-small
+curl.exe -fL "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/model_qint8_avx512_vnni.onnx" -o models/e5-small/model.onnx
+curl.exe -fL "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/tokenizer.json" -o models/e5-small/tokenizer.json
+python -m personal_memory.api --db memory.sqlite3 --clients clients.json --embedding-dir models/e5-small
+python -X utf8 -m personal_memory.compare_retrieval models/e5-small
+```
+
+`POST /search` 的 `strategy` 可设为 `keyword`、`semantic` 或 `hybrid`。省略时采用 `keyword`。显式启用语义检索需要加载模型。向量仅比较已授权、未过期并符合指定主题的本人记录，返回的是待核对的候选原文。加载模型时会为旧档案补生成一次向量，写入和修改原话时会更新向量。查询只编码新问题，在 SQLite 内按距离取候选。语义查询仍会精确比较符合权限和主题条件的向量，耗时会随候选数量增加。
+
+用本仓库的 12 条虚构记录测试了 8 个应找回、4 个应返回空的请求。前 3 条候选的命中数从关键词的 1/8 增至向量和混合的 7/8。阈值 0.87 时三种方式都只有 3/4 次正确返回空，漏掉的正例是从观景台逐边处理联想到字母计数。阈值降到 0.83 时向量方法的 4 个空题全部返回了候选，阈值升到 0.89 时又只找回 3/8 个正例。这是探索样本，阈值需要独立样本复查。模型输入格式见 [multilingual-e5-small 模型资料](https://huggingface.co/intfloat/multilingual-e5-small)。
+
+附带演示人工补充“旧经历采用的方法”和“新任务在找什么办法”。同一条观景台记忆在 12 条候选中由第 7 位升到第 1 位。此处人工事先知道对应关系，结果只说明值得验证自动提炼与查询改写。
+
+另有[含相似干扰记录的留出测试](benchmarks/README.md)，比较已知归属、时效及语义重排对证据选择的影响。
+
+## 检查答案需要的证据
+
+应用可以先搜索可能有关的原文，再用 `POST /coverage` 检查具体信息是否齐全。传入 `topic`（主题名或登记过的别名）或 `topic_id`，接口在该主题内检查获准、未过期的本人记录。例如 `自住房` 和 `父母家` 使用各自的主题。
+
+- 写入可附带 `fact_key`。它应代表一条具体信息，使用小写字母、数字和分隔符，例如 `electricity.paid_until`。是否打这个标签取决于原文是否实际提供了该信息。仅讨论过账单的记录可以照常写入。
+- 查询缴费日期时，可提交 `{"topic":"自住房","required_facts":["electricity.paid_until"]}`。排练习计划时，可提交 `{"topic":"社区值班","required_kinds":["goal","time"]}`。两类要求也可一起提交，总数不超过 12 项。
+- 每项返回 `available`、`missing` 或 `ambiguous`，并附匹配数量和最多三条不同原文。具体事实的多条文本不同会保守标为 `ambiguous`。这种处理也可能把措辞不同、实际相同的说法交给应用核对。所有要求都为 `available` 时，`complete` 才为真。
+- `available` 表示找到了带对应标签的证据。应用仍须核对原文和实际内容。当前标签和查询条件由接入方提供。
+
+运行 `python -X utf8 -m benchmarks.check_coverage` 可复查八道先前设计的留出题，涵盖缴费日期、课程基础、练习时间、更正和未知信息。
+
+预算复盘题另外比较了宽泛的“经历”类别和具体的“上次预算被退回的原因”。宽泛查询会带回差旅报销记录。需要回答具体事实时，应传具体要求。
+
+## 可选的接入示例
+
+下面的命令运行一个独立的示例客户端，用于验证接入 AI 如何向记忆服务提交原话、查找证据并使用结果。记忆服务可单独运行，接入时只需调用上面的 HTTP 接口。示例使用 [llama.cpp 的本地服务](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)和 [Qwen3 4B Instruct 的 GGUF 量化版](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)。模型文件与数据库都留在本机。
+
+```powershell
+llama-server --model models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf --host 127.0.0.1 --port 8080 --ctx-size 4096 --alias local
+python -m personal_memory.api --db memory.sqlite3 --clients clients.json
+```
+
+两个进程分别在终端运行。自用真实资料时，可给 llama-server 配置 API 令牌并为客户端设置 `MEMORY_MODEL_TOKEN`。准备好 `MEMORY_TOKEN` 后，可在第三个终端用同一个主题连续对话。默认聊天只读取记忆。使用有写入权限的令牌并指定 `--save-observations`，聊天时会选择性保存用户自己的陈述。
+
+```powershell
+python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习
+python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习 --save-observations --share-with tutor
+```
+
+单独留一条经历也可以用 `remember`，另一款接入应用用 `ask`。两款应用可以各用自己的 `--topic` 名称，同时传同一个 `--topic-id`，并按权限分享记录。查询结构化个人事实时，可用一个小 JSON 文件定义这个主题下共用的标签，如 `{"electricity.paid_until":"本人出租房电费已经缴到的日期"}`，两个客户端都传 `--facts <文件>`。具体对话的原文和查询无需人工标注。聊天使用最近四轮对话作为当前线索。
+
+自动写入保存模型选中的可核对原话，也会保留模型给出的类别和可选事实标签。目前更正与删除由本人经管理接口完成。属于同一具体事实的多条不同记录会提示核对。
+
+模型给出的具体事实标签超出接入应用的配置时，会丢弃该标签，已通过检查的原话和类别仍可保存。
+
+聊天启动时会显示本次是否开启保存。平时只显示回答。输入 `/sources` 可查看上一条回答所用的记忆原文和编号。自动保存连续中断时只提醒一次，仍继续尝试回答当前问题。
+
+运行端到端对照：
+
+```powershell
+python -X utf8 -m benchmarks.dialogue --trace --baseline
+```
+
+该命令使用临时数据库，两个独立的虚构应用分别记录经历与查询。有独立留出案例可用 `--suite holdout` 运行。对照模式让同一个模型再回答一遍，但只给当前问题。基准用预先写下的关键证据和有限的文本条件计分，具体回答可从输出中人工复核。
+
+语义模式可以另跑跨场景案例。模型先生成查询，找到候选后需摘出支持做法和结果的原文，才会把这段经历交给回答模型。
+
+```powershell
+python -X utf8 -m benchmarks.analogy_dialogue models/e5-small
+```
+
+明确的个人事实优先展示原话。缺少值的表达仍可作为经历保存。计划可以把同一原句用于多个类别，例如一条原话同时提到可用时段与设备限制。出现原始证据中没有的具体日历日期时，助手会移除附在星期后的日期，或提醒先核对日期。
