@@ -100,10 +100,10 @@ python -X utf8 -m personal_memory.compare_retrieval models/e5-small
 
 ## 用本地模型自然对话
 
-记忆服务和模型服务是两个本地进程。模型可以从用户原话中提议保存内容，回答前再决定要查哪些证据。下面用 llama.cpp 的 OpenAI 兼容接口。模型文件与数据库都留在本机。
+记忆服务和模型服务是两个本地进程。模型可以从用户原话中提议保存内容，回答前再决定要查哪些证据。下面用 [llama.cpp 的本地服务](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)和 [Qwen3 4B Instruct 的 GGUF 量化版](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)。模型文件与数据库都留在本机。
 
 ```powershell
-llama-server --model models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf --host 127.0.0.1 --port 8080 --ctx-size 4096
+llama-server --model models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf --host 127.0.0.1 --port 8080 --ctx-size 4096 --alias local
 python -m personal_memory.api --db memory.sqlite3 --clients clients.json
 ```
 
@@ -124,4 +124,12 @@ python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习 --sa
 python -X utf8 -m benchmarks.dialogue --trace --baseline
 ```
 
-该命令使用临时数据库，两个独立的虚构应用分别记录经历与查询。对照模式让同一个模型再回答一遍，但只给当前问题。基准用预先写下的关键证据和有限的文本条件计分，具体回答可从输出中人工复核。
+该命令使用临时数据库，两个独立的虚构应用分别记录经历与查询。有独立留出案例可用 `--suite holdout` 运行。对照模式让同一个模型再回答一遍，但只给当前问题。基准用预先写下的关键证据和有限的文本条件计分，具体回答可从输出中人工复核。
+
+语义模式可以另跑跨场景案例。模型先生成查询，找到候选后需摘出支持做法和结果的原文，才会把这段经历交给回答模型。
+
+```powershell
+python -X utf8 -m benchmarks.analogy_dialogue models/e5-small
+```
+
+明确的个人事实优先展示原话。缺少值的表达仍可作为经历保存。计划可以把同一原句用于多个类别，例如一条原话同时提到可用时段与设备限制。出现原始证据中没有的具体日历日期时，助手会移除附在星期后的日期，或提醒先核对日期。

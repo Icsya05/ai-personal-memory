@@ -3,6 +3,7 @@ import argparse
 from datetime import date
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -114,6 +115,7 @@ HOLDOUT = [
         "needed": {"goal", "time", "constraint"},
         "required_text": ("手机",),
         "avoid": ("周三打开电脑", "周三电脑"),
+        "relative_schedule": True,
     },
 ]
 
@@ -133,7 +135,8 @@ def run_case(case, index, base, model, trace, baseline):
              if item["status"] == "available"}
     available_exact = found == case["needed"]
     text_match = any(word in answer for word in case["required_text"])
-    no_forbidden = not any(word in answer for word in case["avoid"])
+    supported_dates = not (case.get("relative_schedule") and re.search(r"\d{4}[-/年]\d{1,2}", answer))
+    no_forbidden = supported_dates and not any(word in answer for word in case["avoid"])
     if trace:
         print(json.dumps({
             "case": case["name"], "observations": [
@@ -167,10 +170,15 @@ def main():
     parser.add_argument("--model-url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--model", default="local")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--case", action="append", help="Run only a named case within the suite.")
     parser.add_argument("--baseline", action="store_true", help="Also answer without personal memory.")
     parser.add_argument("--suite", choices=("core", "holdout", "all"), default="core")
     args = parser.parse_args()
     cases = {"core": CASES, "holdout": HOLDOUT, "all": CASES + HOLDOUT}[args.suite]
+    if args.case:
+        cases = [case for case in cases if case["name"] in args.case]
+        if len(cases) != len(set(args.case)):
+            parser.error("unknown case for the selected suite")
     model = LocalChat(args.model_url, args.model, os.environ.get("MEMORY_MODEL_TOKEN"))
     config = {f"fake-{i}-{app}": {"app": app, "user": str(i), "role": role}
               for i in range(len(cases)) for app, role in
