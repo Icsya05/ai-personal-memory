@@ -18,7 +18,7 @@ def kind_name(value):
     return value
 
 
-def coverage(records, data):
+def requirements_for(data):
     if data.keys() - {"topic", "required_kinds", "required_facts"}:
         raise Problem(400, "unknown coverage field")
     topic = string(data, "topic", 150).casefold()
@@ -26,6 +26,11 @@ def coverage(records, data):
     facts = requested(data, "required_facts", fact_name)
     if not 1 <= len(kinds) + len(facts) <= 12:
         raise Problem(400, "request between 1 and 12 requirements")
+    return topic, kinds, facts
+
+
+def coverage(records, data):
+    topic, kinds, facts = requirements_for(data)
     scoped = [row for row in records if row["subject"] == "self" and row["topic"].casefold() == topic]
     requirements = []
     for field, names in (("kind", kinds), ("fact_key", facts)):

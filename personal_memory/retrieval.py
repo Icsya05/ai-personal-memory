@@ -1,5 +1,5 @@
 import math
-import re
+from .index import terms
 
 from .store import Problem, choice, string
 
@@ -12,12 +12,7 @@ TASKS = {
 STRATEGIES = ("keyword", "semantic", "hybrid")
 
 
-def terms(text):
-    pieces = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold())
-    return {part[i:i+2] for part in pieces for i in range(max(1, len(part)-1))}
-
-
-def search(records, data, semantic=None, semantic_threshold=0.87):
+def options(data):
     if data.keys() - {"query", "task", "topic", "limit", "strategy"}:
         raise Problem(400, "unknown search field")
     query = string(data, "query", 2000)
@@ -27,13 +22,20 @@ def search(records, data, semantic=None, semantic_threshold=0.87):
     limit = data.get("limit", 6)
     if type(limit) is not int or not 1 <= limit <= 20:
         raise Problem(400, "limit must be an integer between 1 and 20")
-    if strategy != "keyword" and semantic is None:
+    return query, topic, task, strategy, limit
+
+
+def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=None):
+    query, topic, task, strategy, limit = options(data)
+    if strategy != "keyword" and semantic is None and vector_scores is None:
         raise Problem(503, "semantic model not configured")
 
     eligible = [row for row in records if row["subject"] == "self"
                 and (topic is None or topic == row["topic"].casefold())]
     scores = [None] * len(eligible)
-    if eligible and strategy != "keyword":
+    if vector_scores is not None:
+        scores = [vector_scores.get(row["id"]) for row in eligible]
+    elif eligible and strategy != "keyword":
         passages = [f'{row["topic"]}。{row["text"]}' for row in eligible]
         scores = semantic(query, passages)
         if len(scores) != len(eligible) or not all(math.isfinite(score) for score in scores):

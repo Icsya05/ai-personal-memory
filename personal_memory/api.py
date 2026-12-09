@@ -5,8 +5,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .coverage import coverage
-from .retrieval import search
+from .coverage import coverage, requirements_for
+from .retrieval import TASKS, options, search
 from .store import Problem, Store
 
 
@@ -22,7 +22,8 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
                        for key in ("app", "user", "role")) or client["role"] not in ROLES):
             raise ValueError("invalid client configuration")
     entries = [(token.encode(), client.copy()) for token, client in clients.items()]
-    store = Store(path, clients)
+    vectorizer = semantic if hasattr(semantic, "database_id") else None
+    store = Store(path, clients, vectorizer)
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 5
@@ -60,10 +61,21 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
                     created, memory = store.create(self.body(), client)
                     return (201 if created else 200), memory
             if path == "/coverage" and method == "POST":
-                return 200, coverage(store.list(client, active=True), self.body())
+                data = self.body()
+                rows = store.coverage_records(client, *requirements_for(data))
+                return 200, coverage(rows, data)
             if path == "/search" and method == "POST":
                 data = self.body()
-                result = search(store.list(client, active=True), data, semantic, semantic_threshold)
+                query, topic, task, strategy, limit = options(data)
+                if strategy != "keyword" and semantic is None:
+                    raise Problem(503, "semantic model not configured")
+                scores = None
+                if strategy == "keyword" or vectorizer is not None:
+                    rows, scores = store.indexed_records(client, topic, query, TASKS[task], limit,
+                                                         strategy, semantic_threshold)
+                else:
+                    rows = store.list(client, active=True)
+                result = search(rows, data, semantic, semantic_threshold, scores)
                 return 200, {"evidence": result}
             if path.startswith("/memories/") and path.count("/") == 2:
                 item = path.rsplit("/", 1)[1]

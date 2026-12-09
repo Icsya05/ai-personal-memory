@@ -77,7 +77,7 @@ python -m personal_memory.api --db memory.sqlite3 --clients clients.json --embed
 python -X utf8 -m personal_memory.compare_retrieval models/e5-small
 ```
 
-`POST /search` 的 `strategy` 可设为 `keyword`、`semantic` 或 `hybrid`。省略时采用 `keyword`。显式启用语义检索需要加载模型。向量仅比较已授权、未过期并符合指定主题的本人记录，返回的是待核对的候选原文。当前版本在查询时计算候选向量，耗时会随可读记录数量增加。
+`POST /search` 的 `strategy` 可设为 `keyword`、`semantic` 或 `hybrid`。省略时采用 `keyword`。显式启用语义检索需要加载模型。向量仅比较已授权、未过期并符合指定主题的本人记录，返回的是待核对的候选原文。加载模型时会为旧档案补生成一次向量，写入和修改原话时会更新向量。查询只编码新问题，在 SQLite 内按距离取候选。语义查询仍会精确比较符合权限和主题条件的向量，耗时会随候选数量增加。
 
 用本仓库的 12 条虚构记录测试了 8 个应找回、4 个应返回空的请求。前 3 条候选的命中数从关键词的 1/8 增至向量和混合的 7/8。阈值 0.87 时三种方式都只有 3/4 次正确返回空，漏掉的正例是从观景台逐边处理联想到字母计数。阈值降到 0.83 时向量方法的 4 个空题全部返回了候选，阈值升到 0.89 时又只找回 3/8 个正例。这是探索样本，阈值需要独立样本复查。模型输入格式见 [multilingual-e5-small 模型资料](https://huggingface.co/intfloat/multilingual-e5-small)。
 

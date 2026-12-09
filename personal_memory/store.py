@@ -6,6 +6,8 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
+from . import index
+
 
 class Problem(Exception):
     def __init__(self, status, message):
@@ -79,8 +81,8 @@ def now():
 
 def public(row):
     result = dict(row)
-    for field in ("user_id", "fingerprint", "deleted"):
-        result.pop(field)
+    for field in ("user_id", "fingerprint", "deleted", "topic_key"):
+        result.pop(field, None)
     result["readers"] = json.loads(result["readers"])
     return result
 
@@ -90,15 +92,20 @@ def allowed(row, client):
 
 
 class Store:
-    def __init__(self, path, clients):
+    def __init__(self, path, clients, vectorizer=None):
         self.path = path
         self.clients = clients
+        self.vectorizer = vectorizer
         with self.connection() as db:
             db.executescript(SCHEMA)
         with self.connection(write=True) as db:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
             if "fact_key" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN fact_key TEXT")
+            index.initialize(db)
+            index.initialize_vectors(db)
+            if self.vectorizer is not None:
+                index.backfill_vectors(db, self.vectorizer)
 
     @contextmanager
     def connection(self, write=False):
@@ -161,6 +168,8 @@ class Store:
                 VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:topic,:subject,:kind,:fact_key,
                         :readers,:occurred_on,:valid_until,:updated_at)
             """, record)
+            index.project(db, record["id"], client["user"], record)
+            index.update_vector(db, record["id"], record, self.vectorizer)
             return True, self.get(record["id"], client, db)
 
     def get(self, item_id, client, db=None):
@@ -184,6 +193,32 @@ class Store:
         with self.connection() as db:
             return [public(row) for row in db.execute(statement, params) if allowed(row, client)]
 
+    def coverage_records(self, client, topic, kinds, facts):
+        with self.connection() as db:
+            rows = index.coverage_rows(db, client, date.today().isoformat(), topic, kinds, facts)
+            return [public(row) for row in rows]
+
+    def indexed_records(self, client, topic, query, kinds, limit, strategy, threshold):
+        today = date.today().isoformat()
+        vectors = {}
+        query_vector = self.vectorizer.embed_query(query) if strategy != "keyword" else None
+        with self.connection() as db:
+            db.execute("BEGIN")
+            rows = {}
+            if strategy != "semantic":
+                rows.update((row["id"], public(row)) for row in
+                            index.keyword_candidates(db, client, today, topic, query, kinds, limit))
+            if query_vector is not None:
+                index.vector_distance(db)
+                for raw in index.vector_candidates(db, client, today, topic, query_vector,
+                                                   self.vectorizer.database_id, kinds, limit, threshold):
+                    row = public(raw)
+                    vectors[row["id"]] = row.pop("similarity")
+                    rows[row["id"]] = row
+        ordered = sorted(rows.values(), key=lambda row: row["id"])
+        ordered.sort(key=lambda row: (row["occurred_on"], row["updated_at"]), reverse=True)
+        return ordered, vectors
+
     def edit(self, item_id, data, client, delete=False):
         version = data.get("version")
         if type(version) is not int or version < 1:
@@ -197,10 +232,12 @@ class Store:
                 raise Problem(409, "memory version changed")
             if delete:
                 db.execute("""
-                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL,
+                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL,
                         readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL,
                         updated_at=?, version=version+1 WHERE id=?
                 """, (now(), item_id))
+                index.clear_projection(db, item_id)
+                index.update_vector(db, item_id, old, None)
                 return {"id": item_id, "deleted": True}
             if "readers" not in data:
                 old["readers"] = sorted(set(old["readers"]) & self.apps_for(client["user"]))
@@ -211,4 +248,7 @@ class Store:
                     readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until, fact_key=:fact_key,
                     updated_at=:updated_at, version=version+1 WHERE id=:id
             """, new)
+            index.project(db, item_id, client["user"], new, replace=True)
+            if any(new[field] != old[field] for field in ("text", "topic", "subject")):
+                index.update_vector(db, item_id, new, self.vectorizer)
             return self.get(item_id, client, db)

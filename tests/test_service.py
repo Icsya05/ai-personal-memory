@@ -224,3 +224,80 @@ class MemoryServiceTests(unittest.TestCase):
         self.assertEqual(self.check_coverage("社区值班", required_kinds=["time", "time"])[0], 400)
         self.assertEqual(self.check_coverage("社区值班", required_facts=["?"])[0], 400)
         self.assertEqual(self.check_coverage("社区值班")[0], 400)
+
+    def test_indexed_queries_bypass_full_memory_list_and_follow_edits(self):
+        from unittest.mock import patch
+        from personal_memory.store import Store
+
+        _, goal = self.write("scope", "要练习离线演示", topic="汇报", kind="goal")
+        for i in range(12):
+            self.write("noise-" + str(i), "练习汇报，但是另一件事", topic="无关", kind="goal")
+        with patch.object(Store, "list", side_effect=AssertionError("full memory listing")):
+            self.assertEqual(
+                self.check_coverage("汇报", required_kinds=["goal"])[1]["requirements"][0]["matches"], 1)
+            status, result = self.request("POST", "/search", {
+                "topic": "汇报", "query": "离线演示", "task": "general",
+            }, token="reader-token")
+            self.assertEqual(status, 200)
+            self.assertEqual([row["id"] for row in result["evidence"]], [goal["id"]])
+            self.request("PATCH", "/memories/" + goal["id"], {"version": 1, "topic": "内部培训", "readers": []})
+            self.assertFalse(self.check_coverage("汇报", required_kinds=["goal"])[1]["complete"])
+            self.assertEqual(self.search(query="离线演示", task="general"), [])
+
+    def test_vectors_are_written_once_and_reused_after_restart(self):
+        class Embedding:
+            database_id = "test-model-v1"
+
+            def __init__(self):
+                self.documents = []
+                self.queries = []
+
+            def embed_passage(self, text):
+                import struct
+                self.documents.append(text)
+                return struct.pack("<2f", 1, 0) if "预存样例" in text else struct.pack("<2f", 0, 1)
+
+            def embed_query(self, query):
+                import struct
+                self.queries.append(query)
+                return struct.pack("<2f", 1, 0)
+
+        self.stop(self.server, self.thread)
+        model = Embedding()
+        self.start_with_embedding(model)
+        _, relevant = self.write("relevant", "现场没连上网，改用预存样例。", topic="路演")
+        self.write("private-vector", "预存样例", topic="路演", readers=[])
+        self.assertEqual(len(model.documents), 2)
+        query = {"query": "怎样准备离线展示？", "strategy": "semantic"}
+        for _ in range(2):
+            status, body = self.request("POST", "/search", query, token="reader-token")
+            self.assertEqual(status, 200)
+            self.assertEqual([row["id"] for row in body["evidence"]], [relevant["id"]])
+        self.assertEqual(len(model.documents), 2)
+        self.assertEqual(len(model.queries), 2)
+
+        self.stop(self.server, self.thread)
+        restarted = Embedding()
+        self.start_with_embedding(restarted)
+        self.assertFalse(restarted.documents)
+        item_path = "/memories/" + relevant["id"]
+        self.assertEqual(self.request("PATCH", item_path, {"version": 1, "text": "换成口头讲解。"})[0], 200)
+        self.assertEqual(len(restarted.documents), 1)
+        self.assertFalse(self.request("POST", "/search", query, token="reader-token")[1]["evidence"])
+        self.assertEqual(self.request("PATCH", item_path, {
+            "version": 2, "text": "预存样例已经上传。", "readers": [],
+        })[0], 200)
+        self.assertFalse(self.request("POST", "/search", query, token="reader-token")[1]["evidence"])
+        self.assertEqual(self.request("DELETE", item_path, {"version": 3})[0], 200)
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.path)) as database:
+            self.assertIsNone(database.execute(
+                "SELECT 1 FROM memory_vectors WHERE memory_id=?", (relevant["id"],)
+            ).fetchone())
+
+    def start_with_embedding(self, model):
+        self.server = make_server(self.path, self.clients, port=0, semantic=model)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop, self.server, self.thread)

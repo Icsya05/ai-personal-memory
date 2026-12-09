@@ -1,4 +1,5 @@
 """Optional local multilingual E5 inference."""
+import hashlib
 from pathlib import Path
 
 
@@ -9,6 +10,12 @@ class LocalE5:
         from tokenizers import Tokenizer
 
         directory = Path(directory)
+        digest = hashlib.sha256(b"e5-average-pool-512-v1")
+        for filename in ("tokenizer.json", "model.onnx"):
+            with (directory / filename).open("rb") as model_file:
+                for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        self.database_id = digest.hexdigest()
         self.np = numpy
         self.tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
         self.tokenizer.enable_truncation(max_length=512)
@@ -32,6 +39,12 @@ class LocalE5:
         hidden = self.session.run(None, {name: available[name] for name in self.input_names})[0]
         pooled = (hidden * mask[..., None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
         return pooled / np.linalg.norm(pooled, axis=1, keepdims=True)
+
+    def embed_passage(self, text):
+        return self.encode(["passage: " + text])[0].astype("<f4").tobytes()
+
+    def embed_query(self, text):
+        return self.encode(["query: " + text])[0].astype("<f4").tobytes()
 
     def __call__(self, query, passages):
         query_vector = self.encode(["query: " + query])[0]

@@ -1,3 +1,4 @@
 onnxruntime>=1.20,<2
 tokenizers>=0.20,<1
 numpy>=1.26,<3
+sqlite-vec==0.1.6
