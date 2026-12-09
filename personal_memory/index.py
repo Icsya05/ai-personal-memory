@@ -4,6 +4,12 @@ import re
 import sqlite3
 
 
+NAMED_TOPICS = """
+    SELECT DISTINCT topic_id FROM memory_topic_names
+    WHERE user_id=:user AND instr(:query, name_key)>0
+"""
+
+
 def terms(text):
     pieces = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", text.casefold())
     return {part[i:i+2] for part in pieces for i in range(max(1, len(part)-1))}
@@ -51,7 +57,7 @@ def project(db, item_id, user, data, replace=False):
         ])
 
 
-def scope(client, day, topic):
+def scope(client, day, topic, topic_id=None):
     conditions = ["m.user_id=:user", "m.deleted=0", "m.subject='self'",
                   "(m.valid_until IS NULL OR m.valid_until>=:day)"]
     params = {"user": client["user"], "day": day}
@@ -60,7 +66,10 @@ def scope(client, day, topic):
             SELECT 1 FROM memory_readers r WHERE r.memory_id=m.id AND r.app=:app
         ))""")
         params["app"] = client["app"]
-    if topic is not None:
+    if topic_id is not None:
+        conditions.append("m.topic_id=:topic_id")
+        params["topic_id"] = topic_id
+    elif topic is not None:
         conditions.append("m.topic_key=:topic")
         params["topic"] = topic
     return " AND ".join(conditions), params
@@ -75,8 +84,8 @@ def listed_values(params, prefix, values):
     return ",".join(names)
 
 
-def coverage_rows(db, client, day, topic, kinds, facts):
-    predicate, params = scope(client, day, topic)
+def coverage_rows(db, client, day, topic, kinds, facts, topic_id=None):
+    predicate, params = scope(client, day, topic, topic_id)
     targets = []
     if kinds:
         targets.append(f"m.kind IN ({listed_values(params, 'kind', kinds)})")
@@ -88,35 +97,61 @@ def coverage_rows(db, client, day, topic, kinds, facts):
     """, params).fetchall()
 
 
-def keyword_candidates(db, client, day, topic, query, kinds, limit):
-    predicate, params = scope(client, day, topic)
+def semantic_rows(db, client, day, topic, query, topic_id):
+    predicate, params = scope(client, day, topic, topic_id)
+    return db.execute(f"""
+        SELECT m.*, m.topic_id IN ({NAMED_TOPICS}) AS topic_match
+        FROM memories m WHERE {predicate}
+        ORDER BY m.occurred_on DESC, m.updated_at DESC, m.id
+    """, {**params, "query": query.casefold()}).fetchall()
+
+
+def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=None):
+    predicate, params = scope(client, day, topic, topic_id)
     db.execute("CREATE TEMP TABLE search_tokens(term TEXT PRIMARY KEY)")
     db.executemany("INSERT INTO search_tokens VALUES (?)", ((term,) for term in terms(query)))
     params.update(query=query.casefold(), limit=limit)
     if kinds:
         predicate += f" AND m.kind IN ({listed_values(params, 'need', (*kinds, 'unclassified'))})"
     partition = "PARTITION BY kind" if kinds else ""
+    if topic is None and topic_id is None:
+        candidates = f"""
+            named_topics AS ({NAMED_TOPICS}), candidates AS (
+                SELECT memory_id, 0 AS exact FROM hits WHERE score>=2
+                UNION ALL
+                SELECT m.id, 1 FROM named_topics n CROSS JOIN memories m
+                WHERE m.user_id=:user AND m.topic_id=n.topic_id AND m.deleted=0
+            ), selected AS (
+                SELECT memory_id, MAX(exact) AS exact FROM candidates GROUP BY memory_id
+            ),
+        """
+        source = "selected s CROSS JOIN memories m ON m.id=s.memory_id"
+        exact = "s.exact"
+    else:
+        candidates = ""
+        source = "memories m"
+        exact = "1"
     return db.execute(f"""
         WITH hits AS (
             SELECT p.memory_id, SUM(p.weight) AS score
             FROM search_tokens q CROSS JOIN memory_terms p
             WHERE p.user_id=:user AND p.term=q.term
             GROUP BY p.memory_id
-        ), matched AS (
+        ), {candidates} matched AS (
             SELECT m.id, m.kind, m.occurred_on, m.updated_at,
-                   (instr(:query, m.topic_key)>0 OR :exact_topic) AS exact,
+                   {exact} AS exact,
                    MIN(COALESCE(h.score, 0), 12) AS score
-            FROM memories m LEFT JOIN hits h ON h.memory_id=m.id
-            WHERE {predicate} AND (h.score>=2 OR instr(:query, m.topic_key)>0 OR :exact_topic)
+            FROM {source} LEFT JOIN hits h ON h.memory_id=m.id
+            WHERE {predicate}
         ), ranked AS (
-            SELECT id, ROW_NUMBER() OVER (
+            SELECT id, exact, ROW_NUMBER() OVER (
                 {partition} ORDER BY exact DESC, score DESC, occurred_on DESC, updated_at DESC, id
             ) AS position FROM matched
         )
-        SELECT m.* FROM ranked JOIN memories m ON m.id=ranked.id
+        SELECT m.*, ranked.exact AS topic_match FROM ranked JOIN memories m ON m.id=ranked.id
         WHERE position<=:limit
         ORDER BY m.occurred_on DESC, m.updated_at DESC, m.id
-    """, {**params, "exact_topic": topic is not None}).fetchall()
+    """, params).fetchall()
 
 def initialize_vectors(db):
     db.execute("""CREATE TABLE IF NOT EXISTS memory_vectors (
@@ -169,8 +204,8 @@ def vector_distance(db):
         db.create_function("vec_distance_cosine", 2, cosine_distance)
 
 
-def vector_candidates(db, client, day, topic, query_vector, model_id, kinds, limit, cutoff):
-    predicate, params = scope(client, day, topic)
+def vector_candidates(db, client, day, topic, query_vector, model_id, kinds, limit, cutoff, topic_id=None):
+    predicate, params = scope(client, day, topic, topic_id)
     params.update(embedding=query_vector, model=model_id, limit=limit, max_distance=1-cutoff)
     if kinds:
         predicate += f" AND m.kind IN ({listed_values(params, 'need', (*kinds, 'unclassified'))})"

@@ -130,10 +130,11 @@ def selected(values, allowed, limit):
 
 
 class MemoryAssistant:
-    def __init__(self, memory, model, topic, facts=None, readers=(), strategy="keyword"):
+    def __init__(self, memory, model, topic, facts=None, readers=(), strategy="keyword", *, topic_id=None):
         self.memory = memory
         self.model = model
         self.topic = topic
+        self.topic_scope = {"topic_id": topic_id} if topic_id is not None else {"topic": topic}
         self.facts = dict(facts or {})
         for key in self.facts:
             fact_name(key)
@@ -176,7 +177,7 @@ class MemoryAssistant:
                 seen.add(identity)
                 source = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
                 body = {
-                    "source_id": source, "text": quote, "topic": self.topic, "kind": kind,
+                    **self.topic_scope, "source_id": source, "text": quote, "kind": kind,
                     "subject": "self", "occurred_on": occurred_on.isoformat(), "readers": self.readers,
                 }
                 if fact is not None:
@@ -211,7 +212,7 @@ class MemoryAssistant:
                 kinds = ["skill", "goal"]
             elif task == "plan":
                 kinds = ["goal", "time" if scheduling else "skill"]
-        required = {"topic": self.topic, "required_kinds": kinds, "required_facts": facts}
+        required = {**self.topic_scope, "required_kinds": kinds, "required_facts": facts}
         report = self.memory.request("POST", "/coverage", required) if kinds or facts else {"requirements": []}
         evidence = {}
         missing = []
@@ -341,6 +342,7 @@ def main():
     parser.add_argument("action", choices=("ask", "remember", "chat"))
     parser.add_argument("message", nargs="?")
     parser.add_argument("--topic", required=True)
+    parser.add_argument("--topic-id", help="Use a shared topic ID with this application's display name.")
     parser.add_argument("--facts", type=Path)
     parser.add_argument("--share-with", action="append", default=[])
     parser.add_argument("--source-id")
@@ -359,7 +361,7 @@ def main():
         facts = json.loads(args.facts.read_text(encoding="utf-8-sig")) if args.facts else {}
         model = LocalChat(args.model_url, args.model, os.environ.get("MEMORY_MODEL_TOKEN"))
         app = MemoryAssistant(Client(args.memory_url, token), model,
-                              args.topic, facts, args.share_with, args.strategy)
+                              args.topic, facts, args.share_with, args.strategy, topic_id=args.topic_id)
         if args.action == "chat":
             chat(app, args.save_observations)
             return

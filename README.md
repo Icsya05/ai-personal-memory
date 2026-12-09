@@ -49,12 +49,12 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 ## 接口
 
-每个请求使用 `Authorization: Bearer <令牌>`。用户归属与应用身份由服务配置决定。请使用应用自己的稳定来源编号，重复提交同一来源和内容会返回已有的记录。
+每个请求使用 `Authorization: Bearer <令牌>`。用户归属与应用身份由服务配置决定。请使用应用自己的稳定来源编号。重试时保持原来的写入字段（包括主题名或编号的传法），服务会返回已有的记录。
 
 | 操作 | 接口 | 行为 |
 | --- | --- | --- |
-| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`topic`、`subject`、`occurred_on`。可选 `readers`、`kind`、`valid_until`。默认只向写入应用及本人可见。 |
-| 按当前需要找证据 | `POST /search` | 必填 `query`。可选 `topic`、`limit` 和 `task`。任务支持 `general`、`explain` 和 `plan`。结果含原文、应用、来源编号和命中原因。 |
+| 写入行动或原话 | `POST /memories` | 必填 `source_id`、`text`、`subject`、`occurred_on`，并提供 `topic` 或 `topic_id`。可选 `readers`、`kind`、`valid_until`。默认只向写入应用及本人可见。 |
+| 按当前需要找证据 | `POST /search` | 必填 `query`。可选 `topic` 或 `topic_id`，还可指定 `limit` 和 `task`。任务支持 `general`、`explain` 和 `plan`。结果含原文、应用、来源编号和命中原因。 |
 | 查回原文 | `GET /memories/{id}` | 按访问范围返回原文或 404。 |
 | 查看个人记录 | `GET /memories` | 仅本人。可看到已到期的历史记录。 |
 | 更正或撤回共享 | `PATCH /memories/{id}` | 仅本人。发送当前 `version` 与要修改的字段，可将 `readers` 设为空。 |
@@ -63,6 +63,18 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 `subject` 是记录所描述的主体，取 `self`、`other` 或 `assistant`。只有本人相关记录进入当前的主动检索。`kind` 支持 `skill`、`goal`、`time`、`constraint`、`experience`、`decision`、`preference` 和 `unclassified`。学习或计划所需类别缺失时，系统也会返回主题匹配、尚未归类的原文供应用检查。时间字段用 `YYYY-MM-DD`。设定 `valid_until` 的记录到期后会退出搜索，获准应用仍可凭编号查看历史原文。需要永久撤回该条记录的共享时，请更新其 `readers`。
 
 演示模拟了大三学生提到“空表跑崩了”但未被归类为能力证据的情形。真实试用还需验证回答质量，以及对没有答案的请求能否稳妥处理。运行时的数据库、令牌和真实档案应保留在个人环境中，备份和导出副本由本人管理。
+
+## 多个应用共用主题
+
+类别回答“这是什么信息”，例如目标、偏好或能力。主题回答“它说的是哪件事”，例如「汇报练习」。两者可以一起帮应用缩小查找范围。同一个主题可以包含多种类别。
+
+1. 本人用 `POST /topics` 提交 `{"name":"汇报练习"}`，获得稳定的 `id`。旧库会为已有主题自动补编号，按名称写入新主题时也会分配编号。
+2. 本人用 `POST /topics/{id}/aliases` 提交 `{"name":"路演排练"}`。接入应用按「汇报练习」、「路演排练」或共享的 `topic_id` 写入和查找时，都使用同一个主题。查询限定主题后，服务仍按原来的共享授权和时效条件选出证据。
+3. 本人可以通过 `GET /topics` 查看主题和别名，通过 `DELETE /topics/{id}/aliases` 提交指定别名并撤销它。若该名称已属于另一个主题，新增别名返回 `409`。要清理主题名称和编号，应先移走或删除该主题下现存的记录，再使用 `DELETE /topics/{id}`。
+
+查询省略主题时，可以跨主题查找。关键词和混合查询还会识别查询原文中完整出现的已登记主题名或别名。
+
+如果两个应用已经各自建过主题，可以先用 `PATCH /memories/{id}` 把记录改到选定的主题编号，再删除空主题并登记它原来的名字为别名。
 
 ## 可选的本地向量召回
 
@@ -87,7 +99,7 @@ python -X utf8 -m personal_memory.compare_retrieval models/e5-small
 
 ## 检查答案需要的证据
 
-应用可以先搜索可能有关的原文，再用 `POST /coverage` 检查具体信息是否齐全。接口在一个明确主题内检查获准、未过期的本人记录。应用需要为同一对象使用稳定的主题，例如 `自住房` 和 `父母家` 分别记录。
+应用可以先搜索可能有关的原文，再用 `POST /coverage` 检查具体信息是否齐全。传入 `topic`（主题名或登记过的别名）或 `topic_id`，接口在该主题内检查获准、未过期的本人记录。例如 `自住房` 和 `父母家` 使用各自的主题。
 
 - 写入可附带 `fact_key`。它应代表一条具体信息，使用小写字母、数字和分隔符，例如 `electricity.paid_until`。是否打这个标签取决于原文是否实际提供了该信息。仅讨论过账单的记录可以照常写入。
 - 查询缴费日期时，可提交 `{"topic":"自住房","required_facts":["electricity.paid_until"]}`。排练习计划时，可提交 `{"topic":"社区值班","required_kinds":["goal","time"]}`。两类要求也可一起提交，总数不超过 12 项。
@@ -114,7 +126,7 @@ python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习
 python -X utf8 -m personal_memory.assistant chat --topic 值班交接练习 --save-observations --share-with tutor
 ```
 
-单独留一条经历也可以用 `remember`，另一款接入应用用 `ask`。两个应用需要使用同一主题，并按权限分享记录。查询结构化个人事实时，可用一个小 JSON 文件定义这个主题下共用的标签，如 `{"electricity.paid_until":"本人出租房电费已经缴到的日期"}`，两个客户端都传 `--facts <文件>`。具体对话的原文和查询无需人工标注。聊天使用最近四轮对话作为当前线索。
+单独留一条经历也可以用 `remember`，另一款接入应用用 `ask`。两款应用可以各用自己的 `--topic` 名称，同时传同一个 `--topic-id`，并按权限分享记录。查询结构化个人事实时，可用一个小 JSON 文件定义这个主题下共用的标签，如 `{"electricity.paid_until":"本人出租房电费已经缴到的日期"}`，两个客户端都传 `--facts <文件>`。具体对话的原文和查询无需人工标注。聊天使用最近四轮对话作为当前线索。
 
 自动写入保存模型选中的可核对原话，也会保留模型给出的类别和可选事实标签。目前更正与删除由本人经管理接口完成。属于同一具体事实的多条不同记录会提示核对。
 

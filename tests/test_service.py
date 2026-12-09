@@ -3,10 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from personal_memory.api import make_server
+from personal_memory.store import Store
 
 
 class MemoryServiceTests(unittest.TestCase):
@@ -22,8 +24,8 @@ class MemoryServiceTests(unittest.TestCase):
         }
         self.start()
 
-    def start(self):
-        self.server = make_server(self.path, self.clients, port=0)
+    def start(self, semantic=None):
+        self.server = make_server(self.path, self.clients, port=0, semantic=semantic)
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.stop, self.server, self.thread)
@@ -301,3 +303,96 @@ class MemoryServiceTests(unittest.TestCase):
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.stop, self.server, self.thread)
+
+    def test_topic_alias_and_id_work_across_apps_for_both_search_paths(self):
+        status, topic = self.request("POST", "/topics", {"name": "汇报练习"})
+        self.assertEqual(status, 201)
+        topic_id = topic["id"]
+        aliases = "/topics/" + topic_id + "/aliases"
+        self.assertEqual(self.request("POST", aliases, {"name": "路演排练"})[0], 201)
+        self.assertEqual(self.request("POST", aliases, {"name": "路演排练"})[0], 200)
+        self.assertEqual(self.request("POST", aliases, {"name": "另一名称"}, token="reader-token")[0], 403)
+
+        _, saved = self.write("topic-alias", "把内容压到三分钟", topic="路演排练", kind="goal")
+        self.assertEqual((saved["topic"], saved["topic_id"]), ("汇报练习", topic_id))
+        self.assertEqual(self.write("topic-alias", "把内容压到三分钟", topic="路演排练", kind="goal")[0], 200)
+        for scope in ({"topic": "路演排练"}, {"topic_id": topic_id}):
+            _, report = self.request("POST", "/coverage", {**scope, "required_kinds": ["goal"]},
+                                     token="reader-token")
+            self.assertTrue(report["complete"])
+            _, result = self.request("POST", "/search", {**scope, "query": "这次练什么？"}, token="reader-token")
+            self.assertEqual(result["evidence"][0]["id"], saved["id"])
+        self.assertEqual(self.search("路演排练的目标是什么？", "general")[0]["topic_id"], topic_id)
+        self.assertEqual(self.request("POST", "/search", {"topic_id": topic_id, "query": "练什么？"},
+                                      token="other-token")[0], 404)
+        self.assertEqual(self.request("PATCH", "/memories/" + saved["id"],
+                                      {"version": 1, "readers": []})[0], 200)
+        self.assertEqual(self.search("路演排练的目标是什么？", "general"), [])
+
+    def test_topic_alias_collision_and_topic_id_writes(self):
+        _, initial = self.request("POST", "/topics", {"name": "日常安排"})
+        _, second = self.request("POST", "/topics", {"name": "汇报"})
+        initial_path = "/topics/" + initial["id"] + "/aliases"
+        second_path = "/topics/" + second["id"] + "/aliases"
+        self.assertEqual(self.request("POST", initial_path, {"name": "汇报"})[0], 409)
+        self.assertEqual(self.request("POST", initial_path, {"name": "我的日程"})[0], 201)
+        self.assertEqual(self.request("POST", second_path, {"name": "我的日程"})[0], 409)
+        self.assertEqual(self.request("DELETE", initial_path, {"name": "日常安排"})[0], 409)
+        self.assertEqual(self.request("DELETE", initial_path, {"name": "我的日程"})[0], 200)
+        self.assertEqual(self.request("POST", second_path, {"name": "我的日程"})[0], 201)
+        payload = {"source_id": "topic-by-id", "topic_id": second["id"], "text": "讲到三分钟",
+                   "subject": "self", "occurred_on": "2026-12-08"}
+        status, saved = self.request("POST", "/memories", payload, token="writer-token")
+        self.assertEqual(status, 201)
+        self.assertEqual(saved["topic"], "汇报")
+        moved = self.request("PATCH", "/memories/" + saved["id"], {"version": 1, "topic_id": initial["id"]})
+        self.assertEqual(moved[1]["topic"], "日常安排")
+        self.assertEqual(self.request("POST", "/memories", payload, token="writer-token")[0], 200)
+        self.assertEqual(self.request("POST", "/memories", {**payload, "topic": "日常安排", "source_id": "bad-pair"},
+                                      token="writer-token")[0], 400)
+
+    def test_topic_deletion_requires_owner_and_no_active_records(self):
+        _, saved = self.write("delete-topic", "先练离线演示", topic="试验主题")
+        topic = "/topics/" + saved["topic_id"]
+        self.assertEqual(self.request("POST", topic + "/aliases", {"name": "试跑用例"})[0], 201)
+        self.assertEqual(self.request("DELETE", topic, token="reader-token")[0], 403)
+        self.assertEqual(self.request("DELETE", topic)[0], 409)
+        self.assertEqual(self.request("DELETE", "/memories/" + saved["id"], {"version": 1})[0], 200)
+        self.assertEqual(self.request("DELETE", topic)[0], 200)
+        self.assertEqual(self.request("GET", "/topics")[1]["topics"], [])
+        self.assertEqual(self.request("POST", "/search", {
+            "topic_id": saved["topic_id"], "query": "试跑用例",
+        })[0], 404)
+
+    def test_topic_id_does_not_follow_same_name_after_recreation(self):
+        resolve = Store.query_topic
+        for route, fields in (("/search", {"query": "练什么？"}),
+                              ("/coverage", {"required_kinds": ["goal"]})):
+            with self.subTest(route=route):
+                name = "练习" + route
+                _, topic = self.request("POST", "/topics", {"name": name})
+
+                def recreate_after_resolution(store, data, client):
+                    scope = resolve(store, data, client)
+                    store.drop_topic(client, topic["id"])
+                    store.create({"source_id": route, "topic": name, "text": "先练开头",
+                                  "subject": "self", "kind": "goal", "occurred_on": "2026-12-08"}, client)
+                    return scope
+
+                with patch.object(Store, "query_topic", recreate_after_resolution):
+                    status, result = self.request("POST", route, {**fields, "topic_id": topic["id"]})
+                self.assertEqual(status, 200)
+                if route == "/search":
+                    self.assertEqual(result["evidence"], [])
+                else:
+                    self.assertFalse(result["complete"])
+
+    def test_hybrid_callback_finds_alias_without_lexical_overlap(self):
+        self.stop(self.server, self.thread)
+        self.start(semantic=lambda query, passages: [0.0] * len(passages))
+        _, saved = self.write("pitch", "把内容压到三分钟", topic="汇报练习")
+        self.request("POST", "/topics/" + saved["topic_id"] + "/aliases", {"name": "路演排练"})
+        status, result = self.request("POST", "/search", {"query": "路演排练", "strategy": "hybrid"},
+                                      token="reader-token")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["id"] for item in result["evidence"]], [saved["id"]])

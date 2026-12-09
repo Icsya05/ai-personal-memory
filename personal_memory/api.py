@@ -50,6 +50,23 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
             if client is None:
                 raise Problem(401, "valid client token required")
             is_owner = client["role"] == "owner"
+            if path == "/topics" and method in ("GET", "POST"):
+                if not is_owner:
+                    raise Problem(403, "owner access required")
+                if method == "GET":
+                    return 200, {"topics": store.list_topics(client)}
+                created, topic = store.register_topic(client, self.body())
+                return (201 if created else 200), topic
+            if path.startswith("/topics/") and path.endswith("/aliases") and path.count("/") == 3:
+                if method in ("POST", "DELETE"):
+                    if not is_owner:
+                        raise Problem(403, "owner access required")
+                    created, result = store.edit_alias(client, path.split("/")[2], self.body(), remove=method == "DELETE")
+                    return (201 if created else 200), result
+            if path.startswith("/topics/") and path.count("/") == 2 and method == "DELETE":
+                if not is_owner:
+                    raise Problem(403, "owner access required")
+                return 200, store.drop_topic(client, path.rsplit("/", 1)[1])
             if path == "/memories":
                 if method == "GET":
                     if not is_owner:
@@ -61,20 +78,20 @@ def make_server(path, clients, port=8765, semantic=None, semantic_threshold=0.87
                     created, memory = store.create(self.body(), client)
                     return (201 if created else 200), memory
             if path == "/coverage" and method == "POST":
-                data = self.body()
-                rows = store.coverage_records(client, *requirements_for(data))
+                data, topic_id = store.query_topic(self.body(), client)
+                rows = store.coverage_records(client, *requirements_for(data), topic_id=topic_id)
                 return 200, coverage(rows, data)
             if path == "/search" and method == "POST":
-                data = self.body()
+                data, topic_id = store.query_topic(self.body(), client)
                 query, topic, task, strategy, limit = options(data)
                 if strategy != "keyword" and semantic is None:
                     raise Problem(503, "semantic model not configured")
                 scores = None
                 if strategy == "keyword" or vectorizer is not None:
                     rows, scores = store.indexed_records(client, topic, query, TASKS[task], limit,
-                                                         strategy, semantic_threshold)
+                                                         strategy, semantic_threshold, topic_id=topic_id)
                 else:
-                    rows = store.list(client, active=True)
+                    rows = store.semantic_records(client, topic, query, topic_id=topic_id)
                 result = search(rows, data, semantic, semantic_threshold, scores)
                 return 200, {"evidence": result}
             if path.startswith("/memories/") and path.count("/") == 2:

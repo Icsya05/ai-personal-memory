@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
-from . import index
+from . import index, topics
 
 
 class Problem(Exception):
@@ -17,7 +17,7 @@ class Problem(Exception):
 
 KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified"}
 SUBJECTS = {"self", "other", "assistant"}
-FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key"}
+FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key", "topic_id"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
@@ -102,6 +102,7 @@ class Store:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
             if "fact_key" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN fact_key TEXT")
+            topics.initialize(db, columns)
             index.initialize(db)
             index.initialize_vectors(db)
             if self.vectorizer is not None:
@@ -129,7 +130,7 @@ class Store:
         record = {
             "text": string(data, "text", 8000),
             "fact_key": fact_name(fact) if fact is not None else None,
-            "topic": string(data, "topic", 150),
+            "topic": string(data, "topic", 150) if "topic" in data else None,
             "subject": choice(data, "subject", SUBJECTS, None),
             "kind": choice(data, "kind", KINDS, "unclassified"),
             "readers": json.dumps(sorted(set(readers)), ensure_ascii=False),
@@ -140,12 +141,98 @@ class Store:
             raise Problem(400, "valid_until precedes occurred_on")
         return record
 
+    def topic_for_id(self, db, user, topic_id):
+        topic = topics.by_id(db, user, topic_id)
+        if topic is None:
+            raise Problem(404, "topic not found")
+        return topic
+
+    def register_topic(self, client, data):
+        if data.keys() != {"name"}:
+            raise Problem(400, "send only the topic name")
+        with self.connection(write=True) as db:
+            return topics.ensure(db, client["user"], string(data, "name", 150))
+
+    def list_topics(self, client):
+        with self.connection() as db:
+            return topics.names(db, client["user"])
+
+    def drop_topic(self, client, topic_id):
+        user = client["user"]
+        with self.connection(write=True) as db:
+            self.topic_for_id(db, user, topic_id)
+            if db.execute("SELECT 1 FROM memories WHERE user_id=? AND topic_id=? AND deleted=0 LIMIT 1",
+                          (user, topic_id)).fetchone():
+                raise Problem(409, "topic still contains memories")
+            db.execute("DELETE FROM memory_topic_names WHERE user_id=? AND topic_id=?", (user, topic_id))
+            db.execute("DELETE FROM memory_topics WHERE user_id=? AND id=?", (user, topic_id))
+            return {"id": topic_id, "deleted": True}
+
+    def edit_alias(self, client, topic_id, data, remove=False):
+        if data.keys() != {"name"}:
+            raise Problem(400, "send only the alias name")
+        name = string(data, "name", 150)
+        user = client["user"]
+        with self.connection(write=True) as db:
+            topic = self.topic_for_id(db, user, topic_id)
+            existing = topics.by_name(db, user, name)
+            if existing and existing["id"] != topic_id:
+                raise Problem(409, "name already belongs to another topic")
+            if remove:
+                if topic["name"].casefold() == name.casefold():
+                    raise Problem(409, "the canonical topic name cannot be removed as an alias")
+                db.execute("DELETE FROM memory_topic_names WHERE user_id=? AND name_key=? AND topic_id=?",
+                           (user, name.casefold(), topic_id))
+                return False, {"removed": existing is not None}
+            if not existing:
+                topics.add_name(db, user, topic_id, name)
+            return not existing, {"topic_id": topic_id, "name": name}
+
+    def query_topic(self, data, client):
+        if not data.keys() & {"topic", "topic_id"}:
+            return data, None
+        user = client["user"]
+        with self.connection() as db:
+            if "topic_id" in data:
+                if "topic" in data:
+                    raise Problem(400, "use either topic or topic_id")
+                topic_id = string(data, "topic_id", 64)
+                topic = self.topic_for_id(db, user, topic_id)
+                result = dict(data)
+                del result["topic_id"]
+                result["topic"] = topic["name"]
+                return result, topic_id
+            if "topic" in data:
+                found = topics.by_name(db, user, string(data, "topic", 150))
+                if found:
+                    return {**data, "topic": found["name"]}, found["id"]
+            return data, None
+
+    def resolve_write_topic(self, db, user, data, record):
+        name = record["topic"]
+        if "topic_id" in data:
+            topic = self.topic_for_id(db, user, string(data, "topic_id", 64))
+            if name:
+                alias = topics.by_name(db, user, name)
+                if not alias or alias["id"] != topic["id"]:
+                    raise Problem(400, "topic and topic_id refer to different topics")
+            return topic
+        if name is None:
+            raise Problem(400, "topic or topic_id required")
+        return topics.ensure(db, user, name)[1]
+
     def create(self, data, client):
         if data.keys() - (FIELDS | {"source_id"}):
             raise Problem(400, "unknown memory field")
         record = self.clean(data, client["user"])
         key = (client["user"], client["app"], string(data, "source_id", 200))
         fingerprint_fields = dict(record)
+        if "topic_id" in data:
+            fingerprint_fields["topic_id"] = string(data, "topic_id", 64)
+            if record["topic"] is None:
+                del fingerprint_fields["topic"]
+        elif record["topic"] is None:
+            raise Problem(400, "topic or topic_id required")
         if record["fact_key"] is None:
             # Keep existing source fingerprints valid after adding this optional field.
             del fingerprint_fields["fact_key"]
@@ -160,12 +247,14 @@ class Store:
                 if old["deleted"] or old["fingerprint"] != fingerprint:
                     raise Problem(409, "source ID already used")
                 return False, public(old)
+            resolved = self.resolve_write_topic(db, client["user"], data, record)
+            record.update(topic=resolved["name"], topic_id=resolved["id"])
             record.update(id=uuid4().hex, user_id=key[0], app=key[1], source_id=key[2],
                           fingerprint=fingerprint, updated_at=now())
             db.execute("""
-                INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,topic,subject,kind,fact_key,
+                INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,topic,topic_id,subject,kind,fact_key,
                                       readers,occurred_on,valid_until,updated_at)
-                VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:topic,:subject,:kind,:fact_key,
+                VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:topic,:topic_id,:subject,:kind,:fact_key,
                         :readers,:occurred_on,:valid_until,:updated_at)
             """, record)
             index.project(db, record["id"], client["user"], record)
@@ -193,12 +282,17 @@ class Store:
         with self.connection() as db:
             return [public(row) for row in db.execute(statement, params) if allowed(row, client)]
 
-    def coverage_records(self, client, topic, kinds, facts):
+    def coverage_records(self, client, topic, kinds, facts, *, topic_id=None):
         with self.connection() as db:
-            rows = index.coverage_rows(db, client, date.today().isoformat(), topic, kinds, facts)
+            rows = index.coverage_rows(db, client, date.today().isoformat(), topic, kinds, facts, topic_id)
             return [public(row) for row in rows]
 
-    def indexed_records(self, client, topic, query, kinds, limit, strategy, threshold):
+    def semantic_records(self, client, topic, query, *, topic_id=None):
+        with self.connection() as db:
+            rows = index.semantic_rows(db, client, date.today().isoformat(), topic, query, topic_id)
+            return [public(row) for row in rows]
+
+    def indexed_records(self, client, topic, query, kinds, limit, strategy, threshold, *, topic_id=None):
         today = date.today().isoformat()
         vectors = {}
         query_vector = self.vectorizer.embed_query(query) if strategy != "keyword" else None
@@ -207,14 +301,14 @@ class Store:
             rows = {}
             if strategy != "semantic":
                 rows.update((row["id"], public(row)) for row in
-                            index.keyword_candidates(db, client, today, topic, query, kinds, limit))
+                            index.keyword_candidates(db, client, today, topic, query, kinds, limit, topic_id))
             if query_vector is not None:
                 index.vector_distance(db)
                 for raw in index.vector_candidates(db, client, today, topic, query_vector,
-                                                   self.vectorizer.database_id, kinds, limit, threshold):
+                                                   self.vectorizer.database_id, kinds, limit, threshold, topic_id):
                     row = public(raw)
                     vectors[row["id"]] = row.pop("similarity")
-                    rows[row["id"]] = row
+                    rows.setdefault(row["id"], row)
         ordered = sorted(rows.values(), key=lambda row: row["id"])
         ordered.sort(key=lambda row: (row["occurred_on"], row["updated_at"]), reverse=True)
         return ordered, vectors
@@ -232,7 +326,7 @@ class Store:
                 raise Problem(409, "memory version changed")
             if delete:
                 db.execute("""
-                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL,
+                    UPDATE memories SET deleted=1, text=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL, topic_id=NULL,
                         readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL,
                         updated_at=?, version=version+1 WHERE id=?
                 """, (now(), item_id))
@@ -241,10 +335,20 @@ class Store:
                 return {"id": item_id, "deleted": True}
             if "readers" not in data:
                 old["readers"] = sorted(set(old["readers"]) & self.apps_for(client["user"]))
-            new = self.clean({**old, **data}, client["user"])
+            payload = {**old, **data}
+            if "topic_id" in changes and "topic" not in changes:
+                del payload["topic"]
+            if "topic" in changes and "topic_id" not in changes:
+                del payload["topic_id"]
+            new = self.clean(payload, client["user"])
+            if changes & {"topic", "topic_id"}:
+                topic = self.resolve_write_topic(db, client["user"], payload, new)
+                new.update(topic=topic["name"], topic_id=topic["id"])
+            else:
+                new["topic_id"] = old["topic_id"]
             new.update(id=item_id, updated_at=now())
             db.execute("""
-                UPDATE memories SET text=:text, topic=:topic, subject=:subject, kind=:kind,
+                UPDATE memories SET text=:text, topic=:topic, topic_id=:topic_id, subject=:subject, kind=:kind,
                     readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until, fact_key=:fact_key,
                     updated_at=:updated_at, version=version+1 WHERE id=:id
             """, new)

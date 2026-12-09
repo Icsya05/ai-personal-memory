@@ -45,7 +45,7 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
     candidates = []
     for row, similarity in zip(eligible, scores):
         candidate_topic = row["topic"].casefold()
-        same_topic = candidate_topic in query.casefold() or candidate_topic == topic
+        same_topic = row.get("topic_match") or candidate_topic in query.casefold() or candidate_topic == topic
         keyword_score = 3 * len(terms(candidate_topic) & query_terms) + len(terms(row["text"]) & query_terms)
         lexical = strategy != "semantic" and (same_topic or keyword_score >= 2)
         vector = similarity is not None and similarity >= semantic_threshold
@@ -55,7 +55,10 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
                 (min(keyword_score, 12) / 24 if lexical else 0)
                 + (0.5 + max(0, similarity - semantic_threshold) if vector else 0))
         reason = "关键词与向量均命中" if lexical and vector else ("向量相近，请核对原文" if vector else "主题或原文命中")
-        candidates.append((rank, {**row, "reason": reason}))
+        output = dict(row)
+        output.pop("topic_match", None)
+        output["reason"] = reason
+        candidates.append((rank, output))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
 
     result = []

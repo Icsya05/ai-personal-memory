@@ -260,3 +260,20 @@ class AssistantTests(unittest.TestCase):
         self.assertFalse(has_schedule_in_current_turns("我周四是不是有两小时空？", []))
         self.assertFalse(has_schedule_in_current_turns("如果周四有两小时，该怎么练", []))
         self.assertTrue(has_schedule_in_current_turns("周四有一个小时。我该怎么练？", []))
+
+    def test_assistant_can_share_topic_id_while_using_its_own_display_name(self):
+        model = ScriptedModel(
+            {"observations": [{"sentence": 1, "kinds": ["goal"], "subject": "self", "fact_key": None}]},
+            {"task": "general", "required_facts": ["meeting.duration"], "required_kinds": []},
+        )
+        memory = Memory()
+        memory.covered = {"complete": False, "requirements": [
+            {"name": "meeting.duration", "status": "missing", "evidence": []}]}
+        app = MemoryAssistant(memory, model, "路演练习", {"meeting.duration": "汇报时长"},
+                              topic_id="stable-id")
+        app.remember("我想把介绍练得更短。", "source", date(2026, 12, 9))
+        app.ask("之前说控制到多久？")
+        self.assertEqual(memory.notes[0]["topic_id"], "stable-id")
+        self.assertNotIn("topic", memory.notes[0])
+        self.assertEqual(memory.requests[1][2]["topic_id"], "stable-id")
+        self.assertEqual(model.calls[1][1]["topic"], "路演练习")
