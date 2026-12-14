@@ -1,0 +1,114 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+
+from personal_memory.client import Client
+
+NOTE = dict(topic="陶艺", subject="self", text="我在练习拉坯。", occurred_on="2026-05-10", kind="skill")
+
+
+class WorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        from personal_memory.workspace import serve
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.server = serve(Path(tmp.name) / "memory.sqlite3")
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        base, key = self.server.link.split("#")
+        self.ui = Client(base, key)
+
+    def connect(self, role="writer", scope="selected"):
+        return self.ui.request("POST", "/connections", {"name": "画室" + scope, "role": role, "scope": scope})
+
+    def test_session_required_and_stale_edits_rejected(self):
+        with self.assertRaises(HTTPError) as err:
+            Client(self.ui.url, "bogus").request("GET", "/state")
+        self.assertEqual(401, err.exception.code)
+        note = self.ui.request("POST", "/memories", NOTE)
+        path = "/memories/" + note["id"]
+        self.ui.request("PATCH", path, {"version": 1, "text": "我已经独立拉坯。"})
+        with self.assertRaises(HTTPError) as err:
+            self.ui.request("DELETE", path, {"version": 1})
+        self.assertEqual(409, err.exception.code)
+        self.assertEqual("我已经独立拉坯。", self.ui.request("GET", "/state")["memories"][0]["text"])
+        self.ui.request("DELETE", path, {"version": 2})
+        self.assertFalse(self.ui.request("GET", "/state")["memories"])
+
+    def test_no_owner_connections_or_leaked_tokens(self):
+        with self.assertRaises(HTTPError):
+            self.connect("owner")
+        config = self.connect()["config"]
+        self.assertNotIn(config["env"]["MEMORY_TOKEN"], json.dumps(self.ui.request("GET", "/state")))
+
+
+@unittest.skipIf(sys.version_info < (3, 10) or not importlib.util.find_spec("mcp"), "MCP SDK requires Python 3.10+")
+class BridgeTest(unittest.TestCase):
+    setUp = WorkspaceTest.setUp
+    connect = WorkspaceTest.connect
+
+    def bridge(self, connection):
+        config = connection["config"]
+        process = subprocess.Popen([config["command"], *config["args"]], env={**os.environ, **config["env"]},
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        def close():
+            process.stdin.close()
+            process.wait(timeout=12)
+            process.stdout.close()
+        self.addCleanup(close)
+        def rpc(method, **params):
+            data = dict(jsonrpc="2.0", method=method, params=params)
+            if not method.startswith("notifications/"):
+                data["id"] = 1
+            process.stdin.write((json.dumps(data) + "\n").encode())
+            process.stdin.flush()
+            if "id" in data:
+                line = process.stdout.readline()
+                self.assertTrue(line, "MCP process exited")
+                return json.loads(line)["result"]
+        rpc("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "test", "version": "1"})
+        rpc("notifications/initialized")
+        return rpc
+
+    def test_ai_write_owner_edit_ai_recall_and_live_revocation(self):
+        connection = self.connect()
+        rpc = self.bridge(connection)
+        self.assertIn("remember", [t["name"] for t in rpc("tools/list")["tools"]])
+        saved = rpc("tools/call", name="remember", arguments=dict(NOTE, source_id="lesson-1"))
+        self.assertFalse(saved["isError"], saved)
+        note, = self.ui.request("GET", "/state")["memories"]
+        self.assertEqual(NOTE["text"], note["text"])
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 1, "text": "我可以独立拉坯了。"})
+        def recall():
+            return rpc("tools/call", name="recall", arguments={"query": "陶艺"})
+        self.assertIn("独立拉坯", str(recall()))
+        self.ui.request("DELETE", "/connections/" + connection["id"])
+        self.assertTrue(recall()["isError"])
+        self.assertNotIn("独立拉坯", str(recall()))
+
+    def test_reader_scope_sharing_and_no_write(self):
+        note = self.ui.request("POST", "/memories", NOTE)
+        connection = self.connect("reader")
+        rpc = self.bridge(connection)
+        self.assertNotIn("remember", [t["name"] for t in rpc("tools/list")["tools"]])
+        self.assertTrue(rpc("tools/call", name="remember", arguments=dict(NOTE, source_id="x"))["isError"])
+        def check(client):
+            return client("tools/call", name="check_evidence",
+                          arguments=dict(topic="陶艺", required_kinds=["skill"]))
+        self.assertNotIn("练习拉坯", str(check(rpc)))
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 1, "readers": [connection["id"]]})
+        self.assertIn("练习拉坯", str(check(rpc)))
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 2, "readers": []})
+        self.assertNotIn("练习拉坯", str(check(rpc)))
+        all_self = self.bridge(self.connect("reader", "all_self"))
+        self.assertIn("练习拉坯", str(check(all_self)))
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 3, "subject": "other"})
+        self.assertNotIn("练习拉坯", str(check(all_self)))
