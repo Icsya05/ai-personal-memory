@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
@@ -255,7 +255,7 @@ class Store:
         db.execute("UPDATE memories SET superseded_by=?, updated_at=?, version=version+1 WHERE id=?",
                    (replacement["id"], replacement["updated_at"], old["id"]))
 
-    def create(self, data, client):
+    def create(self, data, client, *, transaction=None):
         unknown_fields = data.keys() - (FIELDS | {"source_id", "replaces"})
         if unknown_fields:
             raise Problem(400, "unknown memory field", code="unknown_field", fields=sorted(unknown_fields))
@@ -289,7 +289,7 @@ class Store:
         fingerprint = hashlib.sha256(
             json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
-        with self.connection(write=True) as db:
+        with (self.connection(write=True) if transaction is None else nullcontext(transaction)) as db:
             old = db.execute(
                 "SELECT * FROM memories WHERE user_id=? AND app=? AND source_id=?", key
             ).fetchone()

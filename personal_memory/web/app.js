@@ -1,6 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const paths = {
+  notion:'M5 3h10l4 4v14H5zM14 3v5h5M9 17v-6l6 6v-6',
   panel:'M3 4h18v16H3zM9 4v16', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
   plus:'M12 5v14M5 12h14', x:'M6 6l12 12M6 18 18 6', right:'m9 6 6 6-6 6',
   refresh:'M20 10a8 8 0 1 0-2 8M20 4v6h-6', sort:'M7 4v16m-4-4 4 4 4-4M12 5h9m-9 5h6m-6 5h3',
@@ -29,11 +30,32 @@ function node(tag,text='',className='') {
   return el;
 }
 document.querySelectorAll('[data-icon]').forEach(el=>el.prepend(icon(el.dataset.icon)));
-const views={all:'全部记忆',mine:'我记录的',ai:'AI 记录的',history:'历史记忆'};
+const views={all:'全部记忆',mine:'我记录的',ai:'AI 记录的',notion:'Notion 导入',history:'历史记忆'};
 const kinds={preference:'偏好',goal:'目标',skill:'能力',experience:'经历',decision:'决定',time:'时间',constraint:'限制条件',unclassified:'未分类'};
 const labels={...views,...kinds,connect:'AI 连接'};
 const editor=$('#editor'), fields=$('#editForm').elements, grant=$('#grantForm').elements;
 const menu={}, query=$('#query'), topic=$('#topic'), sort=$('#sort');
+let related=null, requestNumber=0;
+function resetRecall(){
+  requestNumber++;
+  related=null;
+  $('#recall').disabled=false;
+}
+async function recall(){
+  const input=query.value.trim();
+  if(!input){query.focus();toast('输入一段线索，再按回车');return}
+  const turn=++requestNumber;
+  $('#recall').disabled=true;
+  $('#recap').hidden=false;
+  $('#recap span').textContent='正在本机查找相关记忆…';
+  try{
+    const result=await api('/recall','POST',{query:input});
+    if(turn!==requestNumber)return;
+    related={strategy:result.strategy,hits:new Map(result.evidence.map((x,i)=>[x.id,{i,version:x.version}]))};
+    view='all'; topic.value='';
+  }catch(e){report(e)}
+  finally{if(turn===requestNumber){$('#recall').disabled=false;render()}}
+}
 let view='all', layout='list', data={memories:[],connections:[]}, current, config, toastTimer, dirty=false;
 const key=location.hash.slice(1) || sessionStorage.keyForLibrary;
 sessionStorage.keyForLibrary=key;
@@ -59,15 +81,20 @@ async function api(path,method='GET',body){
 function report(err){toast(err instanceof TypeError?'连接中断，请重新打开记忆库。':err.message)}
 function today(){const d=new Date();return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)}
 function state(m){return m.superseded?'已替换':m.valid_until&&m.valid_until<today()?'已过期':''}
-function source(m){return m.app==='owner'?'我':data.connections.find(g=>g.id===m.app)?.name||m.app}
+function fromNotion(m){
+  return m?.app==='owner' && /^https:\/\/app\.notion\.com\/p\/[0-9a-f]{32}$/.test(m.source_id);
+}
+function source(m){return fromNotion(m)?'Notion':m.app==='owner'?'我':data.connections.find(g=>g.id===m.app)?.name||m.app}
 function matches(m,k){
   if(k==='all')return true;
-  if(k==='mine')return m.app==='owner';
+  if(k==='notion')return fromNotion(m);
+  if(k==='mine')return m.app==='owner'&&!fromNotion(m);
   if(k==='ai')return m.app!=='owner';
   if(k==='history')return Boolean(state(m));
   return k===m.kind;
 }
 function go(k){
+  resetRecall();
   view=k; query.value=''; topic.value='';
   if(innerWidth<=860)document.body.classList.remove('collapsed');
   render();
@@ -83,6 +110,7 @@ for(const [k,label] of Object.entries({...views,...kinds})){
 function render(){
   const connecting=view==='connect';
   $('#links').hidden=$('#add').hidden=!connecting;
+  $('#recall').hidden=connecting;
   $('#library').hidden=$('#new').hidden=$('.search').hidden=connecting;
   $('#connect').classList.toggle('active',connecting);
   $('#current').textContent=$('h1').textContent=labels[view];
@@ -90,11 +118,16 @@ function render(){
     b.classList.toggle('active',k===view);
     b.lastChild.textContent=data.memories.filter(m=>matches(m,k)).length;
   }
+  menu.notion.hidden=view!=='notion'&&!data.memories.some(fromNotion);
   if(connecting)return connections();
   const term=query.value.trim().toLowerCase();
+  $('#recap').hidden=!related;
+  sort.parentElement.hidden=!!related;
+  if(related)$('#recap span').textContent=(related.strategy==='hybrid'?'本机向量 + 关键词':'关键词')+' · 按相关性展示最多 20 条有效本人记忆';
   const rows=data.memories.filter(m=>matches(m,view)&&(!topic.value||m.topic===topic.value)&&
-    [m.topic,m.text,m.method,m.fact_key,kinds[m.kind],source(m)].some(t=>t?.toLowerCase().includes(term)))
-    .sort((a,b)=>b[sort.value].localeCompare(a[sort.value]));
+    (related?related.hits.get(m.id)?.version===m.version:
+      [m.topic,m.text,m.method,m.fact_key,kinds[m.kind],source(m)].some(t=>t?.toLowerCase().includes(term))))
+    .sort((a,b)=>related?related.hits.get(a.id).i-related.hits.get(b.id).i:b[sort.value].localeCompare(a[sort.value]));
   $('#count').textContent=rows.length+' 条';
   const list=$('#rows'), grid=layout==='grid';
   $('#list').classList.toggle('active',!grid); $('#grid').classList.toggle('active',grid);
@@ -110,7 +143,7 @@ function render(){
   }
   if(!grid){
     const head=node('div','','line head');
-    ['主题与内容','分类','记录者',sort.value==='occurred_on'?'发生日期':'最近更新'].forEach((t,i)=>head.append(node('span',t,i>1?'meta':'')));
+    ['主题与内容','分类','来源',sort.value==='occurred_on'?'发生日期':'最近更新'].forEach((t,i)=>head.append(node('span',t,i>1?'meta':'')));
     list.append(head);
   }
   for(const m of rows){
@@ -159,7 +192,13 @@ function edit(m){
     fields[key].value=(m||fresh)[key]||'';
   $('details').open=!!(m?.method||m?.fact_key);
   $('#remove').hidden=!m;
-  $('#source').textContent=m?[state(m),'记录者 '+source(m),'来源 '+m.source_id,'版本 '+m.version].filter(Boolean).join(' · '):'';
+  const origin=$('#origin'), imported=fromNotion(m);
+  origin.hidden=!imported;
+  const link=origin.querySelector('a');
+  if(imported)link.href=m.source_id;
+  else link.removeAttribute('href');
+  $('#source').textContent=m?[state(m),imported?'来自 Notion':'记录者 '+source(m),
+    imported?'':'来源 '+m.source_id,'版本 '+m.version].filter(Boolean).join(' · '):'';
   $('#editTitle').textContent=m?'编辑记忆':'新建记忆';
   $('#save').textContent=m?'保存修改':'保存记忆';
   share(); editor.showModal();
@@ -188,7 +227,9 @@ $('#editForm').onsubmit=e=>{
       if(current.text!==body.text && current.method===body.method)delete body.method;
       await api('/memories/'+current.id,'PATCH',body);
     }else await api('/memories','POST',body);
-    editor.close(); dirty=false; go('all'); await refresh(); toast('记忆已保存');
+    editor.close(); dirty=false;
+    if(!current||view!=='notion')go('all');
+    await refresh(); toast('记忆已保存');
   });
 };
 $('#remove').onclick=()=>{
@@ -240,7 +281,10 @@ $('#copy').onclick=async()=>{
   try{await navigator.clipboard.writeText($('#config').value);toast('配置已复制')}
   catch{$('#config').select();toast('请按 Ctrl+C 复制')}
 };
-query.oninput=topic.onchange=sort.onchange=render;
+$('#recall').onclick=recall;
+$('#literal').onclick=query.oninput=()=>{resetRecall();render()};
+query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)recall()};
+topic.onchange=sort.onchange=render;
 for(const id of ['grid','list'])$('#'+id).onclick=()=>{layout=id;render()};
 $('#toggle').onclick=$('#shade').onclick=()=>document.body.classList.toggle('collapsed');
 $('#local').onclick=()=>$('#disk').showModal();

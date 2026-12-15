@@ -29,7 +29,9 @@ def pack(folder, target):
                 if not file.parts[0].endswith(".dist-info"):
                     continue
                 if file.name.lower().startswith(("license", "notice", "copying")) and file.locate().is_file():
-                    archive.write(file.locate(), notices + name + "/" + "/".join(file.parts[1:]))
+                    path = notices + name + "/" + "/".join(file.parts[1:])
+                    if path not in archive.NameToInfo:
+                        archive.write(file.locate(), path)
 
 
 if __name__ == "__main__":

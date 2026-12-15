@@ -9,7 +9,6 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from personal_memory.coverage import coverage, requirements_for
-from personal_memory.retrieval import TASKS, options, search
 from personal_memory.workspace import Library
 
 
@@ -23,16 +22,12 @@ def make_bridge(library, token):
     def recall(query: str, topic: str | None = None, limit: int = 6,
                search_field: Literal["text", "method"] = "text",
                task: Literal["general", "explain", "plan"] = "general") -> dict:
-        """按主题或关键词找有效的本人记录。跨场景找做法可用 method。返回候选原文、来源和命中原因。"""
+        """检索有效的本人记录，有本地模型时自动使用混合检索。跨场景找做法可用 method。返回候选原文、来源和命中原因。"""
         client = library.authorize(token)
         data = dict(query=query, limit=limit, search_field=search_field, task=task)
         if topic is not None:
             data["topic"] = topic
-        data, topic_id = library.query_topic(data, client)
-        query, topic, task, strategy, limit, field = options(data)
-        rows, scores = library.indexed_records(client, topic, query, TASKS[task], limit, strategy,
-                                              0.87, topic_id=topic_id, search_field=field)
-        result = {"evidence": search(rows, data, vector_scores=scores)}
+        result = library.recall(client, data)
         library.used(client, "recall")
         return result
 
@@ -67,6 +62,8 @@ def make_bridge(library, token):
             created, row = library.create(data, client)
             library.used(client, "remember")
             return {"created": created, "id": row["id"], "version": row["version"]}
+    # Load native inference modules before the Windows stdio reader blocks on input.
+    library.prepare_model()
     return mcp
 
 

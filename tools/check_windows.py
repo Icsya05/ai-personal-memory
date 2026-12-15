@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -98,6 +99,14 @@ def exercise(page, folder, db):
             page.get_by_text("想去森林徒步", exact=True).first.wait_for()
             response = recall()
             assert "森林徒步" in str(response) and "想去看海" not in str(response)
+            expected = "hybrid" if len(sys.argv) > 2 else "keyword"
+            assert json.loads(response["content"][0]["text"])["strategy"] == expected
+            page.get_by_placeholder("搜索记忆").fill("森林徒步")
+            page.get_by_placeholder("搜索记忆").press("Enter")
+            mode = "本机向量 + 关键词" if expected == "hybrid" else "关键词"
+            page.locator("#recap span").filter(has_text=mode).wait_for(timeout=15000)
+            page.locator("#rows").get_by_text("想去森林徒步", exact=True).wait_for()
+            click("返回普通搜索")
             click("AI 连接")
             click("撤销")
             page.get_by_role("button", name="撤销").wait_for(state="hidden")
@@ -107,6 +116,25 @@ def exercise(page, folder, db):
             click("删除")
             page.get_by_text("从第一条记忆开始", exact=True).wait_for()
             assert not errors, errors
+
+        source = db.with_suffix(".json")
+        url = "https://app.notion.com/p/" + "a" * 32
+        source.write_text(json.dumps([dict(url=url, topic="版画", text="我喜欢木刻。",
+                                           occurred_on="2026-12-04", kind="preference")]), encoding="utf-8")
+        subprocess.run([sys.executable, "-m", "personal_memory.notion_import", str(source), "--db", str(db)],
+                       cwd=Path(__file__).resolve().parents[1], check=True)
+        click("刷新")
+        click("Notion 导入")
+        page.locator("#rows").get_by_text("版画", exact=True).click()
+        link = page.get_by_role("link", name="查看 Notion 原页")
+        assert link.get_attribute("href") == url and link.get_attribute("rel") == "noopener noreferrer"
+        page.locator('[name="text"]').fill("更喜欢木刻。")
+        click("保存修改")
+        page.get_by_text("更喜欢木刻。", exact=True).first.wait_for()
+        assert page.locator("h1").inner_text() == "Notion 导入"
+        click("我记录的")
+        assert page.locator("#rows").get_by_text("版画", exact=True).count() == 0
+        assert not errors, errors
 
         # New grants for two independent clients. Start both after the UI exits.
         click("AI 连接")
@@ -144,6 +172,11 @@ if __name__ == "__main__":
             assert not any(name.endswith((".db", ".sqlite3", ".env", "clients.json")) for name in archive.namelist())
             assert "PersonalMemory/开始试用.txt" in archive.namelist()
             archive.extractall(root)
+        if len(sys.argv) > 2:
+            model = root / "PersonalMemory" / "models" / "e5-small"
+            model.mkdir(parents=True)
+            for name in ("model.onnx", "tokenizer.json"):
+                shutil.copyfile(Path(sys.argv[2]) / name, model / name)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="msedge", headless=True)
             try:

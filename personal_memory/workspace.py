@@ -14,6 +14,8 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
+from . import index
+from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
 OWNER = {"user": "local", "app": "owner", "role": "owner"}
@@ -29,6 +31,9 @@ def digest(token):
 class Library(Store):
     def __init__(self, path):
         super().__init__(path, {})
+        self.search_lock = Lock()
+        directory = Path(sys.executable).parent / "models" / "e5-small" if getattr(sys, "frozen", False) else None
+        self.model_dir = directory if directory and (directory / "model.onnx").is_file() else None
         with self.connection(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS workspace_grants (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL,
@@ -38,6 +43,30 @@ class Library(Store):
             if "last_used_at" not in columns:
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_used_at TEXT")
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_tool TEXT")
+
+    def prepare_model(self):
+        if self.vectorizer is None and self.model_dir:
+            from .embeddings import LocalE5
+            try:
+                self.vectorizer = LocalE5(self.model_dir)
+            except Exception:
+                # A missing runtime or invalid optional model must not prevent keyword lookup.
+                self.model_dir = None
+
+    def recall(self, client, data):
+        data, topic_id = self.query_topic(data, client)
+        query, topic, task, _, limit, field = options(data)
+        with self.search_lock:
+            self.prepare_model()
+            strategy = "hybrid" if self.vectorizer is not None else "keyword"
+            if self.vectorizer is not None:
+                # Edits by separate UI/MCP processes may have invalidated stored vectors.
+                with self.connection(write=True) as db:
+                    index.backfill_vectors(db, self.vectorizer)
+            rows, scores = self.indexed_records(client, topic, query, TASKS[task], limit, strategy,
+                                               0.87, topic_id=topic_id, search_field=field)
+        result = search(rows, dict(data, strategy=strategy), vector_scores=scores)
+        return {"evidence": result, "strategy": strategy}
 
     def used(self, client, tool):
         # Keep a single status per connection, without the query or returned evidence.
@@ -87,6 +116,8 @@ class Library(Store):
             return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path)}
         if (verb, path) == ("GET", "/ping"):
             return {"ok": True}
+        if (verb, path) == ("POST", "/recall"):
+            return self.recall(OWNER, {"query": data.get("query"), "limit": 20})
         if (verb, path) == ("POST", "/connections"):
             return self.grant(data)
         if verb == "DELETE" and path.startswith("/connections/"):

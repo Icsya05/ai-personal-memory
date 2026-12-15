@@ -44,6 +44,36 @@ class WorkspaceTest(unittest.TestCase):
         self.ui.request("DELETE", path, {"version": 2})
         self.assertFalse(self.ui.request("GET", "/state")["memories"])
 
+    def test_hybrid_reads_new_edits_and_respects_sharing(self):
+        import struct
+        from personal_memory.workspace import Library, OWNER
+
+        class Embedding:
+            database_id = "workshop"
+            def embed_passage(self, text):
+                return struct.pack("<2f", 1, 0) if "拉坯" in text else struct.pack("<2f", 0, 1)
+            def embed_query(self, text):
+                return struct.pack("<2f", 1, 0)
+
+        note = self.ui.request("POST", "/memories", NOTE)
+        config = self.connect("reader")
+        store = Library(Path(self.ui.request("GET", "/state")["path"]))
+        reader = store.authorize(config["config"]["env"]["MEMORY_TOKEN"])
+        data = {"query": "泥土成型"}
+        self.assertEqual("keyword", store.recall(OWNER, data)["strategy"])
+        store.vectorizer = Embedding()
+        self.assertEqual("hybrid", store.recall(OWNER, data)["strategy"])
+        self.assertEqual([], store.recall(reader, data)["evidence"])
+        self.assertEqual(note["id"], store.recall(OWNER, data)["evidence"][0]["id"])
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 1, "readers": [config["id"]]})
+        self.assertEqual(note["id"], store.recall(reader, data)["evidence"][0]["id"])
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 2, "text": "只练上釉"})
+        self.assertEqual([], store.recall(reader, data)["evidence"])
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 3, "text": "拉坯"})
+        self.assertEqual(note["id"], store.recall(reader, data)["evidence"][0]["id"])
+        self.ui.request("PATCH", "/memories/" + note["id"], {"version": 4, "subject": "other"})
+        self.assertEqual([], store.recall(OWNER, data)["evidence"])
+
     def test_upgrade_keeps_old_permissions_and_memories(self):
         from personal_memory.workspace import Library
         note = self.ui.request("POST", "/memories", NOTE)

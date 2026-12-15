@@ -25,7 +25,8 @@
     <button class="icon" id="toggle" data-icon="panel" aria-label="切换侧栏"></button>
     <span class="crumb">我的空间</span><span class="divider">/</span><span id="current"></span>
     <div class="spacer"></div>
-    <label class="search" data-icon="search"><input id="query" type="search" placeholder="搜索记忆" aria-label="搜索记忆"><kbd>Ctrl K</kbd></label>
+    <label class="search" data-icon="search"><input id="query" type="search" placeholder="搜索记忆" aria-label="搜索记忆" maxlength="2000"><kbd>Ctrl K</kbd></label>
+    <button id="recall" title="按回车检索相关的有效本人记忆" data-icon="ai">联想搜索</button>
     <button class="icon" id="refresh" data-icon="refresh" aria-label="刷新" title="刷新"></button>
   </header>
   <section>
@@ -40,6 +41,7 @@
         <div class="spacer"></div>
         <div class="switch"><button class="icon" id="list" aria-label="列表视图" data-icon="list"></button><button class="icon" id="grid" aria-label="卡片视图" data-icon="grid"></button></div>
       </div>
+      <div id="recap" hidden><span></span><button id="literal">返回普通搜索</button></div>
       <div id="rows"></div>
       <div class="empty" hidden>
         <svg width="238" height="156" viewBox="0 0 238 156" fill="none" aria-hidden="true">
@@ -73,6 +75,7 @@
   <form id="editForm">
     <div class="dialogHead"><h2 id="editTitle"></h2><button class="icon close" type="button" data-icon="x" aria-label="关闭"></button></div>
     <div class="fields">
+      <div id="origin" hidden><a target="_blank" rel="noopener noreferrer">查看 Notion 原页</a><small>修改只保存在拾忆里</small></div>
       <label>主题<input name="topic" list="topics" placeholder="例如，旅行偏好" required maxlength="150"></label><datalist id="topics"></datalist>
       <label>记忆内容<textarea name="text" rows="5" placeholder="写下想保留的原话或经历…" required maxlength="8000"></textarea></label>
       <div class="pair"><label>分类<select name="kind"></select></label><label>关于谁<select name="subject"><option value="self">我自己</option><option value="other">其他人</option><option value="assistant">AI 助手</option></select></label></div>
