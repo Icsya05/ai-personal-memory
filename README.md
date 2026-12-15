@@ -4,6 +4,35 @@
 
 当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。默认检索使用关键词和应用提交的类别。可选装本地向量模型，用来查措辞不同的经历。应用仍需核对检索证据并生成最终答复。服务仅监听本机回环地址。
 
+## 拾忆桌面预览版
+
+Windows 用户可以解压试用包，双击 `拾忆.exe`，在本机窗口中查看、搜索、编辑和删除记忆。使用时请保留 `_internal` 目录和 `MemoryMCP.exe`。详见[开始试用](开始试用.txt)。
+
+在「AI 连接」里为每个本机 MCP 客户端生成自己的配置。通用 JSON 和 Codex TOML 都包含连接密钥，仅在创建时显示。只读连接有 `recall` 和 `check_evidence` 两个工具，读写连接还可以用 `remember` 保存原话和明确更新自己写入的事实。调用方负责理解内容、选择工具、核对证据和回答。预览包使用关键词检索，向量检索仍需通过下方的独立 HTTP 服务配置。
+
+默认范围包括指定给该连接及其自己写入的有效本人记忆。手写的内容可以在编辑页逐条勾选分享。可另选「全部有效的本人记忆」来覆盖当前和之后新增的记录。连接列表显示上一次成功调用的类型和时间，不在状态中保存查询内容。撤销会阻止该连接的后续调用。已传给客户端的内容需由对应客户端处理。
+
+默认数据库位于 `%LOCALAPPDATA%\PersonalMemory\memory.sqlite3`。桌面管理页只监听本机，使用每次启动生成的临时凭证。客户端通过 stdio 启动独立的 MCP 进程，窗口关闭后仍然可以读写同一数据库。数据库没有额外加密。请仅在可信的本机账户下使用。桌面版和以下 HTTP 服务有各自的授权设置，建议分别使用独立的数据库。
+
+### 从源码运行和打包
+
+用 Python 3.12 在项目根目录执行。仅运行下方的 HTTP 服务时无需安装桌面接入依赖。
+
+```powershell
+python -m pip install -r requirements-workspace.txt
+python -X utf8 -m personal_memory.workspace
+python -X utf8 -m unittest discover -s tests -v
+```
+
+Windows 打包及解压后验证需要本机有 Edge。脚本在临时目录使用虚构记录生成两种格式的配置，检查 MCP 写入、界面修改、再次查询、撤销、删除和退出。不会修改已有的 AI 客户端配置。
+
+```powershell
+python -m pip install pyinstaller==6.22.3 playwright
+python -m PyInstaller workspace.spec
+python -X utf8 tools/pack_windows.py dist/PersonalMemory dist/PersonalMemory.zip
+python -X utf8 tools/check_windows.py dist/PersonalMemory.zip
+```
+
 ## 运行演示
 
 需要 Python 3.7 或以上，建议使用仍在维护的 Python 版本。演示使用标准库，启动临时服务，创建四份虚构档案，用两个独立应用身份写入和检索，随后验证一处更正和删除。

@@ -205,6 +205,9 @@ function connections(){
   for(const g of active){
     const row=node('div','','grant'), detail=node('div'), del=node('button','撤销');
     detail.append(node('b',g.name),node('small',(g.role==='writer'?'读写':'只读')+' · '+(g.scope==='all_self'?'全部有效的本人记忆':'指定和自己写入的记忆')));
+    const actions={remember:'上次写入',recall:'上次查询',check_evidence:'上次核对证据'};
+    const status=g.last_used_at?actions[g.last_tool]+' · '+new Date(g.last_used_at).toLocaleString('zh-CN'):'尚无成功调用';
+    detail.append(node('br'),node('small',status,g.last_used_at?'experience':''));
     del.onclick=()=>{
       if(confirm('撤销「'+g.name+'」的访问权限？已写入的记忆会保留。'))submit(del,async()=>{
         await api('/connections/'+g.id,'DELETE'); await refresh(); toast('已撤销连接');
@@ -250,5 +253,13 @@ document.onkeydown=e=>{
   }
 };
 window.onfocus=()=>{if(!document.querySelector('dialog[open]'))refresh().catch(report)};
-setInterval(()=>api('/ping').catch(report),60000);
+async function watch(){
+  try{
+    const ping=await api('/ping');
+    if(!document.hidden&&!document.querySelector('dialog[open]')&&ping.revision!==data.revision)
+      await refresh();
+  }catch(e){report(e)}
+  finally{setTimeout(watch,document.hidden?30000:4000)}
+}
+setTimeout(watch,4000);
 refresh().catch(report);

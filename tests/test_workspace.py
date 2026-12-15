@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,25 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual("我已经独立拉坯。", self.ui.request("GET", "/state")["memories"][0]["text"])
         self.ui.request("DELETE", path, {"version": 2})
         self.assertFalse(self.ui.request("GET", "/state")["memories"])
+
+    def test_upgrade_keeps_old_permissions_and_memories(self):
+        from personal_memory.workspace import Library
+        note = self.ui.request("POST", "/memories", NOTE)
+        connection = self.connect("reader")
+        db = Path(self.ui.request("GET", "/state")["path"])
+        with sqlite3.connect(str(db)) as conn:
+            conn.executescript("""
+                ALTER TABLE workspace_grants RENAME TO old_grants;
+                CREATE TABLE workspace_grants AS
+                    SELECT id, name, role, scope, digest, active FROM old_grants;
+                DROP TABLE old_grants;
+            """)
+        conn.close()
+        upgraded = Library(db)
+        token = connection["config"]["env"]["MEMORY_TOKEN"]
+        self.assertEqual("reader", upgraded.authorize(token)["role"])
+        self.assertIsNone(upgraded.grants()[0]["last_used_at"])
+        self.assertEqual(note, self.ui.request("GET", "/state")["memories"][0])
 
     def test_no_owner_connections_or_leaked_tokens(self):
         with self.assertRaises(HTTPError):
@@ -93,6 +113,33 @@ class BridgeTest(unittest.TestCase):
         self.ui.request("DELETE", "/connections/" + connection["id"])
         self.assertTrue(recall()["isError"])
         self.assertNotIn("独立拉坯", str(recall()))
+
+    def test_tool_status_only_tracks_success_without_query_or_content(self):
+        connection = self.connect()
+        rpc = self.bridge(connection)
+
+        def status():
+            return self.ui.request("GET", "/state")["connections"][0]
+
+        self.assertIsNone(status()["last_used_at"])
+        self.assertTrue(rpc("tools/call", name="recall", arguments={"query": ""})["isError"])
+        self.assertIsNone(status()["last_used_at"])
+        self.assertFalse(rpc("tools/call", name="remember", arguments=dict(NOTE, source_id="a"))["isError"])
+        self.assertEqual("remember", status()["last_tool"])
+        self.assertNotIn(NOTE["text"], str(status()))
+        before = self.ui.request("GET", "/ping")
+        self.assertFalse(rpc("tools/call", name="recall", arguments={"query": "秘密关键词"})["isError"])
+        self.assertEqual("recall", status()["last_tool"])
+        self.assertNotIn("秘密关键词", str(status()))
+        self.assertNotEqual(before, self.ui.request("GET", "/ping"))
+        self.assertFalse(rpc("tools/call", name="check_evidence",
+                             arguments={"topic": "陶艺", "required_kinds": ["skill"]})["isError"])
+        self.assertEqual("check_evidence", status()["last_tool"])
+        self.assertTrue(status()["last_used_at"])
+        self.ui.request("DELETE", "/connections/" + connection["id"])
+        previous = status()
+        self.assertTrue(rpc("tools/call", name="recall", arguments={"query": "陶艺"})["isError"])
+        self.assertEqual(previous, status())
 
     def test_reader_scope_sharing_and_no_write(self):
         note = self.ui.request("POST", "/memories", NOTE)

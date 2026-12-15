@@ -11,9 +11,10 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
-from .store import Problem, Store, choice, string
+from .store import Problem, Store, choice, now, string
 
 OWNER = {"user": "local", "app": "owner", "role": "owner"}
 WEB = Path(__file__).with_name("web")
@@ -33,9 +34,21 @@ class Library(Store):
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL,
                 digest TEXT UNIQUE, active INTEGER NOT NULL DEFAULT 1)""")
 
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(workspace_grants)")}
+            if "last_used_at" not in columns:
+                db.execute("ALTER TABLE workspace_grants ADD COLUMN last_used_at TEXT")
+                db.execute("ALTER TABLE workspace_grants ADD COLUMN last_tool TEXT")
+
+    def used(self, client, tool):
+        # Keep a single status per connection, without the query or returned evidence.
+        with self.connection(write=True) as db:
+            db.execute("UPDATE workspace_grants SET last_used_at=?, last_tool=? WHERE id=? AND active=1",
+                       (now(), tool, client["app"]))
+
     def grants(self):
         with self.connection() as db:
-            return [dict(row) for row in db.execute("SELECT id,name,role,scope,active FROM workspace_grants")]
+            return [dict(row) for row in db.execute(
+                "SELECT id,name,role,scope,active,last_used_at,last_tool FROM workspace_grants")]
 
     def apps_for(self, user):
         return {r["id"] for r in self.grants() if r["active"]}
@@ -91,6 +104,20 @@ def serve(path):
     library = Library(path.resolve())
     key = secrets.token_urlsafe(32)
 
+    class WorkspaceServer(ThreadingHTTPServer):
+        # data_version is comparable only across queries on the same connection.
+        monitor = None
+
+        def revision(self):
+            with self.lock:
+                return self.monitor.execute("PRAGMA data_version").fetchone()[0]
+
+        def server_close(self):
+            super().server_close()
+            if self.monitor is not None:
+                with self.lock:
+                    self.monitor.close()
+
     class Handler(BaseHTTPRequestHandler):
         timeout = 5
 
@@ -128,7 +155,12 @@ def serve(path):
                 if not isinstance(data, dict):
                     raise Problem(400, "请求格式不正确")
                 self.server.last_seen = time.monotonic()
-                self.respond(200, library.dispatch(self.command, self.path, data))
+                if self.command == "GET" and self.path in ("/state", "/ping"):
+                    revision = self.server.revision()
+                    result = library.dispatch(self.command, self.path, data)
+                    self.respond(200, dict(result, revision=revision))
+                else:
+                    self.respond(200, library.dispatch(self.command, self.path, data))
             except Problem as error:
                 self.respond(error.status, {"error": str(error)})
             except (ValueError, RecursionError):
@@ -138,7 +170,9 @@ def serve(path):
 
         do_GET = do_POST = do_PATCH = do_DELETE = route
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = WorkspaceServer(("127.0.0.1", 0), Handler)
+    server.lock = Lock()
+    server.monitor = sqlite3.connect(library.path, check_same_thread=False)
     server.link = f"http://127.0.0.1:{server.server_port}/#{key}"
     server.last_seen = time.monotonic()
     return server

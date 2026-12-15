@@ -1,6 +1,7 @@
 """stdio entry point. A grant is checked on every tool invocation."""
 import os
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Literal
 
@@ -18,19 +19,12 @@ def make_bridge(library, token):
         "只在用户授权范围内记下有价值的事实，保留原话和来源。不要保存密码、令牌或自己的猜测。"))
     read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
-    def reader():
-        grant = library.authorize(token)
-        # Broader visibility applies only to indexed searches for active self evidence.
-        if grant["scope"] == "all_self":
-            grant["role"] = "owner"
-        return grant
-
     @mcp.tool(annotations=read)
     def recall(query: str, topic: str | None = None, limit: int = 6,
                search_field: Literal["text", "method"] = "text",
                task: Literal["general", "explain", "plan"] = "general") -> dict:
         """按主题或关键词找有效的本人记录。跨场景找做法可用 method。返回候选原文、来源和命中原因。"""
-        client = reader()
+        client = library.authorize(token)
         data = dict(query=query, limit=limit, search_field=search_field, task=task)
         if topic is not None:
             data["topic"] = topic
@@ -38,16 +32,20 @@ def make_bridge(library, token):
         query, topic, task, strategy, limit, field = options(data)
         rows, scores = library.indexed_records(client, topic, query, TASKS[task], limit, strategy,
                                               0.87, topic_id=topic_id, search_field=field)
-        return {"evidence": search(rows, data, vector_scores=scores)}
+        result = {"evidence": search(rows, data, vector_scores=scores)}
+        library.used(client, "recall")
+        return result
 
     @mcp.tool(annotations=read)
     def check_evidence(topic: str, required_kinds: list[str] | None = None,
                        required_facts: list[str] | None = None) -> dict:
         """按主题核对事实标签或类别是否有证据。类别可用 skill, goal, time, constraint, experience, decision, preference。"""
-        client = reader()
+        client = library.authorize(token)
         data, topic_id = library.query_topic(dict(topic=topic, required_kinds=required_kinds or [],
                                                   required_facts=required_facts or []), client)
-        return coverage(library.coverage_records(client, *requirements_for(data), topic_id=topic_id), data)
+        result = coverage(library.coverage_records(client, *requirements_for(data), topic_id=topic_id), data)
+        library.used(client, "check_evidence")
+        return result
 
     if library.authorize(token)["role"] == "writer":
         @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
@@ -67,6 +65,7 @@ def make_bridge(library, token):
             if replaces is not None:
                 data["replaces"] = replaces
             created, row = library.create(data, client)
+            library.used(client, "remember")
             return {"created": created, "id": row["id"], "version": row["version"]}
     return mcp
 
@@ -76,4 +75,9 @@ if __name__ == "__main__":
         from personal_memory.workspace import main
         main()
     else:
-        make_bridge(Library(Path(sys.argv[1])), os.environ.pop("MEMORY_TOKEN")).run(transport="stdio")
+        bridge = make_bridge(Library(Path(sys.argv[1])), os.environ.pop("MEMORY_TOKEN"))
+        # The SDK wraps stdout.buffer in a second UTF-8 stream. Let it own a
+        # duplicate so the frozen launcher can still flush stdout on exit.
+        with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as pipe:
+            with redirect_stdout(pipe):
+                bridge.run(transport="stdio")
