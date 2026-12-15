@@ -85,9 +85,10 @@
       <label>记忆内容<textarea name="text" rows="5" placeholder="写下想保留的原话或经历…" required maxlength="8000"></textarea></label>
       <div class="pair"><label>分类<select name="kind"></select></label><label>关于谁<select name="subject"><option value="self">我自己</option><option value="other">其他人</option><option value="assistant">AI 助手</option><option value="reference">仅本机资料</option></select></label></div>
       <div class="pair"><label>发生日期<input type="date" name="occurred_on" required></label><label>有效至（可选）<input type="date" name="valid_until"></label></div>
-      <details><summary>做法与事实标签</summary>
+      <small id="preferenceHint" hidden>同主题下，“我喜欢咖啡”改为“我不喜欢咖啡了”会自动更新。复杂表述可复用下方同一个事实标签。临时变化请填写有效期。</small>
+      <details id="extra"><summary>做法与事实标签</summary>
         <label>做法<textarea name="method" rows="2" maxlength="300" placeholder="用一句话描述当时的做法"></textarea></label>
-        <label>事实标签<input name="fact_key" maxlength="80" placeholder="例如 study.goal"></label>
+        <label>事实标签<input name="fact_key" list="knownFacts" maxlength="80" placeholder="例如 drink.coffee"></label><datalist id="knownFacts"></datalist>
       </details>
       <div id="access"><strong>AI 可见范围</strong><div id="sharing"></div></div>
       <details id="document" hidden><summary>查看导入时的原文与属性</summary><pre></pre><dl></dl></details>

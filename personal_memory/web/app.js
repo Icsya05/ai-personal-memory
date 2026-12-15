@@ -78,7 +78,7 @@ async function api(path,method='GET',body){
   const res=await fetch(path,{method,headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body)});
   const result=await res.json();
   if (!res.ok){
-    if (res.status===409 && path.startsWith('/memories')) throw Error('记录已更新，请关闭编辑页并刷新后再试。');
+    if (res.status===409 && result.error==='memory version changed') throw Error('记录已更新，请关闭编辑页并刷新后再试。');
     if (result.error.includes('valid_until')) throw Error('有效期不能早于发生日期。');
     if (result.error.includes('fact labels')) throw Error('事实标签可使用小写英文、数字和点、横线或下划线分隔。');
     throw Error(result.error);
@@ -87,19 +87,20 @@ async function api(path,method='GET',body){
 }
 function report(err){toast(err instanceof TypeError?'连接中断，请重新打开记忆库。':err.message)}
 function today(){const d=new Date();return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)}
-function state(m){return m.superseded?'已替换':m.valid_until&&m.valid_until<today()?'已过期':''}
+function state(m){return m.superseded?'已替换':m.valid_until&&m.valid_until<today()?'已过期':m.shadowed?'当前未采用':''}
 function fromNotion(m){
   return m?.app==='owner' && /^https:\/\/app\.notion\.com\/p\/[0-9a-f]{32}$/.test(m.source_id);
 }
 function source(m){return fromNotion(m)?'Notion':m.app==='owner'?'我':data.connections.find(g=>g.id===m.app)?.name||m.app}
 function displayKind(m){return doc(m)?.group==='practice'&&m.kind==='experience'?'exercise':m.kind}
 function matches(m,k){
+  if(k==='history')return Boolean(state(m));
+  if(m.superseded||m.shadowed)return false;
   if(k==='all')return true;
   if(k in sections)return (doc(m)?.group||({exercise:'practice',knowledge:'notes',task:'plans'})[m.kind]||'profile')===k;
   if(k==='notion')return fromNotion(m);
   if(k==='mine')return m.app==='owner'&&!fromNotion(m);
   if(k==='ai')return m.app!=='owner';
-  if(k==='history')return Boolean(state(m));
   return k===displayKind(m);
 }
 function go(k){
@@ -199,6 +200,14 @@ function share(){
   }
   box.append(node('small',box.children.length?'AI 只检索有效的本人记忆。固定授权可在「AI 连接」里撤销。':'当前没有授权给任何 AI。'));
 }
+function preferenceHint(){
+  const pref=fields.kind.value==='preference'&&fields.subject.value==='self';
+  $('#preferenceHint').hidden=!pref;
+  const topicName=fields.topic.value.trim().toLowerCase();
+  const keys=data.memories.filter(m=>m.topic.toLowerCase()===topicName&&m.kind===fields.kind.value&&m.fact_key&&!state(m))
+    .map(m=>m.fact_key);
+  $('#knownFacts').replaceChildren(...[...new Set(keys)].map(k=>new Option(k,k)));
+}
 function edit(m){
   current=m; dirty=false;
   $('#editForm').reset();
@@ -214,7 +223,8 @@ function edit(m){
   const fresh={kind,subject:kind==='knowledge'?'reference':'self',occurred_on:today(),topic:topic.value};
   for(const key of ['topic','text','kind','subject','occurred_on','valid_until','method','fact_key'])
     fields[key].value=(m||fresh)[key]||'';
-  $('details').open=!!(m?.method||m?.fact_key);
+  preferenceHint();
+  $('#extra').open=!!(m?.method||m?.fact_key);
   $('#remove').hidden=!m;
   const origin=$('#origin'), imported=fromNotion(m);
   origin.hidden=!imported;
@@ -246,14 +256,15 @@ $('#editForm').onsubmit=e=>{
     if(!body.text.trim()||!body.topic.trim())throw Error('请填写主题和内容。');
     body.readers=Array.from(document.querySelectorAll('#sharing input:checked:not(:disabled)'),c=>c.value);
     for(const field of ['valid_until','fact_key','method'])body[field]=body[field].trim()||null;
+    let saved;
     if(current){
       body.version=current.version;
       if(current.text!==body.text && current.method===body.method)delete body.method;
       await api('/memories/'+current.id,'PATCH',body);
-    }else await api('/memories','POST',body);
+    }else saved=await api('/memories','POST',body);
     editor.close(); dirty=false;
     if(!current)go('all');
-    await refresh(); toast('记忆已保存');
+    await refresh(); toast(saved?.superseded?'已存入历史，已有较新的偏好': '记忆已保存');
   });
 };
 $('#remove').onclick=()=>{
@@ -330,9 +341,11 @@ async function watch(){
   finally{setTimeout(watch,document.hidden?30000:4000)}
 }
 setTimeout(watch,4000);
-fields.subject.onchange=share;
+fields.topic.oninput=preferenceHint;
+fields.subject.onchange=()=>{share();preferenceHint()};
 fields.kind.onchange=()=>{
   if(fields.kind.value==='knowledge'){fields.subject.value='reference';share()}
+  preferenceHint()
 };
 let pairId;
 const pairing=$('#pairForm'), paired=$('#paired');

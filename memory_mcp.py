@@ -51,7 +51,10 @@ def make_bridge(library, token):
                      method: str | None = None, valid_until: str | None = None,
                      fact_key: str | None = None, replaces: dict | None = None) -> dict:
             """保存有依据的原话。source_id 每条唯一，重试复用。日期 YYYY-MM-DD。区分本人、他人和助手。
-            仅明确更新本人同主题同 fact_key 的事实时，replaces 传当前应用旧记录的 id 和 version。"""
+            本人偏好用 preference。先查已有记录，沿用同一主题和具体 fact_key，如 drink.coffee，喜恶变化不要换标签。
+            每项偏好单独保存。用原话的发生日期，补录时不能使用今天。长期变化自动更新，临时变化填 valid_until，
+            一次性要求存 experience，给别人买用 other，模糊猜测不写。按场景区分标签，如 drink.work.coffee。
+            其他事实仅明确更新本人同主题同 fact_key 时，replaces 传自己写入的旧记录 id 和 version。"""
             client = library.authorize(token)
             if client["role"] != "writer":
                 raise ValueError("Write access required")
@@ -61,7 +64,8 @@ def make_bridge(library, token):
                 data["replaces"] = replaces
             created, row = library.create(data, client)
             library.used(client, "remember")
-            return {"created": created, "id": row["id"], "version": row["version"]}
+            return {"created": created, "id": row["id"], "version": row["version"],
+                    "superseded": row["superseded"]}
     # Load native inference modules before the Windows stdio reader blocks on input.
     library.prepare_model()
     return mcp
