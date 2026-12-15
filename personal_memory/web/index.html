@@ -11,10 +11,14 @@
 <body>
 <aside>
   <div class="brand"><img src="/logo.svg" width="34" alt="">拾忆<span>个人记忆库</span></div>
+  <div class="side-scroll"><div class="caption first">记忆空间</div>
   <nav id="views" aria-label="记忆视图"></nav>
+  <div class="caption">资料分区</div>
+  <nav id="sections" aria-label="资料分区"></nav>
   <div class="caption">分类</div>
   <nav id="categories" aria-label="按类别浏览"></nav>
-  <footer>
+  </div><footer>
+    <button id="phone" data-icon="phone">连接手机</button>
     <button id="connect" data-icon="plug">AI 连接</button>
     <button id="local" data-icon="drive">本机存储<i></i></button>
   </footer>
@@ -30,7 +34,8 @@
     <button class="icon" id="refresh" data-icon="refresh" aria-label="刷新" title="刷新"></button>
   </header>
   <section>
-    <div class="headline"><h1></h1><span id="count"></span><div class="spacer"></div>
+    <div class="headline"><svg id="landscape" viewBox="0 0 1200 190" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div class="headlineText"><div class="kicker">MEMORY LIBRARY</div><h1></h1><div class="subline"><span id="count"></span><span id="summary"></span></div></div><div class="spacer"></div>
       <button id="new" class="primary" data-icon="plus">新建记忆</button>
       <button id="add" class="primary" data-icon="plus" hidden>添加连接</button>
     </div>
@@ -78,13 +83,14 @@
       <div id="origin" hidden><a target="_blank" rel="noopener noreferrer">查看 Notion 原页</a><small>修改只保存在拾忆里</small></div>
       <label>主题<input name="topic" list="topics" placeholder="例如，旅行偏好" required maxlength="150"></label><datalist id="topics"></datalist>
       <label>记忆内容<textarea name="text" rows="5" placeholder="写下想保留的原话或经历…" required maxlength="8000"></textarea></label>
-      <div class="pair"><label>分类<select name="kind"></select></label><label>关于谁<select name="subject"><option value="self">我自己</option><option value="other">其他人</option><option value="assistant">AI 助手</option></select></label></div>
+      <div class="pair"><label>分类<select name="kind"></select></label><label>关于谁<select name="subject"><option value="self">我自己</option><option value="other">其他人</option><option value="assistant">AI 助手</option><option value="reference">仅本机资料</option></select></label></div>
       <div class="pair"><label>发生日期<input type="date" name="occurred_on" required></label><label>有效至（可选）<input type="date" name="valid_until"></label></div>
       <details><summary>做法与事实标签</summary>
         <label>做法<textarea name="method" rows="2" maxlength="300" placeholder="用一句话描述当时的做法"></textarea></label>
         <label>事实标签<input name="fact_key" maxlength="80" placeholder="例如 study.goal"></label>
       </details>
       <div id="access"><strong>AI 可见范围</strong><div id="sharing"></div></div>
+      <details id="document" hidden><summary>查看导入时的原文与属性</summary><pre></pre><dl></dl></details>
       <small id="source"></small>
     </div>
     <div class="actions"><button type="button" class="danger" id="remove" data-icon="trash">删除</button><div class="spacer"></div><button type="button" class="close">取消</button><button class="primary" id="save">保存记忆</button></div>
@@ -108,6 +114,16 @@
   <textarea id="config" readonly rows="10" spellcheck="false"></textarea>
   <small>配置包含密钥，只显示这一次。请粘贴到本机客户端的 MCP 设置中，别发到聊天或公开仓库。已有其他连接时，请合并对应配置。</small></div>
   <div class="actions"><button class="close">完成</button><button id="copy" class="primary" data-icon="copy">复制配置</button></div>
+</dialog>
+<dialog id="pair"><div class="dialogHead"><h2>连接安卓手机</h2><button class="icon close" data-icon="x" aria-label="关闭"></button></div>
+  <form id="pairForm"><div class="fields"><p>电脑与手机需在同一可信局域网内。保持此窗口所在的拾忆应用运行。退出服务或撤销后须重新配对。</p>
+  <label>本机地址<select name="address" required></select></label>
+  <label>手机权限<select name="mobileRole"><option value="reader">只读</option><option value="writer">可读取和新增</option></select></label>
+  <label>范围<select name="mobileScope"><option value="selected">仅指定和手机写入的记忆</option><option value="all_self">全部有效的本人记忆（含未来新增）</option></select></label>
+  <small>这会在所选地址开放临时加密连接。请勿把配对码发给其他人。</small></div><div class="actions"><button class="primary">生成配对码</button></div></form>
+  <div id="paired" hidden><div class="fields"><p>用手机拾忆的「连接电脑」扫描，或粘贴下方配对码。</p><canvas id="qr"></canvas><textarea readonly rows="3" id="pairCode"></textarea>
+  <small>此码包含密钥，请妥善保管。连接最长 7 天，受电脑休眠、网络和防火墙影响。</small></div>
+  <div class="actions"><button class="danger" id="unpair">断开连接</button><button id="copyPair">复制配对码</button><button class="primary close">完成</button></div></div>
 </dialog>
 <dialog id="disk"><div class="dialogHead"><h2>本机存储</h2></div><div class="fields"><p>记忆保存在这台电脑的 SQLite 数据库里。接入的 AI 可能把检索结果传给它使用的模型。</p><code id="dbPath"></code></div><div class="actions"><button class="close">关闭</button></div></dialog>
 <div role="status" id="toast" hidden></div>

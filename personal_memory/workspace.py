@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from . import index
+from . import index, phone
 from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
@@ -39,6 +39,10 @@ class Library(Store):
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL,
                 digest TEXT UNIQUE, active INTEGER NOT NULL DEFAULT 1)""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS notion_documents (
+                memory_id TEXT PRIMARY KEY, section TEXT NOT NULL, properties TEXT NOT NULL, body TEXT NOT NULL)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS purge_notion AFTER UPDATE OF deleted ON memories
+                WHEN NEW.deleted=1 BEGIN DELETE FROM notion_documents WHERE memory_id=NEW.id; END""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(workspace_grants)")}
             if "last_used_at" not in columns:
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_used_at TEXT")
@@ -63,7 +67,7 @@ class Library(Store):
                 # Edits by separate UI/MCP processes may have invalidated stored vectors.
                 with self.connection(write=True) as db:
                     index.backfill_vectors(db, self.vectorizer)
-            rows, scores = self.indexed_records(client, topic, query, TASKS[task], limit, strategy,
+            rows, scores = self.indexed_records(client, topic, query, TASKS[task], max(limit, 20) if strategy == "hybrid" else limit, strategy,
                                                0.87, topic_id=topic_id, search_field=field)
         result = search(rows, dict(data, strategy=strategy), vector_scores=scores)
         return {"evidence": result, "strategy": strategy}
@@ -113,7 +117,13 @@ class Library(Store):
 
     def dispatch(self, verb, path, data):
         if (verb, path) == ("GET", "/state"):
-            return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path)}
+            with self.connection() as db:
+                documents = {row["memory_id"]: dict(group=row["section"], body=row["body"],
+                             properties=json.loads(row["properties"])) for row in db.execute("""
+                    SELECT d.* FROM notion_documents d JOIN memories m ON m.id=d.memory_id
+                    WHERE m.user_id=? AND m.deleted=0""", (OWNER["user"],))}
+            return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path),
+                    "documents": documents}
         if (verb, path) == ("GET", "/ping"):
             return {"ok": True}
         if (verb, path) == ("POST", "/recall"):
@@ -134,6 +144,7 @@ class Library(Store):
 def serve(path):
     library = Library(path.resolve())
     key = secrets.token_urlsafe(32)
+    mobile = phone.Phone(library)
 
     class WorkspaceServer(ThreadingHTTPServer):
         # data_version is comparable only across queries on the same connection.
@@ -144,6 +155,7 @@ def serve(path):
                 return self.monitor.execute("PRAGMA data_version").fetchone()[0]
 
         def server_close(self):
+            mobile.close()
             super().server_close()
             if self.monitor is not None:
                 with self.lock:
@@ -186,6 +198,19 @@ def serve(path):
                 if not isinstance(data, dict):
                     raise Problem(400, "请求格式不正确")
                 self.server.last_seen = time.monotonic()
+                if self.command == "GET" and self.path == "/phone":
+                    return self.respond(200, {"addresses":phone.addresses(),"active":mobile.app})
+                if self.command == "POST" and self.path == "/phone":
+                    address = data.pop("address", "")
+                    if address not in phone.addresses():
+                        raise Problem(400, "请选择电脑所在局域网的地址")
+                    try:
+                        return self.respond(200, mobile.open(data,address))
+                    except (OSError, ImportError):
+                        raise Problem(503,"无法启动手机连接，请检查网络和组件")
+                if self.command == "DELETE" and mobile.app and self.path == "/connections/"+mobile.app:
+                    mobile.close()
+                    return self.respond(200, {"revoked":True})
                 if self.command == "GET" and self.path in ("/state", "/ping"):
                     revision = self.server.revision()
                     result = library.dispatch(self.command, self.path, data)

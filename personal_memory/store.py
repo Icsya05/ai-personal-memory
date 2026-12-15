@@ -16,8 +16,8 @@ class Problem(Exception):
         self.issue = {"code": code, "fields": list(fields)} if code is not None else None
 
 
-KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified"}
-SUBJECTS = {"self", "other", "assistant"}
+KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified", "background", "exercise", "knowledge", "task"}
+SUBJECTS = {"self", "other", "assistant", "reference"}
 FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key", "topic_id", "method"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -135,7 +135,7 @@ class Store:
 
     def clean(self, data, user):
         readers = data.get("readers", [])
-        apps = self.apps_for(user)
+        apps = self.apps_for(user) if readers else set()
         if (not isinstance(readers, list) or len(readers) > 100
                 or any(not isinstance(app, str) or app not in apps for app in readers)):
             raise Problem(400, "readers must name configured apps for this user",
@@ -152,6 +152,8 @@ class Store:
             "occurred_on": day(data, "occurred_on"),
             "valid_until": day(data, "valid_until", optional=True),
         }
+        if record["kind"] == "knowledge" and record["subject"] != "reference":
+            raise Problem(400, "knowledge must be a reference", code="conflicting_fields", fields=("kind","subject"))
         if record["valid_until"] and record["valid_until"] < record["occurred_on"]:
             raise Problem(400, "valid_until precedes occurred_on", code="invalid_range",
                           fields=("occurred_on", "valid_until"))

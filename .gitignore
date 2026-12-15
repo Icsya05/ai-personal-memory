@@ -12,3 +12,13 @@ clients.json
 /models/
 /build/
 /dist/
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.apk
+*.idsig
+*.pem
+*.key
+*.exe
+*.zip

@@ -47,7 +47,7 @@ def make_bridge(library, token):
         def remember(source_id: str, text: str, topic: str, occurred_on: str,
                      subject: Literal["self", "other", "assistant"],
                      kind: Literal["skill", "goal", "time", "constraint", "experience", "decision",
-                                   "preference", "unclassified"] = "unclassified",
+                                   "preference", "exercise", "task", "background", "unclassified"] = "unclassified",
                      method: str | None = None, valid_until: str | None = None,
                      fact_key: str | None = None, replaces: dict | None = None) -> dict:
             """保存有依据的原话。source_id 每条唯一，重试复用。日期 YYYY-MM-DD。区分本人、他人和助手。

@@ -1,6 +1,10 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const paths = {
+  phone:'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2m3 16h4',
+  profile:'M12 12a4 4 0 1 0 0-8 4 4 0 1 0 0 8M4 21a8 7 0 0 1 16 0',
+  practice:'M5 4h14v16H5zM9 8h6m-6 4h6m-6 4h3', notes:'M3 4h7l2 3h9v13H3zM8 12h8m-8 4h5',
+  plans:'M4 4h16v17H4zM9 2v4m6-4v4M4 9h16m-12 5 3 3 5-5',
   notion:'M5 3h10l4 4v14H5zM14 3v5h5M9 17v-6l6 6v-6',
   panel:'M3 4h18v16H3zM9 4v16', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
   plus:'M12 5v14M5 12h14', x:'M6 6l12 12M6 18 18 6', right:'m9 6 6 6-6 6',
@@ -31,9 +35,12 @@ function node(tag,text='',className='') {
 }
 document.querySelectorAll('[data-icon]').forEach(el=>el.prepend(icon(el.dataset.icon)));
 const views={all:'全部记忆',mine:'我记录的',ai:'AI 记录的',notion:'Notion 导入',history:'历史记忆'};
-const kinds={preference:'偏好',goal:'目标',skill:'能力',experience:'经历',decision:'决定',time:'时间',constraint:'限制条件',unclassified:'未分类'};
-const labels={...views,...kinds,connect:'AI 连接'};
+const sections={profile:'个人档案',practice:'题目与作答',notes:'知识笔记',plans:'计划与任务'};
+const kinds={background:'背景',exercise:'题目',knowledge:'知识',task:'任务',preference:'偏好',goal:'目标',skill:'能力',experience:'经历',decision:'决定',time:'时间',constraint:'限制条件',unclassified:'未分类'};
+Object.assign(paths,{background:paths.profile,exercise:paths.practice,knowledge:paths.notes,task:paths.plans});
+const labels={...views,...sections,...kinds,connect:'AI 连接'};
 const editor=$('#editor'), fields=$('#editForm').elements, grant=$('#grantForm').elements;
+const doc=m=>data.documents?.[m?.id];
 const menu={}, query=$('#query'), topic=$('#topic'), sort=$('#sort');
 let related=null, requestNumber=0;
 function resetRecall(){
@@ -85,13 +92,15 @@ function fromNotion(m){
   return m?.app==='owner' && /^https:\/\/app\.notion\.com\/p\/[0-9a-f]{32}$/.test(m.source_id);
 }
 function source(m){return fromNotion(m)?'Notion':m.app==='owner'?'我':data.connections.find(g=>g.id===m.app)?.name||m.app}
+function displayKind(m){return doc(m)?.group==='practice'&&m.kind==='experience'?'exercise':m.kind}
 function matches(m,k){
   if(k==='all')return true;
+  if(k in sections)return (doc(m)?.group||({exercise:'practice',knowledge:'notes',task:'plans'})[m.kind]||'profile')===k;
   if(k==='notion')return fromNotion(m);
   if(k==='mine')return m.app==='owner'&&!fromNotion(m);
   if(k==='ai')return m.app!=='owner';
   if(k==='history')return Boolean(state(m));
-  return k===m.kind;
+  return k===displayKind(m);
 }
 function go(k){
   resetRecall();
@@ -99,12 +108,12 @@ function go(k){
   if(innerWidth<=860)document.body.classList.remove('collapsed');
   render();
 }
-for(const [k,label] of Object.entries({...views,...kinds})){
+for(const [k,label] of Object.entries({...views,...sections,...kinds})){
   const b=node('button');
   b.setAttribute('aria-label',label);
   const glyph=icon(k); glyph.setAttribute('class',k);
   b.append(glyph,label,node('small')); b.onclick=()=>go(k);
-  $(k in kinds?'#categories':'#views').append(b); menu[k]=b;
+  $(k in kinds?'#categories':k in sections?'#sections':'#views').append(b); menu[k]=b;
   if(k in kinds)fields.kind.add(new Option(label,k));
 }
 function render(){
@@ -116,9 +125,12 @@ function render(){
   $('#current').textContent=$('h1').textContent=labels[view];
   for(const [k,b] of Object.entries(menu)){
     b.classList.toggle('active',k===view);
-    b.lastChild.textContent=data.memories.filter(m=>matches(m,k)).length;
+    const n=data.memories.filter(m=>matches(m,k)).length;
+    b.lastChild.textContent=n;
+    b.hidden=k in kinds && n===0 && view!==k;
   }
   menu.notion.hidden=view!=='notion'&&!data.memories.some(fromNotion);
+  $('#summary').textContent=connecting?'独立授权 · 随时撤销':'本机保存 · '+data.connections.filter(x=>x.active).length+' 个授权连接';
   if(connecting)return connections();
   const term=query.value.trim().toLowerCase();
   $('#recap').hidden=!related;
@@ -126,7 +138,7 @@ function render(){
   if(related)$('#recap span').textContent=(related.strategy==='hybrid'?'本机向量 + 关键词':'关键词')+' · 按相关性展示最多 20 条有效本人记忆';
   const rows=data.memories.filter(m=>matches(m,view)&&(!topic.value||m.topic===topic.value)&&
     (related?related.hits.get(m.id)?.version===m.version:
-      [m.topic,m.text,m.method,m.fact_key,kinds[m.kind],source(m)].some(t=>t?.toLowerCase().includes(term))))
+      [m.topic,m.text,m.method,m.fact_key,kinds[displayKind(m)],source(m),doc(m)?.body,doc(m)?.properties?.关键词].some(t=>t?.toLowerCase().includes(term))))
     .sort((a,b)=>related?related.hits.get(a.id).i-related.hits.get(b.id).i:b[sort.value].localeCompare(a[sort.value]));
   $('#count').textContent=rows.length+' 条';
   const list=$('#rows'), grid=layout==='grid';
@@ -149,12 +161,14 @@ function render(){
   for(const m of rows){
     const b=node('button','',grid?'card':'line'), text=node('div');
     text.append(node('b',m.topic,'title'),node('span',m.text,'preview'));
-    const label=node('span'), tag=node('div',kinds[m.kind],'tag '+m.kind);
+    const kind=displayKind(m);
+    const label=node('span'), tag=node('div',kinds[kind],'tag '+kind);
+    const tile=node('i','','tile '+kind); tile.append(icon(kind,20));
     label.append(tag);
     const when=sort.value==='occurred_on'?m.occurred_on:new Date(m.updated_at).toLocaleDateString('sv-SE');
     const info=[source(m),state(m)].filter(Boolean).join(' · ');
-    if(grid)b.append(label,text,node('span',info+'　'+when,'meta'));
-    else b.append(text,label,node('span',info,'meta'),node('span',when,'meta'),icon('right',15));
+    if(grid)b.append(tile,label,text,node('span',info+'　'+when,'meta'));
+    else b.append(tile,text,label,node('span',info,'meta'),node('span',when,'meta'),icon('right',15));
     b.onclick=()=>edit(m); list.append(b);
   }
 }
@@ -173,6 +187,7 @@ async function refresh(){
 }
 function share(){
   const box=$('#sharing'); box.replaceChildren();
+  if(fields.subject.value!=='self'){box.append(node('small','此记录不会进入 AI 主动检索。'));return}
   for(const g of data.connections.filter(g=>g.active)){
     const l=node('label'), c=node('input');
     c.type='checkbox'; c.value=g.id;
@@ -187,7 +202,16 @@ function share(){
 function edit(m){
   current=m; dirty=false;
   $('#editForm').reset();
-  const fresh={kind:view in kinds?view:'unclassified',subject:'self',occurred_on:today(),topic:topic.value};
+  const raw=doc(m), panel=$('#document');
+  panel.hidden=!raw;panel.open=false;
+  panel.querySelector('pre').textContent=raw?.body||'该页仅含属性。';
+  const props=panel.querySelector('dl');props.replaceChildren();
+  for(const [k,v] of Object.entries(raw?.properties||{})){
+    if(!v||['id','url'].includes(k)||k.endsWith('is_datetime'))continue;
+    props.append(node('dt',k.replace(/^date:|:start$/g,'')),node('dd',String(v)));
+  }
+  const kind=({practice:'exercise',notes:'knowledge',plans:'task'})[view]||(view in kinds?view:'unclassified');
+  const fresh={kind,subject:kind==='knowledge'?'reference':'self',occurred_on:today(),topic:topic.value};
   for(const key of ['topic','text','kind','subject','occurred_on','valid_until','method','fact_key'])
     fields[key].value=(m||fresh)[key]||'';
   $('details').open=!!(m?.method||m?.fact_key);
@@ -228,7 +252,7 @@ $('#editForm').onsubmit=e=>{
       await api('/memories/'+current.id,'PATCH',body);
     }else await api('/memories','POST',body);
     editor.close(); dirty=false;
-    if(!current||view!=='notion')go('all');
+    if(!current)go('all');
     await refresh(); toast('记忆已保存');
   });
 };
@@ -246,7 +270,7 @@ function connections(){
   for(const g of active){
     const row=node('div','','grant'), detail=node('div'), del=node('button','撤销');
     detail.append(node('b',g.name),node('small',(g.role==='writer'?'读写':'只读')+' · '+(g.scope==='all_self'?'全部有效的本人记忆':'指定和自己写入的记忆')));
-    const actions={remember:'上次写入',recall:'上次查询',check_evidence:'上次核对证据'};
+    const actions={list:'上次浏览',remember:'上次写入',recall:'上次查询',check_evidence:'上次核对证据'};
     const status=g.last_used_at?actions[g.last_tool]+' · '+new Date(g.last_used_at).toLocaleString('zh-CN'):'尚无成功调用';
     detail.append(node('br'),node('small',status,g.last_used_at?'experience':''));
     del.onclick=()=>{
@@ -306,4 +330,56 @@ async function watch(){
   finally{setTimeout(watch,document.hidden?30000:4000)}
 }
 setTimeout(watch,4000);
+fields.subject.onchange=share;
+fields.kind.onchange=()=>{
+  if(fields.kind.value==='knowledge'){fields.subject.value='reference';share()}
+};
+let pairId;
+const pairing=$('#pairForm'), paired=$('#paired');
+$('#phone').onclick=async()=>{
+  try{
+    const status=await api('/phone');
+    pairId=status.active;
+    pairing.elements.address.replaceChildren(...status.addresses.map(ip=>new Option(ip,ip)));
+    if(!status.addresses.length&&!pairId){toast('没有找到局域网地址，请连接 Wi-Fi 后重试');return}
+    pairing.hidden=!!pairId;paired.hidden=!pairId;
+    if(!pairId){$('#pairCode').value='';pairing.reset()}
+    $('#pair').showModal();
+  }catch(e){report(e)}
+};
+pairing.onsubmit=e=>{
+  e.preventDefault();
+  submit(e.submitter,async()=>{
+    const result=await api('/phone','POST',{address:pairing.elements.address.value,role:pairing.elements.mobileRole.value,scope:pairing.elements.mobileScope.value,name:'安卓手机 · '+Date.now().toString().slice(-5)});
+    pairId=result.id;pairing.hidden=true;paired.hidden=false;
+    $('#pairCode').value=result.code;
+    const qr=$('#qr'), matrix=result.matrix;
+    qr.width=qr.height=matrix.length*6;
+    const ctx=qr.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,qr.width,qr.height);ctx.fillStyle='#151639';
+    matrix.forEach((row,y)=>row.forEach((bit,x)=>{if(bit)ctx.fillRect(x*6,y*6,6,6)}));
+    await refresh();
+  })
+};
+$('#copyPair').onclick=async()=>{try{await navigator.clipboard.writeText($('#pairCode').value);toast('已复制')}catch{$('#pairCode').select()}};
+$('#unpair').onclick=()=>submit($('#unpair'),async()=>{
+  await api('/connections/'+pairId,'DELETE');$('#pairCode').value='';$('#pair').close();await refresh();toast('已断开手机')
+});
+function landscape(){
+  let s='<defs><linearGradient id="dawn" x2="1" y2=".18"><stop stop-color="#37309b"/><stop offset=".38" stop-color="#5751cc"/><stop offset=".73" stop-color="#9285fa"/><stop offset="1" stop-color="#f5adbe"/></linearGradient><radialGradient id="halo"><stop stop-color="#ffd9a8"/><stop offset="1" stop-color="#ffb28e" stop-opacity="0"/></radialGradient></defs><path fill="url(#dawn)" d="M0 0h1200v190H0z"/><ellipse fill="url(#halo)" cx="843" cy="100" rx="236" ry="132"/><circle cx="843" cy="96" r="53" fill="#ffefd0"/>';
+  for(let i=0;i<60;i++)s+='<circle cx="'+(320+i*313%880)+'" cy="'+(i*89%122)+'" r="'+(.45+i%3*.25)+'" fill="white" opacity=".67"/>';
+  ['#a287f0','#7a71dc','#514ac0','#3937a5','#292581'].forEach((color,j)=>{
+    function curve(t){
+      let d='';
+      for(let x=0;x<=1200;x+=6){
+        const y=109+j*20+Math.sin(x/87+j*1.27+t/96)*26+Math.cos(x/49-j*.83)*9+Math.sin(x/193+j)*20+t;
+        d+=(x?'L':'M')+x+' '+y.toFixed(1);
+      }
+      return d;
+    }
+    s+='<path d="'+curve(0)+'V250H0Z" fill="'+color+'"/>';
+    for(let k=0;k<14;k++)s+='<path d="'+curve(k*4)+'" fill="none" stroke="#e0d8ff" stroke-width=".7" opacity="'+(k===0?.5:.19)+'"/>';
+  });
+  $('#landscape').innerHTML=s;
+}
+landscape();
 refresh().catch(report);
