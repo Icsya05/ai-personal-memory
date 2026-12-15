@@ -1,0 +1,150 @@
+'use strict';
+const el=id=>document.getElementById(id);
+const types={preference:'偏好',experience:'经历',skill:'能力',goal:'目标',time:'时间',constraint:'约束',decision:'决定',exercise:'题目',background:'背景',task:'任务',unclassified:'未分类'};
+const waiting=new Map();
+let serial=0,mode='local',records=[],filter='',editing,role='',connection,stamp=0,tip;
+function notify(s){
+  const box=el('message');
+  (document.querySelector('dialog[open]:last-of-type')||document.querySelector('dialog[open]')||document.body).append(box);
+  box.textContent=s;box.hidden=false;clearTimeout(tip);tip=setTimeout(()=>box.hidden=true,3500);
+}
+function run(action,args={}){
+  return new Promise((ok,no)=>{
+    const id=++serial;waiting.set(id,{ok,no});Handset.send(id,action,JSON.stringify(args));
+  });
+}
+function receive(id,s,error){
+  const p=waiting.get(id);waiting.delete(id);
+  if(error)p.no(Error(s));else p.ok(JSON.parse(s));
+}
+function press(id,fn){
+  el(id).onclick=async()=>{
+    el(id).disabled=true;
+    try{await fn()}catch(e){notify(e.message)}finally{el(id).disabled=false}
+  };
+}
+function node(tag,value,cls=''){const n=document.createElement(tag);n.textContent=value;n.className=cls;return n}
+function clear(n){while(n.firstChild)n.removeChild(n.firstChild)}
+function tab(next){
+  mode=next;filter='';el('query').value='';
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',next===b.dataset.tab));
+  el('library').hidden=mode==='settings';el('connections').hidden=!el('library').hidden;
+  el('heading').textContent=mode==='local'?'手机记忆':'电脑记忆';
+  el('status').textContent=mode==='local'?'保存在手机':mode==='pc'?'电脑实时读取':'连接管理';
+  records=[];render();reloadRows();
+}
+async function reloadRows(){
+  const turn=++stamp;
+  if(mode==='settings')return;
+  if(mode==='pc'&&!role){render();return}
+  try{
+    const q=el('query').value.trim();
+    const d=await run(mode==='local'?'list':q?'remoteSearch':'remoteList',{query:q});
+    if(turn!==stamp)return;
+    records=d.memories||d.evidence||[];
+    render();
+  }catch(e){if(turn===stamp){records=[];render();notify(e.message)}}
+}
+function render(){
+  const q=el('query').value.toLowerCase().trim();
+  const visible=records.filter(m=>(!filter||m.kind===filter)&&(mode==='pc'||(m.topic+' '+m.text).toLowerCase().includes(q)));
+  el('count').textContent=visible.length+' 条记录';
+  el('new').hidden=mode==='pc'&&role!=='writer';
+  const filters=el('filters'),list=el('rows');clear(filters);clear(list);
+  ['',...new Set(records.map(m=>m.kind))].forEach(k=>{
+    const b=node('button',types[k]||'全部',k===filter?'active':'');
+    b.onclick=()=>{filter=k;render()};filters.appendChild(b);
+  });
+  if(!visible.length){
+    const msg=mode==='pc'&&!role?'请到「连接」扫码或粘贴电脑配对码。':q?'没有匹配的记忆':'这里还没有记录。';
+    list.appendChild(node('p',msg,'hint'));
+  }
+  visible.forEach(m=>{
+    const b=node('button','','row');
+    b.append(node('strong',m.topic),node('p',m.text),node('span',types[m.kind]||'记忆'),node('time',m.occurred_on));
+    b.onclick=()=>edit(m);list.appendChild(b);
+  });
+}
+function today(){const d=new Date();return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)}
+function edit(m){
+  const fresh=!m;editing=m||{kind:filter||'unclassified',occurred_on:today(),source_id:'phone-'+Date.now()};
+  const locked=mode==='pc'&&!fresh;
+  el('editTitle').textContent=fresh?'新建记忆':locked?'电脑记忆':'编辑记忆';
+  for(const [id,k] of Object.entries({topic:'topic',text:'text',kind:'kind',date:'occurred_on',until:'valid_until'})){
+    el(id).value=editing[k]||'';el(id).disabled=locked;
+  }
+  el('share').checked=!!editing.share;
+  el('shareLine').hidden=mode==='pc';el('delete').hidden=fresh||locked;
+  el('save').hidden=locked;el('ask').hidden=fresh;
+  el('noteInfo').textContent=mode==='local'?'手机库独立保存。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
+  el('edit').showModal();
+}
+function payload(){
+  const o={topic:el('topic').value.trim(),text:el('text').value.trim(),kind:el('kind').value,occurred_on:el('date').value,subject:'self'};
+  if(!o.topic||!o.text||!o.occurred_on)throw Error('请填好主题、内容和日期');
+  if(el('until').value)o.valid_until=el('until').value;
+  return o;
+}
+for(const [k,name] of Object.entries(types))el('kind').add(new Option(name,k));
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+function backPage(){
+  for(const k of ['ai','edit'])if(el(k).open){el(k).close();return true}
+  if(mode!=='local'){tab('local');return true}
+  return false;
+}
+press('new',()=>edit());
+press('search',reloadRows);el('query').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)reloadRows()};
+el('query').oninput=()=>{filter='';if(mode==='local')render();else if(!el('query').value)reloadRows()};
+press('save',async()=>{
+  const o=payload();
+  if(mode==='pc'){o.source_id=editing.source_id;await run('remoteSave',o)}
+  else{if(editing.id){o.id=editing.id;o.version=editing.version}o.share=el('share').checked;await run('save',o)}
+  el('edit').close();tab(mode);notify('已保存');
+});
+press('delete',async()=>{
+  if(!confirm('确认永久删除这条记录？'))return;
+  await run('delete',{id:editing.id,version:editing.version});el('edit').close();tab(mode);
+});
+press('scan',()=>Handset.scan());
+function scanned(code){el('pair').value=code;el('pairBtn').click()}
+function stopped(){
+  connection=null;el('server').hidden=true;el('start').hidden=false;
+  el('scope').disabled=el('write').disabled=false;
+}
+press('pairBtn',async()=>{
+  const result=await run('pair',{code:el('pair').value.trim()});
+  role=result.role;el('pair').value='';el('disconnect').hidden=false;stopped();tab('pc');
+});
+press('disconnect',async()=>{await run('disconnect');role='';stopped();el('disconnect').hidden=true;notify('已断开本机连接，电脑端可撤销配对码。')});
+press('start',async()=>{
+  connection=await run('start',{desktop:el('scope').value==='pc',write:el('write').checked});
+  el('url').textContent='http://127.0.0.1:'+connection.port+'/mcp';
+  el('start').hidden=true;el('server').hidden=false;el('scope').disabled=el('write').disabled=true;
+});
+function copy(value){Handset.copy(value);notify('已复制')}
+press('copyToken',()=>copy('Bearer '+connection.token));
+press('copyUrl',()=>copy(el('url').textContent));
+press('stop',async()=>{await run('stop');stopped()});
+press('ask',()=>{
+  el('context').value=editing.topic+'\n'+editing.text;
+  el('question').value='';el('answer').textContent='';el('ai').showModal();
+});
+el('ai').onclose=()=>{el('key').value='';el('answer').textContent=''};
+el('provider').onchange=()=>{
+  const p=el('provider').value;
+  el('key').value='';el('credentials').hidden=p==='share';
+  el('model').value=p==='gpt'?'gpt-4.1-mini':'deepseek-flash';
+  el('send').textContent=p==='share'?'系统分享':'调用 API';
+};
+function outgoing(){return el('context').value+'\n\n'+el('question').value}
+press('copyText',()=>copy(outgoing()));
+press('send',async()=>{
+  const provider=el('provider').value;
+  if(provider==='share'){Handset.share(outgoing());return}
+  const params={provider,context:el('context').value,question:el('question').value,key:el('key').value.trim(),model:el('model').value.trim()};
+  if(!params.key||!params.question)throw Error('请填写问题和密钥。');
+  el('key').value='';el('answer').textContent='正在等待模型回复…';
+  try{el('answer').textContent=(await run('ask',params)).answer}catch(e){el('answer').textContent='';throw e}
+});
+tab('local');

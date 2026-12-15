@@ -1,8 +1,77 @@
-# AI 个人记忆库
+# 拾忆 · AI 个人记忆库
+
+**让不同的 AI 在你允许的范围内，共用同一份个人记忆。**
+
+[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.0/Shiyi-0.3.0-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.0/Shiyi-0.3.0-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.3.0)
+
+例如你上次做题只在提示后完成了关键一步。下次换一个 AI，获准连接的助手也能查到这段记录，用你亲手做过的题给提示。你可以随时查看原文、修正记录、删除记忆或撤销授权。
+
+![拾忆桌面版，图中为虚构示例](docs/workspace.png)
+
+### 手机与电脑怎么连接
+
+1. Windows 10/11 x64 安装后打开「拾忆」。Android 8 及以上安装 APK，建议更新系统 WebView。手机可以独立保存、修改和查询。
+2. 两台设备连接同一个可信 Wi-Fi。在电脑点「连接手机」选择授权范围，在手机点「连接」扫码。配对期间保持电脑窗口打开。手机可以查看、检索授权记录，有写权限时可新增。手机库和电脑库分开保存，不自动复制。修改电脑记录请在电脑操作。
+3. 使用 [dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) 本地引擎时，在拾忆「连接」中选择记忆库，启动本机 MCP 服务。添加 Streamable HTTP 服务器，复制地址和请求头 `Authorization` 的完整值。手机库只检索勾选共享的有效记忆。进程退出后需重新配置。
+4. 使用 ChatGPT 时，打开记录点「交给 AI」，检查发送内容，选择系统分享或复制。也可以自行提供密钥调用 OpenAI 或 DeepSeek API，内容会发送到所选服务商，可能产生费用。
+
+**预览版限制**　未在安卓真机、dsh-Go 客户端或付费 API 上完成验证。ChatGPT 手机 App 暂无自动读写接入。Windows 安装程序未做发行商签名，公开包默认采用关键词检索。建议先用虚构资料试用。手机卸载会清除本机数据。请勿分享配对码、密钥或数据库。
+
+## 工作原理
 
 这是一个本地记忆服务。获准接入的应用可以共享带来源的个人经历。记忆服务负责校验字段、存原文、检索和返回证据状态。接入的 AI 负责理解信息、给出答复，以及决定何时确实需要向用户澄清。本人能检查原文、修改记录、收回共享权限或删除记录。
 
-当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。默认检索使用关键词和应用提交的类别。可选装本地向量模型，用来查措辞不同的经历。应用仍需核对检索证据并生成最终答复。服务仅监听本机回环地址。
+当前版本提供 SQLite 存储、带权限的 HTTP 接口、按主题和任务查找原文，以及可复跑的虚构档案演示。默认检索使用关键词和应用提交的类别。可选装本地向量模型，用来查措辞不同的经历。应用仍需核对检索证据并生成最终答复。默认仅监听本机回环地址。主动开启手机配对后，会在所选局域网地址临时提供 HTTPS 服务。
+
+## 检索验收顺序
+
+**先查准，再查快。** 改索引、缓存、阈值或排序时，先用同一组留出问题比较结果。确认质量没有退步后，再比较延迟。
+
+1. 验证隔离和时效。未授权、已撤销、已删除、已替换、已过期和他人的记录不得进入主动检索。测一次查询后再更正或撤权，立即重查。
+2. 分开记录正确结果排第一、进入前三的比例，以及无依据问题返回空的比例。另查返回列表内是否夹带容易误用的干扰项，尤其注意提示后完成与独立完成的区别。目标排第一不表示其余候选都适用。
+3. 同时测明确关键词、换一种说法、跨主题迁移和无答案问题。调参用的样例与最终验收样例分开。真实私人样本只在本机使用。
+4. 在相同数据规模、权限范围、模型和硬件下记录冷启动、热查询中位耗时和第 95 百分位耗时。单独报告建索引和更新代价。更快的版本若引入误召回或漏检，不能以速度提升抵消。
+
+## 拾忆桌面预览版
+
+Windows 用户可以安装后打开桌面的「拾忆」，在本机窗口中查看、搜索、编辑和删除记忆。使用时请保留 `_internal` 目录和 `MemoryMCP.exe`。详见[开始试用](开始试用.txt)。
+
+在「AI 连接」里为每个本机 MCP 客户端生成自己的配置。通用 JSON 和 Codex TOML 都包含连接密钥，仅在创建时显示。只读连接有 `recall` 和 `check_evidence` 两个工具，读写连接还可以用 `remember` 保存原话和明确更新自己写入的事实。调用方负责理解内容、选择工具、核对证据和回答。输入文字可直接筛选。按回车或点「联想搜索」可在全部有效本人记录中检索。安装本机模型后，桌面联想搜索和 MCP 的 `recall` 自动使用混合检索。没有模型时用关键词。
+
+默认范围包括指定给该连接及其自己写入的有效本人记忆。手写的内容可以在编辑页逐条勾选分享。可另选「全部有效的本人记忆」来覆盖当前和之后新增的记录。连接列表显示上一次成功调用的类型和时间，不在状态中保存查询内容。撤销会阻止该连接的后续调用。已传给客户端的内容需由对应客户端处理。
+
+默认数据库位于 `%LOCALAPPDATA%\PersonalMemory\memory.sqlite3`。桌面管理页只监听本机，使用每次启动生成的临时凭证。客户端通过 stdio 启动独立的 MCP 进程，窗口关闭后仍然可以读写同一数据库。数据库没有额外加密。请仅在可信的本机账户下使用。桌面版和以下 HTTP 服务有各自的授权设置，建议分别使用独立的数据库。
+
+### 从源码运行和打包
+
+用 Python 3.12 在项目根目录执行。仅运行下方的 HTTP 服务时无需安装桌面接入依赖。
+
+```powershell
+python -m pip install -r requirements-workspace.txt
+python -X utf8 -m personal_memory.workspace
+python -X utf8 -m unittest discover -s tests -v
+```
+
+Windows 打包及解压后验证需要本机有 Edge。脚本在临时目录使用虚构记录生成两种格式的配置，检查 MCP 写入、界面修改、再次查询、撤销、删除和退出。不会修改已有的 AI 客户端配置。
+
+```powershell
+python -m pip install pyinstaller==6.22.3 playwright
+python -m PyInstaller workspace.spec
+python -X utf8 tools/pack_windows.py dist/PersonalMemory dist/PersonalMemory.zip
+python -X utf8 tools/check_windows.py dist/PersonalMemory.zip
+```
+
+打包支持本机模型的版本时，先安装 `requirements-semantic.txt` 的依赖并在运行 PyInstaller 前设置 `$env:MEMORY_BUILD_EMBEDDINGS = "1"`。模型另行放在程序目录的 `models/e5-small/` 下，文件名为 `model.onnx` 和 `tokenizer.json`。可以在验证命令的压缩包参数后追加模型目录，程序会在临时目录复查混合检索。向量索引初次检索时在本机建立，更新原文后会重新生成相关向量。
+
+### 一次性导入 Notion 个人记录
+
+从 Notion 选择核对过的有效记录，整理为 UTF-8 JSON 数组。每个页面只对应一条本人记录，必填 `url`、`topic`、`text` 和 `occurred_on`。链接格式为 `https://app.notion.com/p/` 后跟 32 位小写十六进制页面 ID。可选 `kind`、`method` 和 `valid_until`。保留证据日期、适用范围和获得过的提示。不要把第三方资料或知识讲义当作本人事实导入。请在仓库外准备文件。
+
+```powershell
+python -X utf8 -m personal_memory.notion_import "$env:TEMP/reviewed.json" --db "$env:LOCALAPPDATA/PersonalMemory/memory.sqlite3"
+```
+
+导入器不连接 Notion。整批在一个事务中写入，以页面链接去重，跳过已有或已删除的来源，保留本机更正。导入时不指定任何额外阅读者。如果已授权某个客户端检索全部本人记录，导入器会先停止，确认可见范围后可以显式加 `--allow-shared`。以后新增的全范围连接也能查到符合条件的记录。界面中可按「Notion 导入」筛选并打开原页。没有双向同步。
 
 ## 运行演示
 

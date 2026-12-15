@@ -1,0 +1,260 @@
+"""A local, per-launch owner session and persistent, revocable MCP grants."""
+import argparse
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import subprocess
+import sys
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock
+from uuid import uuid4
+
+from . import index, phone
+from .retrieval import TASKS, options, search
+from .store import Problem, Store, choice, now, string
+
+OWNER = {"user": "local", "app": "owner", "role": "owner"}
+WEB = Path(__file__).with_name("web")
+ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class Library(Store):
+    def __init__(self, path):
+        super().__init__(path, {})
+        self.search_lock = Lock()
+        directory = Path(sys.executable).parent / "models" / "e5-small" if getattr(sys, "frozen", False) else None
+        self.model_dir = directory if directory and (directory / "model.onnx").is_file() else None
+        with self.connection(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS workspace_grants (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, scope TEXT NOT NULL,
+                digest TEXT UNIQUE, active INTEGER NOT NULL DEFAULT 1)""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS notion_documents (
+                memory_id TEXT PRIMARY KEY, section TEXT NOT NULL, properties TEXT NOT NULL, body TEXT NOT NULL)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS purge_notion AFTER UPDATE OF deleted ON memories
+                WHEN NEW.deleted=1 BEGIN DELETE FROM notion_documents WHERE memory_id=NEW.id; END""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(workspace_grants)")}
+            if "last_used_at" not in columns:
+                db.execute("ALTER TABLE workspace_grants ADD COLUMN last_used_at TEXT")
+                db.execute("ALTER TABLE workspace_grants ADD COLUMN last_tool TEXT")
+
+    def prepare_model(self):
+        if self.vectorizer is None and self.model_dir:
+            from .embeddings import LocalE5
+            try:
+                self.vectorizer = LocalE5(self.model_dir)
+            except Exception:
+                # A missing runtime or invalid optional model must not prevent keyword lookup.
+                self.model_dir = None
+
+    def recall(self, client, data):
+        data, topic_id = self.query_topic(data, client)
+        query, topic, task, _, limit, field = options(data)
+        with self.search_lock:
+            self.prepare_model()
+            strategy = "hybrid" if self.vectorizer is not None else "keyword"
+            if self.vectorizer is not None:
+                # Edits by separate UI/MCP processes may have invalidated stored vectors.
+                with self.connection(write=True) as db:
+                    index.backfill_vectors(db, self.vectorizer)
+            rows, scores = self.indexed_records(client, topic, query, TASKS[task], max(limit, 20) if strategy == "hybrid" else limit, strategy,
+                                               0.87, topic_id=topic_id, search_field=field)
+        result = search(rows, dict(data, strategy=strategy), vector_scores=scores)
+        return {"evidence": result, "strategy": strategy}
+
+    def used(self, client, tool):
+        # Keep a single status per connection, without the query or returned evidence.
+        with self.connection(write=True) as db:
+            db.execute("UPDATE workspace_grants SET last_used_at=?, last_tool=? WHERE id=? AND active=1",
+                       (now(), tool, client["app"]))
+
+    def grants(self):
+        with self.connection() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT id,name,role,scope,active,last_used_at,last_tool FROM workspace_grants")]
+
+    def apps_for(self, user):
+        return {r["id"] for r in self.grants() if r["active"]}
+
+    def authorize(self, token):
+        with self.connection() as db:
+            row = db.execute("SELECT id,role,scope FROM workspace_grants WHERE active=1 AND digest=?",
+                             (digest(token),)).fetchone()
+            if row is None:
+                raise Problem(403, "Connection has been revoked or is invalid")
+            return dict(user="local", app=row["id"], role=row["role"], scope=row["scope"])
+
+    def grant(self, body):
+        name = string(body, "name", 40)
+        role = choice(body, "role", ("reader", "writer"), None)
+        scope = choice(body, "scope", ("selected", "all_self"), None)
+        app, token = uuid4().hex, secrets.token_urlsafe(32)
+        with self.connection(write=True) as db:
+            if db.execute("SELECT 1 FROM workspace_grants WHERE active=1 AND name=?", (name,)).fetchone():
+                raise Problem(409, "请为不同的连接取不同的名字")
+            db.execute("INSERT INTO workspace_grants (id,name,role,scope,digest) VALUES (?,?,?,?,?)",
+                       (app, name, role, scope, digest(token)))
+        if getattr(sys, "frozen", False):
+            command = Path(sys.executable).with_name("MemoryMCP.exe")
+            args = []
+        else:
+            command = Path(sys.executable)
+            if command.name.lower() == "pythonw.exe":
+                command = command.with_name("python.exe")
+            args = [str(Path(__file__).resolve().parents[1] / "memory_mcp.py")]
+        return {"id": app, "config": {"command": str(command), "args": args + [str(self.path)],
+                                        "env": {"MEMORY_TOKEN": token}}}
+
+    def dispatch(self, verb, path, data):
+        if (verb, path) == ("GET", "/state"):
+            with self.connection() as db:
+                documents = {row["memory_id"]: dict(group=row["section"], body=row["body"],
+                             properties=json.loads(row["properties"])) for row in db.execute("""
+                    SELECT d.* FROM notion_documents d JOIN memories m ON m.id=d.memory_id
+                    WHERE m.user_id=? AND m.deleted=0""", (OWNER["user"],))}
+            return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path),
+                    "documents": documents}
+        if (verb, path) == ("GET", "/ping"):
+            return {"ok": True}
+        if (verb, path) == ("POST", "/recall"):
+            return self.recall(OWNER, {"query": data.get("query"), "limit": 20})
+        if (verb, path) == ("POST", "/connections"):
+            return self.grant(data)
+        if verb == "DELETE" and path.startswith("/connections/"):
+            with self.connection(write=True) as db:
+                db.execute("UPDATE workspace_grants SET active=0,digest=NULL WHERE id=?", (path.split("/")[-1],))
+            return {"revoked": True}
+        if (verb, path) == ("POST", "/memories"):
+            return self.create(dict(data, source_id=uuid4().hex), OWNER)[1]
+        if verb in ("PATCH", "DELETE") and path.startswith("/memories/"):
+            return self.edit(path.split("/")[-1], data, OWNER, delete=verb == "DELETE")
+        raise Problem(404, "接口不存在")
+
+
+def serve(path):
+    library = Library(path.resolve())
+    key = secrets.token_urlsafe(32)
+    mobile = phone.Phone(library)
+
+    class WorkspaceServer(ThreadingHTTPServer):
+        # data_version is comparable only across queries on the same connection.
+        monitor = None
+
+        def revision(self):
+            with self.lock:
+                return self.monitor.execute("PRAGMA data_version").fetchone()[0]
+
+        def server_close(self):
+            mobile.close()
+            super().server_close()
+            if self.monitor is not None:
+                with self.lock:
+                    self.monitor.close()
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def log_message(self, *_):
+            pass
+
+        def respond(self, code, content, mime="application/json"):
+            if not isinstance(content, bytes):
+                content = json.dumps(content).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
+                             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(content)
+
+        def route(self):
+            try:
+                host = "127.0.0.1:" + str(self.server.server_port)
+                if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+                    raise Problem(403, "禁止跨站访问")
+                if self.command == "GET" and self.path in ASSETS:
+                    name, mime = ASSETS[self.path]
+                    return self.respond(200, (WEB / name).read_bytes(), mime)
+                if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + key).encode()):
+                    raise Problem(401, "请重新打开记忆库")
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 <= size <= 65536 or self.headers.get("Transfer-Encoding"):
+                    raise Problem(400, "请求过大")
+                data = json.loads(self.rfile.read(size)) if size else {}
+                if not isinstance(data, dict):
+                    raise Problem(400, "请求格式不正确")
+                self.server.last_seen = time.monotonic()
+                if self.command == "GET" and self.path == "/phone":
+                    return self.respond(200, {"addresses":phone.addresses(),"active":mobile.app})
+                if self.command == "POST" and self.path == "/phone":
+                    address = data.pop("address", "")
+                    if address not in phone.addresses():
+                        raise Problem(400, "请选择电脑所在局域网的地址")
+                    try:
+                        return self.respond(200, mobile.open(data,address))
+                    except (OSError, ImportError):
+                        raise Problem(503,"无法启动手机连接，请检查网络和组件")
+                if self.command == "DELETE" and mobile.app and self.path == "/connections/"+mobile.app:
+                    mobile.close()
+                    return self.respond(200, {"revoked":True})
+                if self.command == "GET" and self.path in ("/state", "/ping"):
+                    revision = self.server.revision()
+                    result = library.dispatch(self.command, self.path, data)
+                    self.respond(200, dict(result, revision=revision))
+                else:
+                    self.respond(200, library.dispatch(self.command, self.path, data))
+            except Problem as error:
+                self.respond(error.status, {"error": str(error)})
+            except (ValueError, RecursionError):
+                self.respond(400, {"error": "请求格式不正确"})
+            except sqlite3.Error:
+                self.respond(503, {"error": "无法读写本机数据库，请检查磁盘或稍后重试"})
+
+        do_GET = do_POST = do_PATCH = do_DELETE = route
+
+    server = WorkspaceServer(("127.0.0.1", 0), Handler)
+    server.lock = Lock()
+    server.monitor = sqlite3.connect(library.path, check_same_thread=False)
+    server.link = f"http://127.0.0.1:{server.server_port}/#{key}"
+    server.last_seen = time.monotonic()
+    return server
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    folder = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PersonalMemory"
+    parser.add_argument("--db", type=Path, default=folder / "memory.sqlite3")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    args.db.parent.mkdir(parents=True, exist_ok=True)
+    with serve(args.db) as server:
+        if args.no_browser:
+            print(server.link, flush=True)
+            server.serve_forever()
+            return
+        edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
+        if os.name == "nt" and edge.is_absolute() and edge.is_file():
+            subprocess.Popen([str(edge), "--app=" + server.link])
+        else:
+            webbrowser.open(server.link)
+        server.timeout = 3
+        while time.monotonic() - server.last_seen < 600:
+            server.handle_request()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
@@ -16,8 +16,8 @@ class Problem(Exception):
         self.issue = {"code": code, "fields": list(fields)} if code is not None else None
 
 
-KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified"}
-SUBJECTS = {"self", "other", "assistant"}
+KINDS = {"skill", "goal", "time", "constraint", "experience", "decision", "preference", "unclassified", "background", "exercise", "knowledge", "task"}
+SUBJECTS = {"self", "other", "assistant", "reference"}
 FIELDS = {"text", "topic", "subject", "kind", "readers", "occurred_on", "valid_until", "fact_key", "topic_id", "method"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -135,7 +135,7 @@ class Store:
 
     def clean(self, data, user):
         readers = data.get("readers", [])
-        apps = self.apps_for(user)
+        apps = self.apps_for(user) if readers else set()
         if (not isinstance(readers, list) or len(readers) > 100
                 or any(not isinstance(app, str) or app not in apps for app in readers)):
             raise Problem(400, "readers must name configured apps for this user",
@@ -152,6 +152,8 @@ class Store:
             "occurred_on": day(data, "occurred_on"),
             "valid_until": day(data, "valid_until", optional=True),
         }
+        if record["kind"] == "knowledge" and record["subject"] != "reference":
+            raise Problem(400, "knowledge must be a reference", code="conflicting_fields", fields=("kind","subject"))
         if record["valid_until"] and record["valid_until"] < record["occurred_on"]:
             raise Problem(400, "valid_until precedes occurred_on", code="invalid_range",
                           fields=("occurred_on", "valid_until"))
@@ -255,7 +257,7 @@ class Store:
         db.execute("UPDATE memories SET superseded_by=?, updated_at=?, version=version+1 WHERE id=?",
                    (replacement["id"], replacement["updated_at"], old["id"]))
 
-    def create(self, data, client):
+    def create(self, data, client, *, transaction=None):
         unknown_fields = data.keys() - (FIELDS | {"source_id", "replaces"})
         if unknown_fields:
             raise Problem(400, "unknown memory field", code="unknown_field", fields=sorted(unknown_fields))
@@ -289,7 +291,7 @@ class Store:
         fingerprint = hashlib.sha256(
             json.dumps(fingerprint_fields, ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
-        with self.connection(write=True) as db:
+        with (self.connection(write=True) if transaction is None else nullcontext(transaction)) as db:
             old = db.execute(
                 "SELECT * FROM memories WHERE user_id=? AND app=? AND source_id=?", key
             ).fetchone()

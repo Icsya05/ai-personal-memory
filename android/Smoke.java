@@ -1,0 +1,41 @@
+package app.shiyi.memory;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import org.json.*;
+public class Smoke {
+ static JSONObject request(int port,String token,String name,JSONObject args)throws Exception{
+    HttpURLConnection h=(HttpURLConnection)new URL("http://127.0.0.1:"+port+"/mcp").openConnection();
+    h.setDoOutput(true);h.setRequestMethod("POST"); h.setRequestProperty("Authorization","Bearer "+token);
+    JSONObject rpc=new JSONObject().put("jsonrpc","2.0").put("id",1).put("method",name).put("params",args);
+    try(OutputStream out=h.getOutputStream()){out.write(rpc.toString().getBytes(StandardCharsets.UTF_8));}
+    if(h.getResponseCode()!=200)return new JSONObject().put("http",h.getResponseCode());
+    return new JSONObject(new String(h.getInputStream().readAllBytes(),StandardCharsets.UTF_8));
+ }
+ public static void main(String[] a)throws Exception{
+    File f=new File(a[0],"test.json"); Engine e=new Engine(f);
+    JSONObject n=new JSONObject().put("topic","阅读").put("text","喜欢散文").put("kind","preference");
+    e.run("save",n);assert new Engine(f).run("list",new JSONObject()).getJSONArray("memories").length()==1;
+    JSONObject server=e.run("start",new JSONObject().put("write",true));
+    int p=server.getInt("port");String key=server.getString("token");
+    try{
+      assert request(p,"bad","tools/list",new JSONObject()).getInt("http")==401;
+      assert request(p,key,"initialize",new JSONObject()).getJSONObject("result").has("capabilities");
+      JSONObject query=new JSONObject().put("name","recall").put("arguments",new JSONObject().put("query","阅读"));
+      assert !request(p,key,"tools/call",query).toString().contains("散文");
+      JSONObject args=new JSONObject().put("name","remember").put("arguments",n.put("source_id","m-1").put("occurred_on","2026-12-01").put("subject","self"));
+      assert request(p,key,"tools/call",args).toString().contains("created");
+      request(p,key,"tools/call",args);
+      assert e.run("list",new JSONObject()).getJSONArray("memories").length()==2;
+      assert request(p,key,"tools/call",query).toString().contains("散文");
+      assert request(p,key,"tools/call",args.put("arguments",n.put("subject","other"))).toString().contains("isError");
+    }finally{e.destroy();}
+    if(a.length>1){
+       e.run("pair",new JSONObject().put("code",java.nio.file.Files.readString(new File(a[1]).toPath())));
+       e.run("remoteSave",n.put("subject","self").put("source_id","q2"));
+       assert e.run("remoteList",new JSONObject()).toString().contains("散文");
+       assert e.run("remoteSearch",new JSONObject().put("query","阅读")).toString().contains("散文");
+    }
+    System.out.println("Engine OK");
+ }
+}

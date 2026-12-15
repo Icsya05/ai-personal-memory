@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾忆 · 个人记忆库</title>
+<link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><img src="/logo.svg" width="34" alt="">拾忆<span>个人记忆库</span></div>
+  <div class="side-scroll"><div class="caption first">记忆空间</div>
+  <nav id="views" aria-label="记忆视图"></nav>
+  <div class="caption">资料分区</div>
+  <nav id="sections" aria-label="资料分区"></nav>
+  <div class="caption">分类</div>
+  <nav id="categories" aria-label="按类别浏览"></nav>
+  </div><footer>
+    <button id="phone" data-icon="phone">连接手机</button>
+    <button id="connect" data-icon="plug">AI 连接</button>
+    <button id="local" data-icon="drive">本机存储<i></i></button>
+  </footer>
+</aside>
+<button id="shade" aria-label="关闭侧栏"></button>
+<main>
+  <header>
+    <button class="icon" id="toggle" data-icon="panel" aria-label="切换侧栏"></button>
+    <span class="crumb">我的空间</span><span class="divider">/</span><span id="current"></span>
+    <div class="spacer"></div>
+    <label class="search" data-icon="search"><input id="query" type="search" placeholder="搜索记忆" aria-label="搜索记忆" maxlength="2000"><kbd>Ctrl K</kbd></label>
+    <button id="recall" title="按回车检索相关的有效本人记忆" data-icon="ai">联想搜索</button>
+    <button class="icon" id="refresh" data-icon="refresh" aria-label="刷新" title="刷新"></button>
+  </header>
+  <section>
+    <div class="headline"><svg id="landscape" viewBox="0 0 1200 190" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div class="headlineText"><div class="kicker">MEMORY LIBRARY</div><h1></h1><div class="subline"><span id="count"></span><span id="summary"></span></div></div><div class="spacer"></div>
+      <button id="new" class="primary" data-icon="plus">新建记忆</button>
+      <button id="add" class="primary" data-icon="plus" hidden>添加连接</button>
+    </div>
+    <div id="library">
+      <div class="bar">
+        <label class="select" data-icon="folder"><select id="topic" aria-label="按主题筛选"></select></label>
+        <label class="select" data-icon="sort"><select id="sort" aria-label="排序"><option value="updated_at">最近更新</option><option value="occurred_on">发生日期</option></select></label>
+        <div class="spacer"></div>
+        <div class="switch"><button class="icon" id="list" aria-label="列表视图" data-icon="list"></button><button class="icon" id="grid" aria-label="卡片视图" data-icon="grid"></button></div>
+      </div>
+      <div id="recap" hidden><span></span><button id="literal">返回普通搜索</button></div>
+      <div id="rows"></div>
+      <div class="empty" hidden>
+        <svg width="238" height="156" viewBox="0 0 238 156" fill="none" aria-hidden="true">
+          <ellipse cx="118" cy="139" rx="91" ry="6" fill="#ecf2ed"/>
+          <circle cx="120" cy="80" r="72" fill="#f2f7f1"/>
+          <path d="M73 138Q52 93 25 86Q32 115 73 138M56 130Q26 112 10 122Q31 139 56 130M169 139Q205 129 218 94Q180 97 169 139" fill="#accfb6"/>
+          <path d="M43 94Q35 70 49 57Q62 75 43 94M185 127Q184 86 204 75Q208 106 185 127" fill="#639b80"/>
+          <path d="M58 79Q58 71 68 71H167Q176 71 176 79L181 130H54Z" fill="#326f5e"/>
+          <g transform="rotate(-13 107 78)"><rect x="70" y="30" width="81" height="93" rx="6" fill="#f6dfb5" stroke="#d7b580"/><path d="M82 43h47M82 50h31" stroke="#d7b580" stroke-width="3" stroke-linecap="round"/></g>
+          <g transform="rotate(8 130 80)"><rect x="86" y="29" width="86" height="85" rx="5" fill="white" stroke="#9bb7ab"/><rect x="93" y="36" width="72" height="58" rx="2" fill="#e0f0ea"/><circle cx="144" cy="51" r="8" fill="#f4bd71"/><path d="M93 76 111 56 147 94H93" fill="#90bca9"/><path d="M104 94 139 64 165 84V94" fill="#528c74"/></g>
+          <path d="M51 89Q50 81 59 81H94Q99 81 103 86L107 91H180Q187 91 186 98L181 130Q180 139 170 139H68Q59 139 58 131Z" fill="#478f78"/>
+          <rect x="102" y="105" width="35" height="12" rx="3" fill="#eff8ec"/><path d="M110 111h19" stroke="#83b29c" stroke-width="2.5" stroke-linecap="round"/>
+          <path d="M188 31v14m-7-7h14M52 30v10m-5-5h10" stroke="#dfa857" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        <h2></h2><p></p><button id="emptyAction"></button>
+      </div>
+    </div>
+    <div id="links" hidden>
+      <p>为每个 AI 单独创建一个本地 MCP 连接。关闭记忆库窗口后，授权仍然有效。</p>
+      <div id="grants"></div>
+      <article class="guide"><h3>如何接入 AI</h3>
+        <p>1　点击「添加连接」，选择它可以看的记忆和能否写入。</p>
+        <p>2　复制配置，添加到同一台电脑上支持本地 MCP 的客户端，按需重启客户端。</p>
+        <p>3　让 AI 查找一条已授权的记忆，或让有写入权限的 AI 记下一件事。</p>
+        <small>首次成功调用后，这里会显示最近一次操作和时间。查询成功也可能没有找到相关记忆。</small>
+      </article>
+    </div>
+  </section>
+</main>
+<dialog id="editor">
+  <form id="editForm">
+    <div class="dialogHead"><h2 id="editTitle"></h2><button class="icon close" type="button" data-icon="x" aria-label="关闭"></button></div>
+    <div class="fields">
+      <div id="origin" hidden><a target="_blank" rel="noopener noreferrer">查看 Notion 原页</a><small>修改只保存在拾忆里</small></div>
+      <label>主题<input name="topic" list="topics" placeholder="例如，旅行偏好" required maxlength="150"></label><datalist id="topics"></datalist>
+      <label>记忆内容<textarea name="text" rows="5" placeholder="写下想保留的原话或经历…" required maxlength="8000"></textarea></label>
+      <div class="pair"><label>分类<select name="kind"></select></label><label>关于谁<select name="subject"><option value="self">我自己</option><option value="other">其他人</option><option value="assistant">AI 助手</option><option value="reference">仅本机资料</option></select></label></div>
+      <div class="pair"><label>发生日期<input type="date" name="occurred_on" required></label><label>有效至（可选）<input type="date" name="valid_until"></label></div>
+      <details><summary>做法与事实标签</summary>
+        <label>做法<textarea name="method" rows="2" maxlength="300" placeholder="用一句话描述当时的做法"></textarea></label>
+        <label>事实标签<input name="fact_key" maxlength="80" placeholder="例如 study.goal"></label>
+      </details>
+      <div id="access"><strong>AI 可见范围</strong><div id="sharing"></div></div>
+      <details id="document" hidden><summary>查看导入时的原文与属性</summary><pre></pre><dl></dl></details>
+      <small id="source"></small>
+    </div>
+    <div class="actions"><button type="button" class="danger" id="remove" data-icon="trash">删除</button><div class="spacer"></div><button type="button" class="close">取消</button><button class="primary" id="save">保存记忆</button></div>
+  </form>
+</dialog>
+<dialog id="grant">
+  <form id="grantForm">
+    <div class="dialogHead"><h2>添加 AI 连接</h2><button class="icon close" type="button" data-icon="x" aria-label="关闭"></button></div>
+    <div class="fields">
+      <label>连接名称<input name="name" required maxlength="40" placeholder="例如，学习助手"></label>
+      <label>权限<select name="role"><option value="reader">只读</option><option value="writer">读取和写入</option></select></label>
+      <label>可检索范围<select name="scope"><option value="selected">仅指定的记忆和它自己写入的记忆</option><option value="all_self">全部有效的本人记忆，含未来新增</option></select></label>
+      <small id="scopeHint"></small>
+    </div>
+    <div class="actions"><button type="button" class="close">取消</button><button class="primary">生成配置</button></div>
+  </form>
+</dialog>
+<dialog id="secret">
+  <div class="dialogHead"><h2>连接配置</h2></div>
+  <div class="fields"><label>客户端格式<select id="format"><option value="json">通用 MCP · JSON</option><option value="toml">Codex · TOML</option></select></label>
+  <textarea id="config" readonly rows="10" spellcheck="false"></textarea>
+  <small>配置包含密钥，只显示这一次。请粘贴到本机客户端的 MCP 设置中，别发到聊天或公开仓库。已有其他连接时，请合并对应配置。</small></div>
+  <div class="actions"><button class="close">完成</button><button id="copy" class="primary" data-icon="copy">复制配置</button></div>
+</dialog>
+<dialog id="pair"><div class="dialogHead"><h2>连接安卓手机</h2><button class="icon close" data-icon="x" aria-label="关闭"></button></div>
+  <form id="pairForm"><div class="fields"><p>电脑与手机需在同一可信局域网内。保持此窗口所在的拾忆应用运行。退出服务或撤销后须重新配对。</p>
+  <label>本机地址<select name="address" required></select></label>
+  <label>手机权限<select name="mobileRole"><option value="reader">只读</option><option value="writer">可读取和新增</option></select></label>
+  <label>范围<select name="mobileScope"><option value="selected">仅指定和手机写入的记忆</option><option value="all_self">全部有效的本人记忆（含未来新增）</option></select></label>
+  <small>这会在所选地址开放临时加密连接。请勿把配对码发给其他人。</small></div><div class="actions"><button class="primary">生成配对码</button></div></form>
+  <div id="paired" hidden><div class="fields"><p>用手机拾忆的「连接电脑」扫描，或粘贴下方配对码。</p><canvas id="qr"></canvas><textarea readonly rows="3" id="pairCode"></textarea>
+  <small>此码包含密钥，请妥善保管。连接最长 7 天，受电脑休眠、网络和防火墙影响。</small></div>
+  <div class="actions"><button class="danger" id="unpair">断开连接</button><button id="copyPair">复制配对码</button><button class="primary close">完成</button></div></div>
+</dialog>
+<dialog id="disk"><div class="dialogHead"><h2>本机存储</h2></div><div class="fields"><p>记忆保存在这台电脑的 SQLite 数据库里。接入的 AI 可能把检索结果传给它使用的模型。</p><code id="dbPath"></code></div><div class="actions"><button class="close">关闭</button></div></dialog>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>

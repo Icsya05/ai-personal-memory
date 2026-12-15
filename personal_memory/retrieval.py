@@ -55,7 +55,22 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
             candidate_topic = row["topic"].casefold()
             same_topic = row.get("topic_match") or candidate_topic in query.casefold() or candidate_topic == topic
             keyword_score = 3 * len(terms(candidate_topic) & query_terms) + len(terms(row["text"]) & query_terms)
-        lexical = strategy != "semantic" and (same_topic or keyword_score >= min_terms)
+            original = keyword_score
+            if strategy == "hybrid":
+                # Rerank only retrieved candidates. Require original lexical or vector evidence.
+                text = row["text"]
+                weight = 1 / math.sqrt(max(1, len(text) / 200))
+                body = terms(text) & query_terms
+                bonus = 0
+                for alternatives in (("两两", "逐对", "成对"),
+                                     ("偏好", "喜欢", "喜爱"), ("期限", "截止", "到期")):
+                    if query_terms.intersection(alternatives) and any(word in text for word in alternatives):
+                        bonus += 2
+                if keyword_score >= min_terms or (similarity is not None and similarity >= semantic_threshold):
+                    keyword_score += bonus + (weight - 1) * len(body)
+                    if len(body) >= 2 and row["kind"] == "skill" and ("能" in query or "掌握" in query):
+                        keyword_score += 1.5
+        lexical = strategy != "semantic" and (same_topic or (keyword_score if by_method else max(original, keyword_score)) >= min_terms)
         vector = similarity is not None and similarity >= semantic_threshold
         if not lexical and not vector:
             continue

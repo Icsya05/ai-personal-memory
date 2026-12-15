@@ -10,3 +10,15 @@ clients.json
 *.sqlite3
 *.sqlite3-*
 /models/
+/build/
+/dist/
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.apk
+*.idsig
+*.pem
+*.key
+*.exe
+*.zip
