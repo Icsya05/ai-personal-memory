@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
-from . import index, topics
+from . import index, preferences, topics
 
 
 class Problem(Exception):
@@ -87,7 +87,7 @@ def now():
 
 def public(row):
     result = dict(row)
-    for field in ("user_id", "fingerprint", "deleted", "topic_key"):
+    for field in ("user_id", "fingerprint", "deleted", "topic_key", "preference_key"):
         result.pop(field, None)
     result["readers"] = json.loads(result["readers"])
     result["superseded"] = result.pop("superseded_by") is not None
@@ -117,6 +117,7 @@ class Store:
                 db.execute("ALTER TABLE memories ADD COLUMN method TEXT")
             topics.initialize(db, columns)
             index.initialize(db)
+            preferences.initialize(db)
             index.initialize_vectors(db)
             if self.vectorizer is not None:
                 index.backfill_vectors(db, self.vectorizer)
@@ -157,6 +158,7 @@ class Store:
         if record["valid_until"] and record["valid_until"] < record["occurred_on"]:
             raise Problem(400, "valid_until precedes occurred_on", code="invalid_range",
                           fields=("occurred_on", "valid_until"))
+        record["preference_key"] = preferences.identity(record)
         return record
 
     def topic_for_id(self, db, user, topic_id):
@@ -254,6 +256,12 @@ class Store:
                           code="conflicting_fields", fields=("replaces", "subject", "fact_key", "topic", "topic_id"))
         if replacement["valid_until"] and replacement["valid_until"] < date.today().isoformat():
             raise Problem(400, "replacement has already expired", code="invalid_range", fields=("valid_until",))
+        if replacement["occurred_on"] < old["occurred_on"] or replacement["occurred_on"] > date.today().isoformat():
+            raise Problem(409, "更新日期不能早于原记录或晚于今天", code="date_conflict", fields=("occurred_on",))
+        if old["kind"] == "preference" or replacement["kind"] == "preference":
+            if old["kind"] != replacement["kind"] or replacement["valid_until"]:
+                raise Problem(400, "临时偏好请直接写入并填写有效期，不能永久替换原偏好",
+                              code="conflicting_fields", fields=("replaces","kind","valid_until"))
         db.execute("UPDATE memories SET superseded_by=?, updated_at=?, version=version+1 WHERE id=?",
                    (replacement["id"], replacement["updated_at"], old["id"]))
 
@@ -265,7 +273,7 @@ class Store:
         key = (client["user"], client["app"], string(data, "source_id", 200))
         fingerprint_fields = dict(record)
         # A new phrasing of a derived search hint does not change the source observation.
-        del fingerprint_fields["method"]
+        del fingerprint_fields["method"], fingerprint_fields["preference_key"]
         if "topic_id" in data:
             fingerprint_fields["topic_id"] = string(data, "topic_id", 64)
             if record["topic"] is None:
@@ -299,17 +307,25 @@ class Store:
                 if old["deleted"] or old["fingerprint"] != fingerprint:
                     raise Problem(409, "source ID already used")
                 return False, public(old)
+            if record["preference_key"] and record["kind"] == "unclassified":
+                record["kind"] = "preference"
             resolved = self.resolve_write_topic(db, client["user"], data, record)
             record.update(topic=resolved["name"], topic_id=resolved["id"])
             record.update(id=uuid4().hex, user_id=key[0], app=key[1], source_id=key[2],
                           fingerprint=fingerprint, updated_at=now())
+            record["superseded_by"] = None
             if replaces is not None:
                 self.mark_superseded(db, client, replaces, record)
+            if record["preference_key"] and record["occurred_on"] > date.today().isoformat():
+                raise Problem(400, "偏好的发生日期不能晚于今天", code="invalid_range", fields=("occurred_on",))
+            preferences.archive(db, client, record)
+            if replaces and record["superseded_by"]:
+                raise Problem(409, "已有较新的偏好", code="version_conflict", fields=("replaces",))
             db.execute("""
                 INSERT INTO memories (id,user_id,app,source_id,fingerprint,text,method,topic,topic_id,subject,kind,fact_key,
-                                      readers,occurred_on,valid_until,updated_at)
+                                      readers,occurred_on,valid_until,updated_at,preference_key,superseded_by)
                 VALUES (:id,:user_id,:app,:source_id,:fingerprint,:text,:method,:topic,:topic_id,:subject,:kind,:fact_key,
-                        :readers,:occurred_on,:valid_until,:updated_at)
+                        :readers,:occurred_on,:valid_until,:updated_at,:preference_key,:superseded_by)
             """, record)
             index.project(db, record["id"], client["user"], record)
             index.update_vector(db, record["id"], record, self.vectorizer)
@@ -327,14 +343,21 @@ class Store:
         return public(row)
 
     def list(self, client, active=False):
-        statement = "SELECT * FROM memories WHERE user_id=? AND deleted=0"
-        params = [client["user"]]
+        current = preferences.current(client)
+        params = dict(user=client["user"], app=client["app"], day=date.today().isoformat())
+        statement = f"""SELECT m.*, NOT {current} AS shadowed FROM memories m
+                        WHERE m.user_id=:user AND m.deleted=0 AND {preferences.visibility("m", client)}"""
         if active:
-            statement += " AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until>=?)"
-            params.append(date.today().isoformat())
+            statement += " AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until>=:day) AND " + current
         statement += " ORDER BY occurred_on DESC, updated_at DESC, id"
         with self.connection() as db:
-            return [public(row) for row in db.execute(statement, params) if allowed(row, client)]
+            records = []
+            for row in db.execute(statement, params):
+                item = public(row)
+                if item.pop("shadowed") and not item["superseded"]:
+                    item["shadowed"] = True
+                records.append(item)
+            return records
 
     def coverage_records(self, client, topic, kinds, facts, *, topic_id=None):
         with self.connection() as db:
@@ -382,7 +405,7 @@ class Store:
                 raise Problem(409, "memory version changed")
             if delete:
                 db.execute("""
-                    UPDATE memories SET deleted=1, text=NULL, method=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, topic_key=NULL, topic_id=NULL,
+                    UPDATE memories SET deleted=1, text=NULL, method=NULL, topic=NULL, subject=NULL, kind=NULL, fact_key=NULL, preference_key=NULL, topic_key=NULL, topic_id=NULL,
                         readers='[]', fingerprint=NULL, occurred_on=NULL, valid_until=NULL, superseded_by=NULL,
                         updated_at=?, version=version+1 WHERE id=?
                 """, (now(), item_id))
@@ -405,9 +428,20 @@ class Store:
             else:
                 new["topic_id"] = old["topic_id"]
             new.update(id=item_id, updated_at=now())
+            if new["preference_key"] and not old["superseded"]:
+                if new["occurred_on"] > date.today().isoformat():
+                    raise Problem(400, "偏好的发生日期不能晚于今天", code="invalid_range", fields=("occurred_on",))
+                if (new["topic_id"], new["preference_key"], new["valid_until"]) != (
+                        old["topic_id"], preferences.identity(old), old["valid_until"]):
+                    if not new["valid_until"] and db.execute("""SELECT 1 FROM memories
+                          WHERE user_id=? AND topic_id=? AND preference_key=? AND id<>?
+                          AND deleted=0 AND superseded_by IS NULL AND valid_until IS NULL LIMIT 1""",
+                          (client["user"],new["topic_id"],new["preference_key"],item_id)).fetchone():
+                        raise Problem(409, "已有这项偏好。请编辑原记录或新建一条记录来更新它。",
+                                      code="preference_conflict", fields=("fact_key",))
             db.execute("""
                 UPDATE memories SET text=:text, method=:method, topic=:topic, topic_id=:topic_id, subject=:subject, kind=:kind,
-                    readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until, fact_key=:fact_key,
+                    readers=:readers, occurred_on=:occurred_on, valid_until=:valid_until, fact_key=:fact_key, preference_key=:preference_key,
                     updated_at=:updated_at, version=version+1 WHERE id=:id
             """, new)
             index.project(db, item_id, client["user"], new, replace=True)

@@ -2,7 +2,7 @@
 
 **让不同的 AI 在你允许的范围内，共用同一份个人记忆。**
 
-[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.0/Shiyi-0.3.0-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.0/Shiyi-0.3.0-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.3.0)
+[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.1/Shiyi-0.3.1-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.1/Shiyi-0.3.1-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.3.1)
 
 例如你上次做题只在提示后完成了关键一步。下次换一个 AI，获准连接的助手也能查到这段记录，用你亲手做过的题给提示。你可以随时查看原文、修正记录、删除记忆或撤销授权。
 
@@ -149,13 +149,29 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 如果两个应用已经各自建过主题，可以先用 `PATCH /memories/{id}` 把记录改到选定的主题编号，再删除空主题并登记它原来的名字为别名。
 
+## 哪条偏好现在有效
+
+在同一个主题下新增「我喜欢红茶」，再新增「我现在不喜欢红茶了」。打开「历史记忆」可以找到第一条。当前检索只返回第二条，其他饮品偏好继续保留。
+
+| 情况 | 处理 |
+| --- | --- |
+| 本人明确改变长期喜好 | 同主题、同一具体标签按发生日期更新。不同来源同日写入时采用后写入的版本。重发同一来源编号不会产生新版本。 |
+| 补录旧事 | 使用实际发生日期。早于现有长期偏好的记录保留在历史里。 |
+| 一段时间内例外 | 用相同标签并填 `valid_until`，有效期含当天。过期后可再次使用长期偏好。 |
+| 给别人买、仅这次需要 | 选择 `subject=other` 或用 `kind=experience` 记录一次性经历。 |
+| 各应用权限不同 | 只在各自可读范围内选最新记录。一个应用不能改写另一个应用的原记录，权限变化后可见结果会变化。 |
+
+接入 AI 应先查现有记录，为同一项本人偏好复用 `kind=preference`、主题和 `fact_key`。标签描述对象和场景，如 `drink.work.coffee`，不要把喜欢或讨厌写进标签名。不同对象和不同场景应分开保存。未提供标签时仅对少量明确的中文喜好句式做精确对象匹配。带标签与未带标签的记录不会任意合并。语义相似度只参与检索。日期精度为天。
+
+升级时请先退出旧版。已有 MCP 配置的程序路径如包含 `0.3.0`，请改为 `0.3.1` 并重新加载。Android 请直接覆盖安装。
+
 ## 明确更新一项个人事实
 
 用户明确更新了一项事实时，接入应用可以在 `POST /memories` 写入新原话，同时通过 `replaces` 提供旧记录的 `id` 和 `version`，例如 `{"replaces":{"id":"旧记录编号","version":1}}`。新旧记录须是同一主题、同一个 `fact_key`，并且都描述本人。应用只能替换自己写入的记录，本人可以更新自己名下的记录。
 
 新记录写入成功后，旧记录会标为 `superseded: true` 并退出主动检索和证据检查。获准者仍可以按编号查看旧原文。新记录按本次提交的 `readers` 授权。旧记录已经被替换或版本变化时，接口返回 `409`，便于应用重新读取后核对。已经到期的记录作为普通历史材料写入。删除新版后，旧版仍保留历史状态。
 
-如果应用只有一条不同的说法，暂时无法确认两条记录是否存在替换关系，可以照常写入。证据检查会把并存的不同原文标为 `ambiguous`，交给接入 AI 结合上下文处理。
+对于普通事实，如果无法确认两条记录是否存在替换关系，可以保留各自的原始证据。证据检查会把并存的不同原文标为 `ambiguous`，交给接入 AI 结合上下文处理。
 
 ## 跨场景按做法找旧经历
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from .store import Problem
 from .workspace import Library, OWNER
 
-FIELDS = {"url", "topic", "kind", "text", "occurred_on", "valid_until", "method"}
+FIELDS = {"url", "topic", "kind", "text", "occurred_on", "valid_until", "method", "fact_key"}
 PAGE = re.compile(r"https://app\.notion\.com/p/[0-9a-f]{32}")
 
 

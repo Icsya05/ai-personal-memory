@@ -3,6 +3,8 @@ import json
 import re
 import sqlite3
 
+from . import preferences
+
 
 NAMED_TOPICS = """
     SELECT DISTINCT topic_id FROM memory_topic_names
@@ -72,11 +74,8 @@ def scope(client, day, topic, topic_id=None):
                   "(m.valid_until IS NULL OR m.valid_until>=:day)"]
     params = {"user": client["user"], "day": day}
     # This scope only applies to indexed searches for current self evidence.
-    if client["role"] != "owner" and client.get("scope") != "all_self":
-        conditions.append("""(m.app=:app OR EXISTS (
-            SELECT 1 FROM memory_readers r WHERE r.memory_id=m.id AND r.app=:app
-        ))""")
-        params["app"] = client["app"]
+    conditions.extend([preferences.visibility("m", client), preferences.current(client)])
+    params["app"] = client["app"]
     if topic_id is not None:
         conditions.append("m.topic_id=:topic_id")
         params["topic_id"] = topic_id

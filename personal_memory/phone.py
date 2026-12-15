@@ -101,7 +101,7 @@ class Phone:
                         if payload.get("subject")!="self" or payload.keys() & {"readers","replaces","topic_id"}:
                             raise Problem(400,"invalid phone write")
                         created, row = lib.create(payload, client)
-                        result = {"created":created,"id":row["id"]}
+                        result = {"created":created,"id":row["id"],"superseded":row["superseded"]}
                         lib.used(client,"remember")
                     else:
                         raise Problem(403,"not allowed")

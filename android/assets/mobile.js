@@ -2,7 +2,7 @@
 const el=id=>document.getElementById(id);
 const types={preference:'偏好',experience:'经历',skill:'能力',goal:'目标',time:'时间',constraint:'约束',decision:'决定',exercise:'题目',background:'背景',task:'任务',unclassified:'未分类'};
 const waiting=new Map();
-let serial=0,mode='local',records=[],filter='',editing,role='',connection,stamp=0,tip;
+let showingHistory=false, serial=0,mode='local',records=[],filter='',editing,role='',connection,stamp=0,tip;
 function notify(s){
   const box=el('message');
   (document.querySelector('dialog[open]:last-of-type')||document.querySelector('dialog[open]')||document.body).append(box);
@@ -26,7 +26,7 @@ function press(id,fn){
 function node(tag,value,cls=''){const n=document.createElement(tag);n.textContent=value;n.className=cls;return n}
 function clear(n){while(n.firstChild)n.removeChild(n.firstChild)}
 function tab(next){
-  mode=next;filter='';el('query').value='';
+  mode=next;showingHistory=false;filter='';el('query').value='';
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',next===b.dataset.tab));
   el('library').hidden=mode==='settings';el('connections').hidden=!el('library').hidden;
   el('heading').textContent=mode==='local'?'手机记忆':'电脑记忆';
@@ -47,9 +47,14 @@ async function reloadRows(){
 }
 function render(){
   const q=el('query').value.toLowerCase().trim();
-  const visible=records.filter(m=>(!filter||m.kind===filter)&&(mode==='pc'||(m.topic+' '+m.text).toLowerCase().includes(q)));
+  const historical=m=>!!(m.shadowed||m.superseded||(m.valid_until&&m.valid_until<today()));
+  const hasHistory=records.some(historical);
+  if(!hasHistory)showingHistory=false;
+  el('history').hidden=!hasHistory;
+  el('history').textContent=showingHistory?'返回当前记忆':'查看历史';
+  const visible=records.filter(m=>historical(m)===showingHistory&&(!filter||m.kind===filter)&&(mode==='pc'||(m.topic+' '+m.text).toLowerCase().includes(q)));
   el('count').textContent=visible.length+' 条记录';
-  el('new').hidden=mode==='pc'&&role!=='writer';
+  el('new').hidden=showingHistory||(mode==='pc'&&role!=='writer');
   const filters=el('filters'),list=el('rows');clear(filters);clear(list);
   ['',...new Set(records.map(m=>m.kind))].forEach(k=>{
     const b=node('button',types[k]||'全部',k===filter?'active':'');
@@ -61,7 +66,7 @@ function render(){
   }
   visible.forEach(m=>{
     const b=node('button','','row');
-    b.append(node('strong',m.topic),node('p',m.text),node('span',types[m.kind]||'记忆'),node('time',m.occurred_on));
+    b.append(node('strong',(historical(m)?'历史 · ':'')+m.topic),node('p',m.text),node('span',types[m.kind]||'记忆'),node('time',m.occurred_on));
     b.onclick=()=>edit(m);list.appendChild(b);
   });
 }
@@ -73,16 +78,24 @@ function edit(m){
   for(const [id,k] of Object.entries({topic:'topic',text:'text',kind:'kind',date:'occurred_on',until:'valid_until'})){
     el(id).value=editing[k]||'';el(id).disabled=locked;
   }
+  el('fact').value=editing.fact_key||'';el('fact').disabled=locked;
+  showFact();
   el('share').checked=!!editing.share;
   el('shareLine').hidden=mode==='pc';el('delete').hidden=fresh||locked;
   el('save').hidden=locked;el('ask').hidden=fresh;
   el('noteInfo').textContent=mode==='local'?'手机库独立保存。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
   el('edit').showModal();
 }
+function showFact(){
+  el('factLine').hidden=el('factHint').hidden=el('kind').value!=='preference';
+}
+el('kind').onchange=showFact;
+press('history',()=>{showingHistory=!showingHistory;filter='';render()});
 function payload(){
   const o={topic:el('topic').value.trim(),text:el('text').value.trim(),kind:el('kind').value,occurred_on:el('date').value,subject:'self'};
   if(!o.topic||!o.text||!o.occurred_on)throw Error('请填好主题、内容和日期');
   if(el('until').value)o.valid_until=el('until').value;
+  if(o.kind==='preference'&&el('fact').value.trim())o.fact_key=el('fact').value.trim();
   return o;
 }
 for(const [k,name] of Object.entries(types))el('kind').add(new Option(name,k));
@@ -98,9 +111,10 @@ press('search',reloadRows);el('query').onkeydown=e=>{if(e.key==='Enter'&&!e.isCo
 el('query').oninput=()=>{filter='';if(mode==='local')render();else if(!el('query').value)reloadRows()};
 press('save',async()=>{
   const o=payload();
-  if(mode==='pc'){o.source_id=editing.source_id;await run('remoteSave',o)}
-  else{if(editing.id){o.id=editing.id;o.version=editing.version}o.share=el('share').checked;await run('save',o)}
-  el('edit').close();tab(mode);notify('已保存');
+  let saved;
+  if(mode==='pc'){o.source_id=editing.source_id;saved=await run('remoteSave',o)}
+  else{if(editing.id){o.id=editing.id;o.version=editing.version}o.share=el('share').checked;saved=await run('save',o)}
+  el('edit').close();tab(mode);notify(saved.superseded?'已存入历史，已有较新的偏好':'已保存');
 });
 press('delete',async()=>{
   if(!confirm('确认永久删除这条记录？'))return;

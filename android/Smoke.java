@@ -36,6 +36,22 @@ public class Smoke {
        assert e.run("remoteList",new JSONObject()).toString().contains("散文");
        assert e.run("remoteSearch",new JSONObject().put("query","阅读")).toString().contains("散文");
     }
+    Engine prefs=new Engine(new File(a[0],"preferences.json"));
+    JSONObject first=Engine.obj("topic","饮品","text","我喜欢红茶。","kind","preference","share",true,"occurred_on","2025-01-01");
+    prefs.run("save",first);
+    prefs.run("save",Engine.obj("topic","饮品","text","现在我不喜欢红茶了","kind","preference","share",true,"occurred_on","2025-02-01"));
+    prefs.run("save",first);
+    JSONArray history=prefs.run("list",new JSONObject()).getJSONArray("memories");
+    assert history.length()==3 && history.getJSONObject(0).getBoolean("superseded");
+    assert history.getJSONObject(2).getBoolean("superseded");
+    JSONObject lookup=Engine.obj("method","tools/call","params",Engine.obj("name","recall","arguments",Engine.obj("query","饮品")));
+    String found=prefs.rpc(lookup).toString();
+    assert found.contains("不喜欢红茶")&&!found.contains("我喜欢红茶");
+    JSONObject ice=Engine.obj("topic","饮品","text","平时要冰","kind","preference","share",true,"fact_key","drink.ice","occurred_on","2025-04-01");
+    prefs.run("save",ice);
+    prefs.run("save",ice.put("text","这周不加冰").put("valid_until","2099-04-30"));
+    assert !prefs.rpc(lookup).toString().contains("平时要冰");
+    prefs.destroy();
     System.out.println("Engine OK");
  }
 }
