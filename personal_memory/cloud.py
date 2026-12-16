@@ -1,0 +1,95 @@
+"""Owner-only transport. Never export grants, documents, external sources or API secrets."""
+import json
+import re
+
+from . import backup, index, topics
+from .store import Problem, now
+
+
+def read(db):
+    stamp = db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]
+    records = []
+    for row in db.execute("""SELECT id,deleted,subject,topic,text,method,kind,fact_key,occurred_on,
+                            valid_until,superseded_by FROM memories WHERE user_id='local' ORDER BY rowid"""):
+        if row["deleted"] or row["subject"] != "self":
+            # Local exclusion marker. The client only serializes it for previously synced IDs.
+            records.append(dict(id=row["id"], deleted=True))
+        else:
+            item = dict(row)
+            item["superseded"] = bool(item.pop("superseded_by"))
+            records.append(item)
+    return dict(stamp=stamp, records=records)
+
+
+def apply(lib, db, m):
+    key = m["id"]
+    if not re.fullmatch("[a-f0-9]{32}", key):
+        raise Problem(400, "同步记录编号无效")
+    old = db.execute("SELECT * FROM memories WHERE id=?", (key,)).fetchone()
+    if old and old["user_id"] != "local":
+        raise Problem(409, "同步编号冲突")
+    if m.get("deleted") is True:
+        if not old:
+            db.execute("""INSERT INTO memories(id,user_id,app,source_id,readers,deleted,updated_at)
+                          VALUES (?,'local','cloud',?,'[]',1,?)""",(key,key,now()))
+        if old and not old["deleted"] and old["subject"] == "self":
+            db.execute("""UPDATE memories SET deleted=1,text=NULL,method=NULL,topic=NULL,subject=NULL,
+                kind=NULL,fact_key=NULL,preference_key=NULL,topic_key=NULL,topic_id=NULL,readers='[]',
+                fingerprint=NULL,occurred_on=NULL,valid_until=NULL,superseded_by=NULL,
+                updated_at=?,version=version+1 WHERE id=?""", (now(),key))
+            index.clear_projection(db,key)
+            index.update_vector(db,key,old,None)
+        return
+    if old and (old["deleted"] or old["subject"] != "self"):
+        raise Problem(409, "本机已删除或移出本人范围的记录不能被覆盖")
+    data = {k:m[k] for k in ("text","topic","kind","occurred_on")}
+    for field in ("method","fact_key","valid_until"):
+        data[field] = m.get(field) or None
+    row = lib.clean(dict(data, subject="self"), "local")
+    topic = topics.ensure(db, "local", row["topic"])[1]
+    row.update(id=key, topic=topic["name"], topic_id=topic["id"], updated=now(),
+               readers=old["readers"] if old else "[]",
+               archived=(old and old["superseded_by"] or key) if m.get("superseded") else None)
+    db.execute("""INSERT INTO memories(id,user_id,app,source_id,readers,subject,topic,topic_id,text,
+        method,kind,fact_key,occurred_on,valid_until,preference_key,superseded_by,updated_at)
+        VALUES (:id,'local','cloud',:id,:readers,'self',:topic,:topic_id,:text,:method,:kind,
+        :fact_key,:occurred_on,:valid_until,:preference_key,:archived,:updated)
+        ON CONFLICT(id) DO UPDATE SET topic=:topic,topic_id=:topic_id,text=:text,method=:method,
+        kind=:kind,fact_key=:fact_key,occurred_on=:occurred_on,valid_until=:valid_until,
+        preference_key=:preference_key,superseded_by=:archived,updated_at=:updated,version=version+1""",row)
+    index.project(db,key,"local",row,replace=True)
+    index.update_vector(db,key,row,None)
+
+
+def session(lib):
+    path = lib.vault.home / "cloud.bin"
+    return json.loads(backup.protect(path.read_bytes(), True)) if path.exists() else {}
+
+
+def dispatch(lib, verb, path, body):
+    with lib.cloud_lock:
+        if verb == "GET" and path == "/cloud/session":
+            return session(lib)
+        if verb == "POST" and path == "/cloud/session":
+            old = session(lib)
+            if not body.get("binding") or old.get("binding",body["binding"]) != body["binding"]:
+                raise Problem(409, "本机记忆库已绑定其他账号")
+            if old.get("generation") != body.get("previous"):
+                raise Problem(409, "账号状态已变更，请刷新页面")
+            backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
+            return {"ok":True}
+        if verb == "GET" and path == "/cloud/read":
+            with lib.connection() as db:
+                db.execute("BEGIN")
+                return read(db)
+        if verb == "POST" and path == "/cloud/commit":
+            active = session(lib)
+            if not active.get("key") or active.get("generation") != body.get("generation"):
+                raise Problem(409, "账号状态已变更")
+            with lib.connection(write=True) as db:
+                if db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0] != body["stamp"]:
+                    return {"ok":False}
+                for change in body["changes"]:
+                    apply(lib, db, change)
+            return {"ok":True}
+    raise Problem(404, "接口不存在")

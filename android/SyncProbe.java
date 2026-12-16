@@ -1,0 +1,18 @@
+package app.shiyi.memory;
+
+import java.io.*;
+import org.json.JSONObject;
+
+// Test-only adapter. AndroidKeyStore and WebView are exercised separately on device.
+public class SyncProbe {
+    public static void main(String[] args)throws Exception {
+        Engine engine=new Engine(new File(args[0]));
+        BufferedReader in=new BufferedReader(new InputStreamReader(System.in,"UTF-8"));
+        PrintStream out=new PrintStream(System.out,true,"UTF-8");
+        String line;
+        while((line=in.readLine())!=null){
+            JSONObject req=new JSONObject(line);
+            out.println(engine.run(req.getString("op"),req.getJSONObject("args")));
+        }
+    }
+}

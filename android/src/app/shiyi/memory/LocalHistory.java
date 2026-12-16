@@ -12,17 +12,22 @@ import javax.crypto.spec.GCMParameterSpec;
 /** A single previous state, bound to this app installation. */
 final class LocalHistory implements Engine.LocalHistory {
     private final File file;
-    private static final String NAME="shiyi-restore-v1";
-    LocalHistory(File folder){file=new File(folder,"previous.bin");}
+    private final String alias;
+    LocalHistory(File folder){this(folder,"previous.bin");}
+    LocalHistory(File folder,String name){
+        file=new File(folder,name);
+        alias=name.equals("previous.bin")?"shiyi-restore-v1":"shiyi-cloud-v1";
+    }
+    boolean exists(){return file.isFile();}
 
     private SecretKey key(boolean create)throws Exception{
         KeyStore store=KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        SecretKey key=(SecretKey)store.getKey(NAME,null);
+        SecretKey key=(SecretKey)store.getKey(alias,null);
         if(key!=null)return key;
         if(!create)throw new IOException("本机还原点密钥不可用");
         KeyGenerator generator=KeyGenerator.getInstance("AES","AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(NAME,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+        generator.init(new KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256).build());
         return generator.generateKey();
@@ -33,7 +38,7 @@ final class LocalHistory implements Engine.LocalHistory {
         cipher.init(Cipher.ENCRYPT_MODE,key(true));
         byte[] iv=cipher.getIV();
         if(iv.length!=12)throw new IOException("本机还原点无法写入");
-        File tmp=new File(file.getParentFile(),"previous.tmp");
+        File tmp=new File(file.getParentFile(),file.getName()+".tmp");
         try{
             Files.write(tmp.toPath(),Archive.combine(iv,cipher.doFinal(previous)));
             Files.move(tmp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);

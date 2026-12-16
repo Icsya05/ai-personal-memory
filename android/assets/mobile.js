@@ -10,11 +10,12 @@ function notify(s){
 }
 function run(action,args={}){
   return new Promise((ok,no)=>{
-    const id=++serial;waiting.set(id,{ok,no});Handset.send(id,action,JSON.stringify(args));
+    const id=++serial;waiting.set(id,{ok,no,action});Handset.send(id,action,JSON.stringify(args));
   });
 }
 function receive(id,s,error){
   const p=waiting.get(id);waiting.delete(id);
+  if(!error&&['save','delete'].includes(p.action))dispatchEvent(new Event('shiyi-write'));
   if(error)p.no(Error(s));else p.ok(JSON.parse(s));
 }
 function press(id,fn){
@@ -97,7 +98,7 @@ function edit(m){
   el('share').checked=!!editing.share;
   el('shareLine').hidden=mode==='pc';el('delete').hidden=fresh||locked;
   el('save').hidden=locked;el('ask').hidden=fresh;
-  el('noteInfo').textContent=mode==='local'?'手机库独立保存。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
+  el('noteInfo').textContent=mode==='local'?'开启云同步后，本人记录也会同步到同账号设备。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
   el('edit').showModal();
 }
 function showFact(){
@@ -116,6 +117,7 @@ for(const [k,name] of Object.entries(types))el('kind').add(new Option(name,k));
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function backPage(){
+  if(el("cloudPanel")?.open){el("cloudPanel").close();return true}
   for(const k of ['ai','edit'])if(el(k).open){el(k).close();return true}
   if(mode!=='local'){tab('local');return true}
   return false;

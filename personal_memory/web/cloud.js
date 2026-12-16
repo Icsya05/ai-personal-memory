@@ -1,0 +1,295 @@
+// Shared by the desktop owner page and Android. No network traffic until opt-in.
+(() => {
+'use strict'
+const bytes=s=>new TextEncoder().encode(s)
+function b64(data){
+  let out='', buf=new Uint8Array(data)
+  for(let i=0;i<buf.length;i+=16384) out+=String.fromCharCode(...buf.subarray(i,i+16384))
+  return btoa(out)
+}
+const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(data))),
+  v=>v.toString(16).padStart(2,'0')).join('')
+async function derive(pass,binding){
+  const raw=await crypto.subtle.importKey('raw',bytes(pass),'PBKDF2',false,['deriveBits'])
+  return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes('shiyi-v1/'+binding),
+    hash:'SHA-256',iterations:600000},raw,256))
+}
+async function crypt(s,rev,input,encrypt){
+  const key=await crypto.subtle.importKey('raw',un64(s.key),'AES-GCM',false,['encrypt','decrypt'])
+  const data=encrypt?null:un64(input)
+  const iv=encrypt?crypto.getRandomValues(new Uint8Array(12)):data.slice(0,12)
+  const options={name:'AES-GCM',iv,additionalData:bytes('shiyi-v1/'+s.binding+'/'+rev)}
+  if(encrypt){
+    const payload=b64(iv)+b64(await crypto.subtle.encrypt(options,key,bytes(JSON.stringify({v:1,rows:input}))))
+    if(payload.length>4194304) throw Error('同步库已超过 4 MiB 密文上限，本机记录仍会保留。')
+    return payload
+  }
+  let clear
+  try{clear=await crypto.subtle.decrypt(options,key,data.slice(12))}
+  catch{throw Error('无法解密，请核对同步口令。云端数据未被覆盖。')}
+  const obj=JSON.parse(new TextDecoder().decode(clear))
+  if(obj.v!==1 || !Array.isArray(obj.rows)) throw Error('同步格式无法识别，请升级拾忆。')
+  return obj.rows
+}
+function clean(r){
+  const id=r.id
+  if(!/^[0-9a-f]{32}$/.test(id)) throw Error('无效的记录编号')
+  if(r.deleted===true) return {id,deleted:true}
+  const out={id}
+  for(const [field,max] of Object.entries({topic:150,text:8000,method:300,kind:30,fact_key:80,occurred_on:10,valid_until:10})){
+    const value=r[field]??''
+    if(typeof value!=='string'||Array.from(value).length>max) throw Error('记录格式不兼容')
+    out[field]=value
+  }
+  if(!out.topic||!out.text||!out.occurred_on) throw Error('记录缺少主题、内容或时间')
+  out.superseded=r.superseded===true
+  return out
+}
+async function snapshot(rows){
+  const map=new Map(), hashes={}
+  for(const row of rows){
+    const m=clean(row)
+    if(map.has(m.id)) throw Error('记录编号重复')
+    map.set(m.id,m)
+  }
+  await Promise.all([...map].map(async ([id,r])=>{hashes[id]=await digest(JSON.stringify(r))}))
+  return {map,hashes}
+}
+function preference(m){
+  if(m.deleted||m.superseded||m.valid_until||!['preference','unclassified'].includes(m.kind))return
+  let key=m.fact_key
+  if(key && m.kind!=='preference')return
+  if(!key){
+    const match=m.text.normalize('NFKC').trim().toLowerCase().match(/^(?:我(?:现在|如今|已经|最近)?|(?:现在|如今|最近)我?)?(?:不再|不太|很|非常|不)?喜欢([\u3400-\u9fff0-9a-z ]{1,40}?)了?[。.!！]?$/u)
+    const target=match?.[1].trim().replace(/ +/g,' ')
+    if(!target||/[吗呢吧么]$/.test(target))return
+    key='like:'+target
+  }
+  return m.topic.toLowerCase()+'\n'+key
+}
+async function merge(local,remote,base){
+  const result=new Map(remote.map), copies=[]
+  for(const [id,m] of local.map){
+    const other=remote.map.get(id), hash=local.hashes[id]
+    if(!other || m.deleted){result.set(id,m);continue}
+    if(other.deleted || remote.hashes[id]===hash || base[id]===hash) continue
+    if(base[id]===remote.hashes[id]) result.set(id,m)
+    else {
+      // Same-record concurrent edit. Retain the offline version outside current recall.
+      const copy=(await digest('conflict/'+id+'/'+hash)).slice(0,32)
+      if(!result.has(copy)&&!local.map.has(copy))result.set(copy,{...m,id:copy,superseded:true})
+      copies.push(copy)
+    }
+  }
+  const active=new Map()
+  for(const m of result.values()){
+    const k=preference(m)
+    if(!k)continue
+    const prior=active.get(k)
+    if(prior && prior.occurred_on>m.occurred_on)m.superseded=true
+    else {if(prior)prior.superseded=true;active.set(k,m)}
+  }
+  return {...await snapshot([...result.values()]),copies}
+}
+const equal=(a,b)=>Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>b[k]===a[k])
+async function exchange(s,records,rpc,commit){
+  const local=await snapshot(records.filter(r=>!r.deleted||s.base[r.id]))
+  const known=equal(local.hashes,s.base)?s.rev:-1
+  for(let i=0;i<4;i++){
+    const cloud=await rpc('shiyi_read',{known})
+    let rev=cloud.rev
+    if(!Number.isSafeInteger(rev)||rev<s.rev)throw Error('云端版本回退，已暂停同步。')
+    if(rev && rev===known && !cloud.payload)return s
+    const remote=await snapshot(rev?await crypt(s,rev,cloud.payload,false):[])
+    // A record whose owner changed locally must not be published again.
+    for(const r of records)if(r.deleted && remote.map.has(r.id))local.map.set(r.id,{id:r.id,deleted:true})
+    const next=await merge(local,remote,s.base)
+    const pushed=!rev || !equal(next.hashes,remote.hashes)
+    if(pushed){
+      const payload=await crypt(s,rev+1,[...next.map.values()],true)
+      const put=await rpc('shiyi_put',{expected:rev,payload})
+      if(!put.ok)continue
+      if(put.rev!==rev+1)throw Error('云端回执异常')
+      rev=put.rev
+    }
+    const changes=[...next.map.values()].filter(r=>local.hashes[r.id]!==next.hashes[r.id])
+    if(!await commit(changes)){
+      // A successful upload is the common ancestor only for records actually pushed.
+      // Advancing the baseline for uncommitted downloads would undo remote changes.
+      const base={...s.base}
+      if(pushed)for(const [id,hash] of Object.entries(local.hashes)){
+        if(next.hashes[id]===hash)base[id]=hash
+      }
+      return {...s,base,retry:true}
+    }
+    return {...s,rev,base:next.hashes,conflicts:(s.conflicts||0)+next.copies.length}
+  }
+  throw Error('另一台设备正在写入，将自动重试。')
+}
+if(typeof document==='undefined'){module.exports={exchange,derive};return}
+const phone=typeof Handset!=='undefined'
+const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
+const panel=document.createElement('dialog')
+panel.id='cloudPanel'
+panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncClose" aria-label="关闭">×</button></div>'+
+  '<p id="syncStatus" role="status">本机模式</p>'+
+  '<section id="syncLogin"><label>项目连接码<input id="syncProject" placeholder="项目 ID:sb_publishable_…" autocomplete="off" spellcheck="false"></label>'+
+  '<label>账号邮箱<input id="syncEmail" type="email" autocomplete="email" placeholder="两端使用同一个邮箱"></label>'+
+  '<label>登录密码<input id="syncPass" type="password" autocomplete="off" placeholder="至少 8 位"></label>'+
+  '<label>独立同步口令<input id="syncSecret" type="password" autocomplete="off" placeholder="至少 10 位，请另外妥善保存"></label>'+
+  '<p>换机解密需要这串口令，忘记后无法从云端找回。首次登录将绑定本机库。</p>'+
+  '<label class="agree"><input type="checkbox" id="syncConsent">我同意加密同步本机全部本人记忆、历史和后续删除。</label>'+
+  '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div></section>'+
+  '<section id="syncActive" hidden><p id="syncAccount"></p><p id="syncDetails"></p>'+
+  '<div class="syncButtons"><button id="syncNow">立即同步</button><button id="syncExit">退出登录</button></div>'+
+  '<p>退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
+  '<details><summary>同步范围与设置</summary><p>只使用自己信任的 Supabase 项目。连接码由项目 ID、英文冒号和 Publishable key 组成。项目管理员需先运行 supabase/setup.sql。请勿输入管理密钥。</p>'+
+  '<p>仅在拾忆打开时自动同步。本人记忆包括导入的本人摘要，不含 Notion 原文附件、他人记录、AI 密钥或授权。各设备原有的 AI 访问范围仍然有效。</p>'+
+  '<p>同条记录冲突时云端版本生效，本机修改留在历史。删除优先，误删请查看本机备份。</p></details>'
+document.body.append(panel)
+const el=id=>document.getElementById('sync'+id)
+const defaultProject='' // Optional public client configuration for private builds only.
+if(defaultProject)el('Project').value=defaultProject
+const entry=document.getElementById('cloudOpen')
+function status(msg,warning=false){
+  el('Status').textContent=msg
+  entry.classList.toggle('syncWarning',warning)
+  entry.title=warning?'同步未完成，打开查看原因':msg
+}
+let active={},busy=false,last=0,dirtyTimer
+const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
+async function request(s,path,body,auth=false){
+  const match=projectPattern.exec(s.project)
+  if(!match)throw Error('请检查项目连接码，只接受 Supabase 的公开发布密钥。')
+  const headers={'Content-Type':'application/json',apikey:s.project.split(':')[1]}
+  if(auth)headers.Authorization='Bearer '+s.access
+  const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),15000)
+  try{
+    const response=await fetch('https://'+match[1]+'.supabase.co/'+path,{
+      method:'POST',headers,body:JSON.stringify(body),credentials:'omit',redirect:'error',
+      cache:'no-store',referrerPolicy:'no-referrer',signal:abort.signal})
+    if(response.status===204)return {}
+    let data
+    try{data=await response.json()}catch{throw Error('云端响应异常，请检查项目状态。')}
+    if(!response.ok){
+      if(response.status===429)throw Error('请求次数过多，请稍后重试。')
+      if(data.code==='PGRST202'||response.status===404)throw Error('请检查项目连接码和数据库安装脚本。')
+      if(path.includes('refresh_token')||response.status===401)throw Error('登录已过期，请退出后重新登录。')
+      if(data.error_code==='email_not_confirmed')throw Error('请先点击邮箱里的验证链接。')
+      if(path.includes('signup'))throw Error('注册失败，请检查密码强度和项目的邮件发送限制。')
+      if(auth)throw Error('云端同步失败，将稍后重试。')
+      throw Error('登录失败，请检查账号、密码和邮箱验证状态。')
+    }
+    return data
+  }finally{clearTimeout(timeout)}
+}
+function tokens(s,auth){
+  const binding=s.project.split(':')[0]+'/'+auth.user.id
+  if(s.binding&&s.binding!==binding)throw Error('本机库已绑定其他账号，请使用原账号。')
+  if(!auth.access_token||!auth.refresh_token)throw Error('登录信息不完整')
+  return {...s,binding,email:auth.user.email,access:auth.access_token,refresh:auth.refresh_token,
+    expires:Date.now()+auth.expires_in*1000}
+}
+async function save(state){
+  const next={...state,previous:active.generation,generation:b64(crypto.getRandomValues(new Uint8Array(16)))}
+  await bridge('Session',next)
+  active=next
+}
+function render(){
+  el('Active').hidden=!active.key
+  el('Login').hidden=!!active.key
+  el('Account').textContent=active.email||''
+  el('Details').textContent='云端版本 '+(active.rev||0)+(active.conflicts?' · 已保留 '+active.conflicts+' 份冲突历史':'')
+  if(active.project)el('Project').value=active.project
+  el('Project').parentElement.hidden=!!defaultProject||!!active.project
+  if(active.email)el('Email').value=active.email
+}
+const rpcFor=s=>(name,body)=>request(s,'rest/v1/rpc/'+name,body,true)
+async function sync(){
+  if(!active.key)return
+  if(active.expires<Date.now()+90000)
+    await save(tokens(active,await request(active,'auth/v1/token?grant_type=refresh_token',{refresh_token:active.refresh})))
+  const {records,stamp}=await bridge('Read')
+  let changed=false
+  const next=await exchange(active,records,rpcFor(active),async changes=>{
+    const result=await bridge('Commit',{changes,stamp,generation:active.generation})
+    changed=result.ok&&changes.length>0
+    return result.ok
+  })
+  if(next.retry){
+    delete next.retry
+    await save(next)
+    clearTimeout(dirtyTimer)
+    dirtyTimer=setTimeout(wake,1500)
+    throw Error('同步期间本机有修改，将重新合并。')
+  }
+  if(next!==active)await save(next)
+  if(changed)await (phone?reloadRows():refresh())
+  last=Date.now()
+  status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
+}
+async function login(register){
+  const project=el('Project').value.trim(),email=el('Email').value.trim()
+  const password=el('Pass').value,secret=el('Secret').value
+  if(!el('Consent').checked)throw Error('开启前请确认同步范围。')
+  if(!email||!el('Email').checkValidity()||password.length<8)throw Error('请填写邮箱和至少 8 位的登录密码。')
+  if(secret.trim().length<10||secret===password)throw Error('同步口令至少 10 位，并且应与登录密码不同。')
+  if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
+  const auth=await request({project},register?'auth/v1/signup':'auth/v1/token?grant_type=password',{email,password})
+  if(!auth.access_token && register){status('请在邮箱中验证，再回来登录。跳转本机页面打不开也可返回尝试登录。默认邮件仅支持项目团队邮箱。');return}
+  const s=tokens({...active,project},auth)
+  s.key=await derive(secret,s.binding)
+  const remote=await rpcFor(s)('shiyi_read',{known:-1})
+  if(remote.rev)await crypt(s,remote.rev,remote.payload,false)
+  if(remote.rev<(s.rev||0))throw Error('云端版本回退，已暂停同步。')
+  s.base=s.base||{};s.rev=s.rev||0
+  await save(s)
+  el('Pass').value=el('Secret').value=''
+  el('Consent').checked=false
+  await sync()
+}
+async function logout(){
+  const {project,binding,email,rev,base,conflicts}=active
+  const old=active
+  await save({project,binding,email,rev,base,conflicts})
+  status('已退出，记忆仍保存在本机。')
+  try{await request(old,'auth/v1/logout?scope=local',{},true)}
+  catch{status('本机已退出，云端会话未能撤销。')}
+}
+async function perform(fn){
+  if(busy)return
+  busy=true
+  panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=true)
+  try{
+    const work=async()=>{
+      active=await bridge('Session')
+      if(fn===sync&&!active.key){status(active.binding?'已退出，记忆仍保存在本机。':'本机模式');return}
+      el('Status').textContent='正在连接…'
+      await fn()
+    }
+    if(navigator.locks)await navigator.locks.request('shiyi-account',work)
+    else await work()
+  }catch(e){
+    const offline=e instanceof TypeError||e.name==='AbortError'
+    status(offline?(active.key?'连接失败，本机数据保留。联网后将自动重试。':'连接失败，请检查网络和项目连接码。'):e.message,!!active.key)
+  }finally{
+    busy=false;render()
+    panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=false)
+  }
+}
+entry.onclick=()=>{render();panel.showModal()}
+el('Close').onclick=()=>panel.close()
+panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false})
+el('SignIn').onclick=()=>perform(()=>login(false))
+el('SignUp').onclick=()=>perform(()=>login(true))
+el('Now').onclick=()=>perform(sync)
+el('Exit').onclick=()=>perform(logout)
+function wake(){if(!document.hidden&&active.key)perform(sync)}
+addEventListener('online',wake)
+addEventListener('offline',()=>{if(active.key)status('暂时离线，联网后将自动同步。',true)})
+document.addEventListener('visibilitychange',wake)
+addEventListener('shiyi-write',()=>{clearTimeout(dirtyTimer);dirtyTimer=setTimeout(wake,1400)})
+setInterval(()=>{if(Date.now()-last>25000)wake()},30000)
+perform(sync)
+})()

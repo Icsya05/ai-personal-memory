@@ -1,5 +1,6 @@
 """Build without Gradle using JDK 17 and Android SDK 35. Keep the signing keystore private."""
 import argparse
+import shutil
 import hashlib
 import os
 import subprocess
@@ -25,7 +26,10 @@ def build(args, work):
     run("java","-cp",bt/"lib/d8.jar","com.android.tools.r8.D8","--min-api","26","--lib",sdk,
         "--release","--output",work,"app.jar",args.zxing)
     run(bt/"aapt2","compile","--dir",root/"res","-o","res.zip")
-    run(bt/"aapt2","link","-I",sdk,"--manifest",root/"AndroidManifest.xml","-A",root/"assets",
+    shutil.copytree(root/"assets",work/"assets")
+    for name in ("cloud.js","cloud.css"):
+        shutil.copyfile(root.parent/"personal_memory"/"web"/name,work/"assets"/name)
+    run(bt/"aapt2","link","-I",sdk,"--manifest",root/"AndroidManifest.xml","-A",work/"assets",
         "-o","app.apk","res.zip")
     with ZipFile(work/"app.apk","a",compression=ZIP_DEFLATED) as apk:
         apk.write(work/"classes.dex","classes.dex")
