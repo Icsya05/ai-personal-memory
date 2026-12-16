@@ -25,7 +25,21 @@ function press(id,fn){
 }
 function node(tag,value,cls=''){const n=document.createElement(tag);n.textContent=value;n.className=cls;return n}
 function clear(n){while(n.firstChild)n.removeChild(n.firstChild)}
+function clearVault(){
+  el('vaultPassword').value=el('vaultRepeat').value='';
+}
+function chooseBackup(exporting){
+  const password=el('vaultPassword').value;
+  if([...password.trim()].length<10)throw Error('请输入至少 10 个字符的密码。');
+  if(exporting&&password!==el('vaultRepeat').value)throw Error('两次输入的密码不一致。');
+  if(!exporting&&connection)throw Error('恢复前请先停止本机 MCP。');
+  clearVault();Handset.archive(exporting,password);
+}
+press('exportVault',()=>chooseBackup(true));
+press('importVault',()=>chooseBackup(false));
+press('previousVault',()=>Handset.previous());
 function tab(next){
+  clearVault();
   mode=next;showingHistory=false;filter='';el('query').value='';
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',next===b.dataset.tab));
   el('library').hidden=mode==='settings';el('connections').hidden=!el('library').hidden;

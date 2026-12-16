@@ -51,6 +51,23 @@ public class Smoke {
     prefs.run("save",ice);
     prefs.run("save",ice.put("text","这周不加冰").put("valid_until","2099-04-30"));
     assert !prefs.rpc(lookup).toString().contains("平时要冰");
+    char[] pass="白云与森林 mobile test".toCharArray();
+    byte[] backup=prefs.exportArchive(pass);
+    assert !new String(backup,StandardCharsets.UTF_8).contains("平时要冰");
+    Engine copy=new Engine(new File(a[0],"restored.json"));
+    boolean failed=false;
+    try{copy.previewArchive(backup,"wrong pass test".toCharArray());}catch(IOException ex){failed=true;}
+    assert failed;
+    Engine.Preview preview=copy.previewArchive(backup,pass);
+    assert preview.count==5;
+    copy.run("save",first);
+    try{copy.restore(preview);assert false;}catch(IOException expected){}
+    copy.restore(copy.previewArchive(backup,pass));
+    assert copy.run("list",new JSONObject()).getJSONArray("memories").length()==5;
+    assert !copy.rpc(lookup).toString().contains("红茶");
+    backup[50]^=1;
+    try{copy.previewArchive(backup,pass);assert false;}catch(IOException expected){}
+    copy.destroy();
     prefs.destroy();
     System.out.println("Engine OK");
  }

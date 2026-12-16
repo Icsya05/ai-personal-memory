@@ -178,6 +178,10 @@ async function refresh(){
   const turn=++generation, next=await api('/state');
   if(turn!==generation)return;
   data=next; $('#dbPath').textContent=data.path;
+  $('#local').classList.toggle('backupWarning',!!data.backup_error);
+  $('#local').title=data.backup_error||'管理还原点和加密副本';
+  if(data.backup_error)$('#local').setAttribute('aria-label','备份与恢复 · 部分备份未完成');
+  else $('#local').removeAttribute('aria-label');
   const prev=topic.value;
   topic.replaceChildren(new Option('全部主题','')); $('#topics').replaceChildren();
   for(const t of new Set(data.memories.map(m=>m.topic))){
@@ -322,7 +326,7 @@ query.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)recall()};
 topic.onchange=sort.onchange=render;
 for(const id of ['grid','list'])$('#'+id).onclick=()=>{layout=id;render()};
 $('#toggle').onclick=$('#shade').onclick=()=>document.body.classList.toggle('collapsed');
-$('#local').onclick=()=>$('#disk').showModal();
+
 $('#refresh').onclick=()=>refresh().then(()=>toast('已刷新')).catch(report);
 $('#connect').onclick=()=>go('connect');
 $('#new').onclick=()=>edit(null);

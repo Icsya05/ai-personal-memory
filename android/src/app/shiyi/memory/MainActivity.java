@@ -14,6 +14,9 @@ import org.json.*;
 public class MainActivity extends Activity {
     private WebView web;
     private Engine engine;
+    private LocalHistory history;
+    private char[] secret;
+    private static final int EXPORT=41, IMPORT=42;
     private final ExecutorService pool=Executors.newSingleThreadExecutor();
     private static final String ROOT="https://app.shiyi.invalid/";
     @Override public void onCreate(Bundle b){
@@ -22,6 +25,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         try{engine=new Engine(new File(getFilesDir(),"memories.json"));}
         catch(Exception e){Toast.makeText(this,"本机库无法读取，已停止写入",Toast.LENGTH_LONG).show();finish();return;}
+        history=new LocalHistory(getFilesDir());
+        engine.history=history;
         web=new WebView(this);
         web.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
@@ -60,6 +65,23 @@ public class MainActivity extends Activity {
                 }
             });
         }
+        @JavascriptInterface public void archive(boolean export,String password){
+            runOnUiThread(()->{
+                if(secret!=null||isFinishing()||isDestroyed())return;
+                secret=password.toCharArray();
+                Intent choice=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType(export?"application/octet-stream":"*/*");
+                if(export)choice.putExtra(Intent.EXTRA_TITLE,"Shiyi-Android-"+java.time.LocalDate.now()+".shiyi");
+                try{startActivityForResult(choice,export?EXPORT:IMPORT);}
+                catch(ActivityNotFoundException e){forget();notice("系统未提供文件选择器");}
+            });
+        }
+        @JavascriptInterface public void previous(){
+            pool.execute(()->{
+                try{confirmRestore(engine.preview(history.read()));}
+                catch(Exception e){failure(e);}
+            });
+        }
         @JavascriptInterface public void share(String value){
             runOnUiThread(()->{
                 Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,value);
@@ -82,6 +104,55 @@ public class MainActivity extends Activity {
             });
         }
     }
+    private void forget(){
+        if(secret!=null)java.util.Arrays.fill(secret,'\0');
+        secret=null;
+    }
+    private void notice(String message){
+        runOnUiThread(()->{if(web!=null)Toast.makeText(this,message,Toast.LENGTH_LONG).show();});
+    }
+    private void failure(Exception e){
+        String msg=e.getMessage();
+        notice(e instanceof IOException&&msg!=null&&msg.matches("^[\\u4e00-\\u9fa5].{0,80}$")
+            ?msg:"未完成操作，请检查备份、密码、文件权限或可用空间");
+    }
+    private void confirmRestore(Engine.Preview preview){
+        runOnUiThread(()->{
+            if(isDestroyed()||isFinishing())return;
+            new AlertDialog.Builder(this).setTitle("恢复 "+preview.count+" 条手机记忆？")
+                .setMessage("将替换当前手机库，恢复的记录默认不分享给 AI。电脑库不受影响。")
+                .setNegativeButton("取消",null).setPositiveButton("确定恢复",(d,i)->pool.execute(()->{
+                    try{engine.restore(preview);js("tab('local')");notice("手机记忆已恢复");}
+                    catch(Exception e){failure(e);}
+                })).show();
+        });
+    }
+    private void handleFile(int request,android.net.Uri uri,char[] pass){
+        try{
+            if(!"content".equals(uri.getScheme()))throw new IOException("请通过系统文件选择器选择文件");
+            if(request==EXPORT){
+                byte[] bytes=engine.exportArchive(pass);
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("无法写入此位置");
+                    out.write(bytes);out.flush();
+                }
+                notice("已保存加密副本，请确认网盘同步状态");
+            }else{
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("无法读取文件");
+                    ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                    byte[] buf=new byte[8192];
+                    int n;
+                    while((n=in.read(buf))!=-1){
+                        if(bytes.size()+n>Archive.MAX+52)throw new IOException("文件超过八兆");
+                        bytes.write(buf,0,n);
+                    }
+                    confirmRestore(engine.previewArchive(bytes.toByteArray(),pass));
+                }
+            }
+        }catch(Exception e){failure(e);}
+        finally{java.util.Arrays.fill(pass,'\0');}
+    }
     private void openScanner(){startActivityForResult(new Intent(this,ScanActivity.class),3);}
     @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){
         super.onRequestPermissionsResult(r,p,g);
@@ -89,6 +160,13 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int r,int code,Intent data){
         super.onActivityResult(r,code,data);
+        if(r==EXPORT||r==IMPORT){
+            if(secret==null){notice("请重新输入密码并选择文件");return;}
+            if(code!=RESULT_OK||data==null||data.getData()==null){forget();return;}
+            char[] pass=secret;secret=null;
+            pool.execute(()->handleFile(r,data.getData(),pass));
+            return;
+        }
         if(r==3&&code==RESULT_OK)js("scanned("+JSONObject.quote(data.getStringExtra("code"))+")");
     }
     @Override protected void onResume(){super.onResume();if(web!=null)js("if(window.reloadRows)reloadRows()");}
@@ -97,6 +175,7 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.backPage && backPage()",r->{if(!"true".equals(r))moveTaskToBack(true);});
     }
     @Override public void onDestroy(){
+        forget();
         if(engine!=null)engine.destroy();
         pool.shutdownNow();
         if(web!=null){web.removeJavascriptInterface("Handset");web.destroy();web=null;}

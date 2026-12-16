@@ -22,3 +22,6 @@ clients.json
 *.key
 *.exe
 *.zip
+*.shiyi
+*.restore/
+*.sqlite3.restore/

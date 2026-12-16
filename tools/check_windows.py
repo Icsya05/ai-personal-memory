@@ -117,6 +117,35 @@ def exercise(page, folder, db):
             page.get_by_text("从第一条记忆开始", exact=True).wait_for()
             assert not errors, errors
 
+        # The file must restore into a clean library and keep the authorizations revoked.
+        click("新建记忆")
+        page.locator('[name="topic"]').fill("备份试验")
+        page.locator('[name="text"]').fill("我喜欢雨后的森林。")
+        click("保存记忆")
+        page.get_by_text("我喜欢雨后的森林。",exact=True).first.wait_for()
+        click("备份与恢复")
+        page.wait_for_function("document.querySelector('#sourceSelect').options.length>1")
+        page.locator("#exportPass").fill("synthetic-green-tea")
+        page.locator("#repeatPass").fill("synthetic-green-tea")
+        with page.expect_download() as download:
+            click("下载加密副本")
+        archive = db.with_suffix(".shiyi")
+        download.value.save_as(archive)
+        assert archive.read_bytes().startswith(b"SHIYI-W1")
+        page.locator("#disk .close").click()
+        page.get_by_text("我喜欢雨后的森林。",exact=True).first.click()
+        click("删除")
+        page.get_by_text("从第一条记忆开始",exact=True).wait_for()
+        click("备份与恢复")
+        click("恢复记忆")
+        page.locator("#archiveInput").set_input_files(archive)
+        page.locator("#importPass").fill("synthetic-green-tea")
+        click("验证并预览")
+        page.locator("#backupSummary").filter(has_text="1 条记忆").wait_for()
+        click("用此版本恢复")
+        page.get_by_text("我喜欢雨后的森林。",exact=True).first.wait_for()
+        assert not errors, errors
+
         source = db.with_suffix(".json")
         url = "https://app.notion.com/p/" + "a" * 32
         source.write_text(json.dumps([dict(url=url, topic="版画", text="我喜欢木刻。",

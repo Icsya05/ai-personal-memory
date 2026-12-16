@@ -2,11 +2,28 @@
 
 **让不同的 AI 在你允许的范围内，共用同一份个人记忆。**
 
-[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.1/Shiyi-0.3.1-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.3.1/Shiyi-0.3.1-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.3.1)
+[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.4.0/Shiyi-0.4.0-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.4.0/Shiyi-0.4.0-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.4.0)
 
 例如你上次做题只在提示后完成了关键一步。下次换一个 AI，获准连接的助手也能查到这段记录，用你亲手做过的题给提示。你可以随时查看原文、修正记录、删除记忆或撤销授权。
 
 ![拾忆桌面版，图中为虚构示例](docs/workspace.png)
+
+### 先给记忆库留一份异地副本
+
+v0.4.0 提供本机还原和加密文件备份。无需注册，默认不向网盘发送文件。尚未提供拾忆云账号或跨设备双向同步。
+
+| 场景 | Windows | Android |
+| --- | --- | --- |
+| 刚刚误删 | 左下角「备份与恢复」→「恢复记忆」，选择修改前的还原点 | 「连接」→「手机备份与恢复」→「查看上一个版本」 |
+| 保护数据免于设备损坏 | 「异地备份」设置密码后下载副本，或指定已有的网盘同步文件夹、移动硬盘 | 「导出加密副本」后在系统文件选择器中选择外部存储或可用的网盘 |
+| 换设备 | 选择 Windows 版导出的文件，输入密码，验证并预览 | 选择 Android 版导出的文件，输入密码，核对记录数 |
+
+**请把加密文件与密码分开保管。** 只留在原设备上的还原点不能防止设备丢失。选用网盘时，请在另一台设备确认文件已上传。密码无法重置。Windows 和安卓的库各自独立，备份文件按原平台恢复。请只导入本人可信的备份。
+
+- Windows 每次打开或内容变更后检查本机版本，保留最近 12 份不同内容的还原点，绑定 Windows 账户。自动备份目录需要主动开启，每个专属目录保留最近 12 份。停止自动备份不清除已导出的文件。外部目录中断时，接回后点「立即备份」。手动导出不受自动保留数量限制。
+- Android 在下一次写入前保存上一个非空手机库版本，受本机密钥保护。卸载或清除应用数据会丢失本机记录及还原点。安卓的异地副本需要手动导出。
+- 恢复会替换当前库，先导出当前版本。Windows 恢复前须断开手机并撤销 AI 连接。加密副本包含历史、仅本机资料和已导入的 Notion 原文，不含密钥或授权配置。还原时重建关键词索引，向量索引在下次联想检索时重建。安卓恢复后默认关闭记录分享。
+- 导出文件使用 PBKDF2-HMAC-SHA256（60 万次）和 AES-256-GCM。Windows 自动备份目录的派生密钥由 Windows DPAPI 保护。Windows 版导出内容上限 32 MiB，安卓版 8 MiB。旧备份可能含有之后删除的记录，彻底清除时还需管理备份和网盘历史版本。
 
 ### 手机与电脑怎么连接
 
@@ -163,7 +180,7 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 接入 AI 应先查现有记录，为同一项本人偏好复用 `kind=preference`、主题和 `fact_key`。标签描述对象和场景，如 `drink.work.coffee`，不要把喜欢或讨厌写进标签名。不同对象和不同场景应分开保存。未提供标签时仅对少量明确的中文喜好句式做精确对象匹配。带标签与未带标签的记录不会任意合并。语义相似度只参与检索。日期精度为天。
 
-升级时请先退出旧版。已有 MCP 配置的程序路径如包含 `0.3.0`，请改为 `0.3.1` 并重新加载。Android 请直接覆盖安装。
+升级时请先退出旧版。已有 MCP 配置的程序路径如包含 `0.3.0` 或 `0.3.1`，请改为 `0.4.0` 并重新加载。Android 请直接覆盖安装。
 
 ## 明确更新一项个人事实
 
