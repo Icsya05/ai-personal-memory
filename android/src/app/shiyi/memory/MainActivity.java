@@ -14,7 +14,7 @@ import org.json.*;
 public class MainActivity extends Activity {
     private WebView web;
     private Engine engine;
-    private LocalHistory history;
+    private LocalHistory history, cloudStore;
     private char[] secret;
     private static final int EXPORT=41, IMPORT=42;
     private final ExecutorService pool=Executors.newSingleThreadExecutor();
@@ -27,6 +27,7 @@ public class MainActivity extends Activity {
         catch(Exception e){Toast.makeText(this,"本机库无法读取，已停止写入",Toast.LENGTH_LONG).show();finish();return;}
         history=new LocalHistory(getFilesDir());
         engine.history=history;
+        cloudStore=new LocalHistory(getFilesDir(),"cloud.bin");
         web=new WebView(this);
         web.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
@@ -40,7 +41,8 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){
                 String path=req.getUrl().toString();
-                if(path.equals(ROOT+"index.html")||path.equals(ROOT+"mobile.js")||path.equals(ROOT+"mobile.css")){
+                if(path.matches("https://[a-z0-9]{20}\\.supabase\\.co/(auth/v1/|rest/v1/rpc/).*"))return null;
+                if(path.equals(ROOT+"cloud.css")||path.equals(ROOT+"cloud.js")||path.equals(ROOT+"index.html")||path.equals(ROOT+"mobile.js")||path.equals(ROOT+"mobile.css")){
                     String type=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":"text/html";
                     try{return new WebResourceResponse(type,"UTF-8",getAssets().open(path.substring(ROOT.length())));}
                     catch(IOException ignored){}
@@ -53,11 +55,31 @@ public class MainActivity extends Activity {
         web.loadUrl(ROOT+"index.html");
     }
     void js(String s){runOnUiThread(()->{if(web!=null)web.evaluateJavascript(s,null);});}
+    private JSONObject account()throws Exception{
+        return cloudStore.exists()?new JSONObject(new String(cloudStore.read(),"UTF-8")):new JSONObject();
+    }
+    private JSONObject dispatch(String op,JSONObject in)throws Exception{
+        if(op.equals("cloudSession")){
+            JSONObject old=account();
+            if(!in.has("binding"))return old;
+            if(in.getString("binding").isEmpty()||!old.optString("binding",in.getString("binding")).equals(in.getString("binding")))
+                throw new IOException("本机记忆库已绑定其他账号");
+            if(!old.optString("generation").equals(in.optString("previous")))throw new IOException("账号状态已变更");
+            cloudStore.save(in.toString().getBytes("UTF-8"));
+            return Engine.obj("ok",true);
+        }
+        if(op.equals("cloudCommit")){
+            JSONObject current=account();
+            if(!current.has("key")||!current.getString("generation").equals(in.optString("generation")))
+                throw new IOException("账号状态已变更");
+        }
+        return engine.run(op,in);
+    }
     public final class Bridge {
         @JavascriptInterface public void send(int id,String op,String json){
             pool.execute(()->{
                 try{
-                    JSONObject response=engine.run(op,new JSONObject(json));
+                    JSONObject response=dispatch(op,new JSONObject(json));
                     js("receive("+id+","+JSONObject.quote(response.toString())+",false)");
                 }catch(Exception e){
                     String msg=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().matches("^[\\u4e00-\\u9fa5].{0,90}$")?e.getMessage():"操作失败，请检查连接、权限、日期和模型配置";
@@ -122,7 +144,7 @@ public class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("恢复 "+preview.count+" 条手机记忆？")
                 .setMessage("将替换当前手机库，恢复的记录默认不分享给 AI。电脑库不受影响。")
                 .setNegativeButton("取消",null).setPositiveButton("确定恢复",(d,i)->pool.execute(()->{
-                    try{engine.restore(preview);js("tab('local')");notice("手机记忆已恢复");}
+                    try{if(account().has("key"))throw new IOException("请先退出云同步再恢复本机备份");engine.restore(preview);js("tab('local')");notice("手机记忆已恢复");}
                     catch(Exception e){failure(e);}
                 })).show();
         });

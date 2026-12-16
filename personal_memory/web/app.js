@@ -83,6 +83,7 @@ async function api(path,method='GET',body){
     if (result.error.includes('fact labels')) throw Error('事实标签可使用小写英文、数字和点、横线或下划线分隔。');
     throw Error(result.error);
   }
+  if(method!=='GET'&&!path.startsWith('/cloud/'))dispatchEvent(new Event('shiyi-write'));
   return result;
 }
 function report(err){toast(err instanceof TypeError?'连接中断，请重新打开记忆库。':err.message)}

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><title>拾忆</title></head><body>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><title>拾忆</title></head><body>
 <header><span class="logo">◈</span><strong>拾忆</strong><small id="status">保存在手机</small></header>
 <main id="library">
 <div class="sky"><div class="sun"></div><i></i><i></i><i></i>
@@ -11,6 +11,7 @@
 <div id="filters"></div><button id="history" hidden>查看历史</button>
 <div id="rows"></div></main>
 <main id="connections" hidden><h2>连接</h2>
+<article><h3>账号与同步</h3><p>与电脑同步本人的记忆，换机可取回。</p><button id="cloudOpen">账号与同步</button></article>
 <article><h3>与电脑共用记忆</h3><p>在同一可信 Wi-Fi 下，打开电脑版「连接手机」，扫码或粘贴配对码。电脑保持运行，手机端只显示授权的有效本人记录。</p>
 <textarea id="pair" placeholder="在这里粘贴配对码" rows="2"></textarea>
 <div class="line"><button id="scan">扫码</button><button id="pairBtn" class="primary">连接电脑</button></div><button id="disconnect" hidden>断开电脑</button></article>
@@ -29,7 +30,7 @@
 <button id="stop">停止并撤销</button></div>
 <p>请保持拾忆在后台运行。系统结束进程或重新启动后，需要更新地址和令牌。</p></article>
 <article><h3>ChatGPT 与模型 API</h3><p>打开一条记忆，点「交给 AI」。你可以分享给 ChatGPT，或用自己的 API 密钥发给 GPT 或 DeepSeek。每次只发送你预览的这一条和问题。密钥不写入记忆库。</p></article>
-<article><h3>关于拾忆 · 0.4.0</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
+<article><h3>关于拾忆 · 0.5.0</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

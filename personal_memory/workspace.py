@@ -15,13 +15,14 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from . import backup, index, phone
+from . import backup, cloud, index, phone
 from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
 OWNER = {"user": "local", "app": "owner", "role": "owner"}
 WEB = Path(__file__).with_name("web")
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/cloud.js": ("cloud.js", "application/javascript"), "/cloud.css": ("cloud.css", "text/css"),
           "/vault.js": ("vault.js", "application/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
@@ -34,6 +35,7 @@ class Library(Store):
     def __init__(self, path):
         super().__init__(path, {})
         self.search_lock = Lock()
+        self.cloud_lock = Lock()
         directory = Path(sys.executable).parent / "models" / "e5-small" if getattr(sys, "frozen", False) else None
         self.model_dir = directory if directory and (directory / "model.onnx").is_file() else None
         with self.connection(write=True) as db:
@@ -137,6 +139,13 @@ class Library(Store):
                                         "env": {"MEMORY_TOKEN": token}}}
 
     def dispatch(self, verb, path, data):
+        if path.startswith("/cloud/"):
+            return cloud.dispatch(self,verb,path,data)
+        if path == "/backup/restore":
+            with self.cloud_lock:
+                if cloud.session(self).get("key"):
+                    raise Problem(409, "请先退出云同步再恢复本机备份")
+                return self.vault.dispatch(verb, path, data)
         if path == "/backup" or path.startswith("/backup/"):
             return self.vault.dispatch(verb, path, data)
         if (verb, path) == ("GET", "/state"):
@@ -200,7 +209,7 @@ def serve(path):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
+            self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self' https://*.supabase.co; object-src 'none'; "
                              "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(content)
@@ -216,7 +225,7 @@ def serve(path):
                 if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + key).encode()):
                     raise Problem(401, "请重新打开记忆库")
                 size = int(self.headers.get("Content-Length", 0))
-                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore") else 65536
+                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session") else 65536
                 if not 0 <= size <= maximum or self.headers.get("Transfer-Encoding"):
                     raise Problem(400, "请求过大")
                 data = json.loads(self.rfile.read(size)) if size else {}

@@ -1,0 +1,16 @@
+#cloudPanel{box-sizing:border-box;width:min(430px,94vw);max-height:90vh;max-height:90dvh;margin:auto;padding:22px;border:1px solid #c4d7d0;border-radius:22px;background:#fbfdfb;color:#19352e;box-shadow:0 24px 88px #13372e38;overflow:auto}
+#cloudPanel::backdrop{background:#132c2666}
+#cloudPanel [hidden]{display:none!important}
+#cloudPanel .syncTop,#cloudPanel .syncButtons{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#cloudPanel h2{font-size:21px;margin:0}
+#cloudPanel p,#cloudPanel summary{font-size:13px;line-height:1.65;color:#50635d;overflow-wrap:anywhere;margin:10px 0}
+#cloudPanel #syncStatus{border-radius:12px;padding:12px 14px;background:#e1f2e8;color:#145840}
+#cloudPanel label{display:block;font-size:13px;color:#29463e;margin:10px 0}
+#cloudPanel input:not([type=checkbox]){display:block;box-sizing:border-box;background:white;border-radius:10px;border:1px solid #c8d6d0;width:100%;margin-top:5px;padding:10px 12px;color:#102b24;font-size:15px;height:42px}
+#cloudPanel label.agree{display:flex;gap:9px;line-height:1.6;align-items:flex-start}
+#cloudPanel input[type=checkbox]{width:18px;height:18px;flex:none;margin:2px 0;accent-color:#13694f}
+#cloudPanel button{width:auto;display:block;border:none;border-radius:12px;padding:10px 14px;cursor:pointer;background:#e5eee9;color:#244137;font-size:14px}
+#cloudPanel .syncButtons button{flex:1;min-height:44px}
+#cloudPanel .syncButtons button:first-child{background:#146c54;color:white}
+#cloudPanel button:disabled{opacity:.6}
+#cloudPanel details{margin-top:15px;border-top:1px solid #d9e4df;cursor:pointer}

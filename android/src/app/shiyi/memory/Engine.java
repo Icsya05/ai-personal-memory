@@ -149,6 +149,7 @@ final class Engine {
                  "fingerprint",item==null?(ai?fingerprint(input):""):item.optString("fingerprint"));
         }
         if(item!=null&&item.optBoolean("superseded")&&!delete)row.put("superseded",true);
+        if(item!=null&&!delete&&item.has("method"))row.put("method",item.getString("method"));
         String key=preference(row);
         if(item==null&&!key.isEmpty())row.put("kind","preference");
         String date=row.optString("occurred_on");
@@ -216,8 +217,58 @@ final class Engine {
         }
         return found;
     }
+    private String stamp()throws Exception{
+        return hex(MessageDigest.getInstance("SHA-256").digest(rows.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+    private synchronized JSONObject cloudRead()throws Exception{
+        JSONArray out=new JSONArray();
+        for(int i=rows.length()-1;i>=0;i--){
+            JSONObject m=rows.getJSONObject(i), clean=obj("id",m.getString("id"));
+            if(m.optBoolean("deleted"))clean.put("deleted",true);
+            else for(String k:new String[]{"text","topic","kind","method","occurred_on","valid_until","fact_key","superseded"})
+                if(m.has(k))clean.put(k,m.get(k));
+            out.put(clean);
+        }
+        return obj("stamp",stamp(),"records",out);
+    }
+    private synchronized JSONObject cloudCommit(JSONObject input)throws Exception{
+        if(!stamp().equals(input.getString("stamp")))return obj("ok",false);
+        Map<String,JSONObject> original=new LinkedHashMap<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);original.put(row.getString("id"),row);
+        }
+        JSONArray changes=input.getJSONArray("changes"), next=new JSONArray();
+        Set<String> seen=new HashSet<>();
+        for(int i=changes.length()-1;i>=0;i--){
+            JSONObject m=changes.getJSONObject(i);
+            String id=m.getString("id");
+            if(!id.matches("[a-f0-9]{32}")||!seen.add(id))throw new IOException("同步编号无效");
+            JSONObject old=original.remove(id);
+            String source=old==null?"":old.optString("source_id");
+            if(m.optBoolean("deleted")){
+                next.put(obj("deleted",true,"id",id,"source_id",source));continue;
+            }
+            if(old!=null&&old.optBoolean("deleted"))throw new IOException("记录已删除");
+            String date=text(m,"occurred_on",10),until=m.optString("valid_until"),fact=m.optString("fact_key");
+            LocalDate day=LocalDate.parse(date);
+            if(!KINDS.contains(m.getString("kind"))||(!until.isEmpty()&&LocalDate.parse(until).isBefore(day))
+                ||(!fact.isEmpty()&&(fact.length()>80||!fact.matches("[a-z0-9]+(?:[._-][a-z0-9]+)*"))))
+                throw new IOException("同步内容无效");
+            JSONObject row=obj("id",id,"topic",text(m,"topic",150),"text",text(m,"text",8000),
+                "method",m.optString("method").isEmpty()?"":text(m,"method",300),"kind",m.getString("kind"),
+                "occurred_on",date,"valid_until",until,"fact_key",fact,"subject","self","source_id",source,
+                "share",old!=null&&old.optBoolean("share"),"version",old==null?1:old.getInt("version")+1,
+                "fingerprint",old==null?"":old.optString("fingerprint"),"superseded",m.optBoolean("superseded"));
+            next.put(row);
+        }
+        for(JSONObject row:original.values())next.put(row);
+        if(changes.length()>0)commit(next);
+        return obj("ok",true);
+    }
     JSONObject run(String action,JSONObject in)throws Exception{
         switch(action){
+            case "cloudRead":return cloudRead();
+            case "cloudCommit":return cloudCommit(in);
             case "list": return obj("memories",local(null));
             case "save": return change(in,false,false);
             case "delete":return change(in,false,true);
