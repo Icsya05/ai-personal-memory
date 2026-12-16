@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-6N/cXaFRjhqaei8JXsoKA2NQrkfEAqdp/BsDrUlLjHQ='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<script>
+(() => {
+  const fragment = new URLSearchParams(location.hash.slice(1))
+  const query = new URLSearchParams(location.search)
+  // Remove the entire authentication response before rendering. Never persist a session here.
+  try { history.replaceState(null, '', location.pathname) }
+  catch { if (location.protocol === 'https:') location.replace(location.pathname); return }
+  const failed = [query, fragment].some(p =>
+    ['error', 'error_code', 'error_description'].some(name => p.has(name)))
+  const expired = [query, fragment].some(p => p.get('error_code') === 'otp_expired')
+  // A display hint for the signup flow only. The app authenticates independently.
+  const signup = fragment.get('type') === 'signup' && fragment.get('access_token')
+    && fragment.get('refresh_token') && fragment.get('token_type')?.toLowerCase() === 'bearer'
+  const state = failed ? (expired ? 'expired' : 'failed') : signup ? 'confirmed' : 'unknown'
+  document.documentElement.dataset.state = state
+})()
+</script>
+<title>拾忆 · 邮箱验证</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;color:#242044;
+  min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px 16px;
+  background:radial-gradient(ellipse at 4% 2%,#ded9ff,transparent 52%),
+  radial-gradient(ellipse at 100% 100%,#d2f2ee,transparent 52%),#f5f6fc}
+main{width:min(100%,460px);border:1px solid white;border-radius:28px;background:#ffffffed;
+  box-shadow:0 24px 78px #392c7717;padding:clamp(24px,6vw,42px);text-align:center}
+header{display:flex;align-items:center;gap:9px;font-weight:700;font-size:19px}
+header span{margin-left:auto;color:#706e88;font-weight:500;font-size:13px}
+.art{display:block;width:146px;margin:24px auto 14px}
+h1{font-size:clamp(22px,5vw,28px);letter-spacing:.02em;margin:0 0 12px;line-height:1.45}
+p{margin:0;color:#56516e;text-wrap:pretty}
+strong{color:#5542c8}
+footer{border-top:1px solid #e9e7f4;margin-top:28px;padding-top:20px;color:#77718e;font-size:13px}
+section,.tick,.warning{display:none}
+[data-state=confirmed] .confirmed,[data-state=confirmed] .tick,
+[data-state=expired] .expired,[data-state=failed] .failed,
+:is([data-state=expired],[data-state=failed]) .warning,
+[data-state=unknown] .unknown,html:not([data-state]) .unknown{display:block}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="34" height="34" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <rect width="40" height="40" rx="12" fill="#7664ed"/>
+      <path d="M9 13 20 8l11 5-11 5z" fill="#fff"/>
+      <path d="m9 20 11 5 11-5M9 27l11 5 11-5" stroke="#e1dcff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>拾忆<span>账号与同步</span>
+  </header>
+  <svg class="art" viewBox="0 0 160 126" aria-hidden="true">
+    <circle cx="80" cy="63" r="60" fill="#f2efff"/>
+    <path d="M16 40v14m-7-7h14m114-27v10m-5-5h10" stroke="#afa3fc" stroke-width="3" stroke-linecap="round"/>
+    <path d="M32 52 76 22q4-3 8 0l44 30v44H32Z" fill="#5545b5"/>
+    <rect x="44" y="34" width="72" height="58" rx="7" fill="white"/>
+    <path d="M58 47h44M58 56h28" stroke="#dbd5ff" stroke-width="5" stroke-linecap="round"/>
+    <path d="M32 52 80 82l48-30v40q0 8-8 8H40q-8 0-8-8Z" fill="#9282f6"/>
+    <path d="m34 97 42-28q4-3 8 0l42 28q-2 3-6 3H40q-4 0-6-3" fill="#7260e2"/>
+    <g class="tick"><circle cx="119" cy="89" r="21" stroke="#fff" stroke-width="4" fill="#16866f"/>
+      <path d="m110 89 6 6 12-13" fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <g class="warning"><circle cx="119" cy="89" r="21" stroke="#fff" stroke-width="4" fill="#bc551c"/>
+      <path d="M119 79v11m0 7v1" stroke="white" stroke-width="4" stroke-linecap="round"/></g>
+  </svg>
+  <section class="confirmed">
+    <h1>邮箱验证成功</h1>
+    <p>可以关闭此页了。回到拾忆，打开<strong>「账号与同步」</strong>，用刚注册的邮箱登录，点击<strong>「登录并同步」</strong>。</p>
+  </section>
+  <section class="expired">
+    <h1>链接已使用或已过期</h1>
+    <p>如果之前点过链接，请先回拾忆尝试登录。若仍提示邮箱未验证，请重新申请验证邮件，打开最新一封。</p>
+  </section>
+  <section class="failed">
+    <h1>未能完成邮箱验证</h1>
+    <p>请从最新的拾忆验证邮件打开完整链接。如果仍然失败，请联系提供项目连接码的人。</p>
+  </section>
+  <section class="unknown">
+    <h1>拾忆邮箱验证</h1>
+    <p>请从注册邮件里的确认链接打开此页。如果你已经验证过邮箱，直接回拾忆登录即可。</p>
+  </section>
+  <footer>手机端请先点「连接」 · 此页无需输入密码或同步口令</footer>
+</main>
+</body>
+</html>
