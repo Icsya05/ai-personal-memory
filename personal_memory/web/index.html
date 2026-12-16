@@ -7,6 +7,7 @@
 <link rel="icon" href="/logo.svg">
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
+<script defer src="/vault.js"></script>
 </head>
 <body>
 <aside>
@@ -20,7 +21,7 @@
   </div><footer>
     <button id="phone" data-icon="phone">连接手机</button>
     <button id="connect" data-icon="plug">AI 连接</button>
-    <button id="local" data-icon="drive">本机存储<i></i></button>
+    <button id="local" data-icon="drive">备份与恢复<i></i></button>
   </footer>
 </aside>
 <button id="shade" aria-label="关闭侧栏"></button>
@@ -126,7 +127,38 @@
   <small>此码包含密钥，请妥善保管。连接最长 7 天，受电脑休眠、网络和防火墙影响。</small></div>
   <div class="actions"><button class="danger" id="unpair">断开连接</button><button id="copyPair">复制配对码</button><button class="primary close">完成</button></div></div>
 </dialog>
-<dialog id="disk"><div class="dialogHead"><h2>本机存储</h2></div><div class="fields"><p>记忆保存在这台电脑的 SQLite 数据库里。接入的 AI 可能把检索结果传给它使用的模型。</p><code id="dbPath"></code></div><div class="actions"><button class="close">关闭</button></div></dialog>
+<dialog id="disk" aria-labelledby="vaultTitle">
+  <div class="dialogHead"><h2 id="vaultTitle">备份与恢复</h2><button class="close icon" data-icon="x" aria-label="关闭"></button></div>
+  <div class="fields">
+    <div class="vaultHero"><small>本机还原点</small><b id="lastSaved">正在读取…</b><span id="saveInfo"></span></div>
+    <div id="vaultError" role="alert" hidden></div>
+    <div class="switch" id="backupTabs"><button id="toExport" class="active">异地备份</button><button id="toRestore">恢复记忆</button></div>
+    <div id="sendBackup" class="vaultPane">
+      <p>电脑损坏后，本机还原点也可能丢失。请将加密副本存入网盘同步目录或移动硬盘。</p>
+      <div id="autoActive" hidden><strong>自动备份目录</strong><code id="autoFolder"></code><small>文件已在本机写入，请在网盘确认上传状态。仅保留最近 12 份。</small>
+        <button id="retryBackup">立即备份</button> <button id="disableBackup" class="danger">停止自动备份</button></div>
+      <label>备份密码<input type="password" autocomplete="new-password" maxlength="256" id="exportPass" placeholder="至少 10 个字符，请妥善保管"></label>
+      <label>再次输入密码<input type="password" autocomplete="new-password" maxlength="256" id="repeatPass"></label>
+      <small>密码丢失后无法解密。包含原文、历史和仅本机资料，不包含 AI 授权密钥。请勿将备份或密码发给他人。</small>
+      <button id="exportFile" class="primary" data-icon="drive">下载加密副本</button>
+      <details id="autoSetup"><summary>设置自动备份目录</summary>
+        <p>在文件资源管理器中复制已有文件夹的路径。拾忆将在其中新建专属目录，每次内容变化后写入加密副本。</p>
+        <label>保存位置<input type="text" id="folderInput" placeholder="粘贴文件夹路径"></label>
+        <button id="useCloud" hidden>填入 OneDrive 路径</button>
+        <button id="enableBackup" class="primary">启用并备份</button>
+      </details>
+    </div>
+    <div id="recoverBackup" class="vaultPane" hidden>
+      <label>恢复来源<select id="sourceSelect"><option value="">从加密文件恢复</option></select></label>
+      <div id="importFields"><label>Windows 备份文件<input id="archiveInput" type="file" accept=".shiyi"></label>
+        <label>备份密码<input id="importPass" type="password" autocomplete="off" maxlength="256"></label></div>
+      <small>先预览，确认后替换电脑里的全部记忆。恢复前会保存当前版本。已有的手机和 AI 连接需要先撤销。</small>
+      <button id="previewBackup" class="primary">验证并预览</button>
+      <div id="readyBackup" hidden><b id="backupSummary"></b><p id="backupBefore"></p><button id="applyBackup">用此版本恢复</button></div>
+    </div>
+    <details><summary>数据库位置</summary><code id="dbPath"></code><small>数据库本身未额外加密。请只在可信的账户下使用。</small></details>
+  </div>
+</dialog>
 <div role="status" id="toast" hidden></div>
 </body>
 </html>

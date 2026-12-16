@@ -9,18 +9,20 @@ import subprocess
 import sys
 import time
 import webbrowser
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from . import index, phone
+from . import backup, index, phone
 from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
 OWNER = {"user": "local", "app": "owner", "role": "owner"}
 WEB = Path(__file__).with_name("web")
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/vault.js": ("vault.js", "application/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
 
@@ -47,6 +49,25 @@ class Library(Store):
             if "last_used_at" not in columns:
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_used_at TEXT")
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_tool TEXT")
+
+            db.execute("CREATE TABLE IF NOT EXISTS vault_revision (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO vault_revision VALUES (1,0)")
+            for table in backup.TABLES:
+                for op in ("INSERT","UPDATE","DELETE"):
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS vault_{table}_{op} AFTER {op} ON {table}
+                                   BEGIN UPDATE vault_revision SET n=n+1 WHERE id=1; END""")
+        self.vault = backup.Vault(self)
+
+    @contextmanager
+    def connection(self, write=False):
+        track = write and hasattr(self, "vault")
+        with super().connection(write) as db:
+            if track:
+                revision = db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]
+            yield db
+            changed = track and db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0] != revision
+        if changed:
+            self.vault.sync()
 
     def prepare_model(self):
         if self.vectorizer is None and self.model_dir:
@@ -116,6 +137,8 @@ class Library(Store):
                                         "env": {"MEMORY_TOKEN": token}}}
 
     def dispatch(self, verb, path, data):
+        if path == "/backup" or path.startswith("/backup/"):
+            return self.vault.dispatch(verb, path, data)
         if (verb, path) == ("GET", "/state"):
             with self.connection() as db:
                 documents = {row["memory_id"]: dict(group=row["section"], body=row["body"],
@@ -123,7 +146,7 @@ class Library(Store):
                     SELECT d.* FROM notion_documents d JOIN memories m ON m.id=d.memory_id
                     WHERE m.user_id=? AND m.deleted=0""", (OWNER["user"],))}
             return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path),
-                    "documents": documents}
+                    "documents": documents, "backup_error": self.vault.error}
         if (verb, path) == ("GET", "/ping"):
             return {"ok": True}
         if (verb, path) == ("POST", "/recall"):
@@ -143,6 +166,7 @@ class Library(Store):
 
 def serve(path):
     library = Library(path.resolve())
+    library.vault.sync()
     key = secrets.token_urlsafe(32)
     mobile = phone.Phone(library)
 
@@ -192,7 +216,8 @@ def serve(path):
                 if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + key).encode()):
                     raise Problem(401, "请重新打开记忆库")
                 size = int(self.headers.get("Content-Length", 0))
-                if not 0 <= size <= 65536 or self.headers.get("Transfer-Encoding"):
+                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore") else 65536
+                if not 0 <= size <= maximum or self.headers.get("Transfer-Encoding"):
                     raise Problem(400, "请求过大")
                 data = json.loads(self.rfile.read(size)) if size else {}
                 if not isinstance(data, dict):

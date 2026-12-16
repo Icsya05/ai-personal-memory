@@ -35,11 +35,62 @@ final class Engine {
         return ((String)val).trim();
     }
     static String rnd(){return UUID.randomUUID().toString().replace("-","");}
+    interface LocalHistory {void save(byte[] previous)throws Exception;}
+    LocalHistory history;
     private void commit(JSONArray next)throws Exception{
+        if(history!=null&&rows.length()>0)history.save(rows.toString().getBytes(StandardCharsets.UTF_8));
         File temp=new File(file.getParentFile(),"saving.tmp");
         Files.write(temp.toPath(),next.toString().getBytes(StandardCharsets.UTF_8));
         Files.move(temp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
         rows=next;
+    }
+    static final class Preview {
+        final JSONArray baseline, pending;
+        final int count;
+        Preview(JSONArray baseline,JSONArray pending,int count){
+            this.baseline=baseline;this.pending=pending;this.count=count;
+        }
+    }
+
+    byte[] exportArchive(char[] password)throws Exception{
+        byte[] clear;
+        synchronized(this){clear=rows.toString().getBytes(StandardCharsets.UTF_8);}
+        try{return Archive.pack(clear,password);}finally{Arrays.fill(clear,(byte)0);}
+    }
+
+    Preview previewArchive(byte[] input,char[] password)throws Exception{
+        return preview(Archive.unpack(input,password));
+    }
+
+    synchronized Preview preview(byte[] clear)throws Exception{
+        if(listener!=null)throw new IOException("恢复前请先停止本机服务");
+        JSONArray next;
+        try{next=new JSONArray(new String(clear,StandardCharsets.UTF_8));}
+        finally{Arrays.fill(clear,(byte)0);}
+        int count=0;
+        Set<String> ids=new HashSet<>(),sources=new HashSet<>();
+        for(int i=0;i<next.length();i++){
+            JSONObject m=next.getJSONObject(i);
+            String id=text(m,"id",32),source=m.optString("source_id","");
+            if(!id.matches("[0-9a-f]{32}")||!ids.add(id)||(!source.isEmpty()&&!sources.add(source)))
+                throw new IOException("备份中有重复或无效的记录");
+            if(m.optBoolean("deleted"))continue;
+            text(m,"text",8000);text(m,"topic",150);
+            LocalDate date=LocalDate.parse(text(m,"occurred_on",10));
+            String until=m.optString("valid_until","");
+            if(!"self".equals(m.getString("subject"))||m.getInt("version")<1||!KINDS.contains(m.getString("kind"))
+                 ||(!until.isEmpty()&&LocalDate.parse(until).isBefore(date)))
+                throw new IOException("备份中的记录无效");
+            m.put("share",false);
+            count++;
+        }
+        return new Preview(rows,next,count);
+    }
+
+    synchronized void restore(Preview preview)throws Exception{
+        if(preview.baseline!=rows||listener!=null)
+            throw new IOException("记忆或连接状态已变化，请重新预览");
+        commit(preview.pending);
     }
     static final java.util.regex.Pattern SIMPLE=java.util.regex.Pattern.compile(
         "(?:我(?:现在|如今|已经|最近)?|(?:现在|如今|最近)我?)?(?:不再|不太|很|非常|不)?喜欢"+
