@@ -237,7 +237,7 @@ async function login(register){
   if(secret.trim().length<10||secret===password)throw Error('同步口令至少 10 位，并且应与登录密码不同。')
   if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
   const auth=await request({project},register?'auth/v1/signup':'auth/v1/token?grant_type=password',{email,password})
-  if(!auth.access_token && register){status('请在邮箱中验证，再回来登录。跳转本机页面打不开也可返回尝试登录。默认邮件仅支持项目团队邮箱。');return}
+  if(!auth.access_token && register){status('请打开最新的验证邮件，确认邮箱后回到拾忆点「登录并同步」。已确认过邮箱可以直接登录。');return}
   const s=tokens({...active,project},auth)
   s.key=await derive(secret,s.binding)
   const remote=await rpcFor(s)('shiyi_read',{known:-1})
