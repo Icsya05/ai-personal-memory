@@ -1,3 +1,4 @@
+#cloudOpen.syncWarning::after{content:'待同步';display:inline-block;margin-left:6px;padding:2px 6px;border-radius:8px;background:#ffedd0;color:#874317;font-size:11px}
 #cloudPanel{box-sizing:border-box;width:min(430px,94vw);max-height:90vh;max-height:90dvh;margin:auto;padding:22px;border:1px solid #c4d7d0;border-radius:22px;background:#fbfdfb;color:#19352e;box-shadow:0 24px 88px #13372e38;overflow:auto}
 #cloudPanel::backdrop{background:#132c2666}
 #cloudPanel [hidden]{display:none!important}

@@ -105,7 +105,8 @@ async function exchange(s,records,rpc,commit){
     // A record whose owner changed locally must not be published again.
     for(const r of records)if(r.deleted && remote.map.has(r.id))local.map.set(r.id,{id:r.id,deleted:true})
     const next=await merge(local,remote,s.base)
-    if(!rev || !equal(next.hashes,remote.hashes)){
+    const pushed=!rev || !equal(next.hashes,remote.hashes)
+    if(pushed){
       const payload=await crypt(s,rev+1,[...next.map.values()],true)
       const put=await rpc('shiyi_put',{expected:rev,payload})
       if(!put.ok)continue
@@ -113,7 +114,15 @@ async function exchange(s,records,rpc,commit){
       rev=put.rev
     }
     const changes=[...next.map.values()].filter(r=>local.hashes[r.id]!==next.hashes[r.id])
-    if(!await commit(changes))throw Error('同步期间本机有修改，将重新合并。')
+    if(!await commit(changes)){
+      // A successful upload is the common ancestor only for records actually pushed.
+      // Advancing the baseline for uncommitted downloads would undo remote changes.
+      const base={...s.base}
+      if(pushed)for(const [id,hash] of Object.entries(local.hashes)){
+        if(next.hashes[id]===hash)base[id]=hash
+      }
+      return {...s,base,retry:true}
+    }
     return {...s,rev,base:next.hashes,conflicts:(s.conflicts||0)+next.copies.length}
   }
   throw Error('另一台设备正在写入，将自动重试。')
@@ -142,7 +151,12 @@ document.body.append(panel)
 const el=id=>document.getElementById('sync'+id)
 const defaultProject='' // Optional public client configuration for private builds only.
 if(defaultProject)el('Project').value=defaultProject
-const status=msg=>{el('Status').textContent=msg}
+const entry=document.getElementById('cloudOpen')
+function status(msg,warning=false){
+  el('Status').textContent=msg
+  entry.classList.toggle('syncWarning',warning)
+  entry.title=warning?'同步未完成，打开查看原因':msg
+}
 let active={},busy=false,last=0,dirtyTimer
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
@@ -199,11 +213,17 @@ async function sync(){
   const {records,stamp}=await bridge('Read')
   let changed=false
   const next=await exchange(active,records,rpcFor(active),async changes=>{
-    if(!changes.length)return true
     const result=await bridge('Commit',{changes,stamp,generation:active.generation})
-    changed=result.ok
+    changed=result.ok&&changes.length>0
     return result.ok
   })
+  if(next.retry){
+    delete next.retry
+    await save(next)
+    clearTimeout(dirtyTimer)
+    dirtyTimer=setTimeout(wake,1500)
+    throw Error('同步期间本机有修改，将重新合并。')
+  }
   if(next!==active)await save(next)
   if(changed)await (phone?reloadRows():refresh())
   last=Date.now()
@@ -244,20 +264,21 @@ async function perform(fn){
   try{
     const work=async()=>{
       active=await bridge('Session')
-      if(fn===sync&&!active.key)return
-      status('正在连接…')
+      if(fn===sync&&!active.key){status(active.binding?'已退出，记忆仍保存在本机。':'本机模式');return}
+      el('Status').textContent='正在连接…'
       await fn()
     }
     if(navigator.locks)await navigator.locks.request('shiyi-account',work)
     else await work()
   }catch(e){
-    status(e instanceof TypeError||e.name==='AbortError'?'连接失败，本机数据保留。联网后将自动重试。':e.message)
+    const offline=e instanceof TypeError||e.name==='AbortError'
+    status(offline?(active.key?'连接失败，本机数据保留。联网后将自动重试。':'连接失败，请检查网络和项目连接码。'):e.message,!!active.key)
   }finally{
     busy=false;render()
     panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=false)
   }
 }
-document.getElementById('cloudOpen').onclick=()=>{render();panel.showModal()}
+entry.onclick=()=>{render();panel.showModal()}
 el('Close').onclick=()=>panel.close()
 panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false})
 el('SignIn').onclick=()=>perform(()=>login(false))
@@ -266,6 +287,7 @@ el('Now').onclick=()=>perform(sync)
 el('Exit').onclick=()=>perform(logout)
 function wake(){if(!document.hidden&&active.key)perform(sync)}
 addEventListener('online',wake)
+addEventListener('offline',()=>{if(active.key)status('暂时离线，联网后将自动同步。',true)})
 document.addEventListener('visibilitychange',wake)
 addEventListener('shiyi-write',()=>{clearTimeout(dirtyTimer);dirtyTimer=setTimeout(wake,1400)})
 setInterval(()=>{if(Date.now()-last>25000)wake()},30000)

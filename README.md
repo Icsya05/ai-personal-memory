@@ -2,15 +2,21 @@
 
 **让不同的 AI 在你允许的范围内，共用同一份个人记忆。**
 
-[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.4.0/Shiyi-0.4.0-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.4.0/Shiyi-0.4.0-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.4.0)
+[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.5.0/Shiyi-0.5.0-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.5.0/Shiyi-0.5.0-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.5.0)
 
 例如你上次做题只在提示后完成了关键一步。下次换一个 AI，获准连接的助手也能查到这段记录，用你亲手做过的题给提示。你可以随时查看原文、修正记录、删除记忆或撤销授权。
 
 ![拾忆桌面版，图中为虚构示例](docs/workspace.png)
 
+### 可选的账号与同步
+
+本地使用无需注册。Windows 和 Android 可以通过自己的 Supabase 项目同步本人记忆。**公开安装包没有预置公共服务器**。项目管理员先按[部署说明](supabase/README.md)建表，获取项目连接码。桌面点「账号与同步」，手机点「连接 → 账号与同步」。注册并验证邮箱，两端使用同一账号和同一独立同步口令。忘记同步口令无法从云端解密。
+
+开启后，拾忆打开时自动同步，离线修改会在下次联网打开时合并。仅同步本人条目、本人历史和删除标记，包括导入的本人摘要。不会同步他人记录、Notion 原文、模型密钥或设备上的 AI 授权。每个账号密文上限 4 MiB。新装设备请在同步后检查状态和条目。双向删除也会传播，请另外保留备份。
+
 ### 先给记忆库留一份异地副本
 
-v0.4.0 提供本机还原和加密文件备份。无需注册，默认不向网盘发送文件。尚未提供拾忆云账号或跨设备双向同步。
+支持本机还原和加密文件备份，默认不向网盘发送文件。
 
 | 场景 | Windows | Android |
 | --- | --- | --- |
@@ -180,7 +186,7 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 接入 AI 应先查现有记录，为同一项本人偏好复用 `kind=preference`、主题和 `fact_key`。标签描述对象和场景，如 `drink.work.coffee`，不要把喜欢或讨厌写进标签名。不同对象和不同场景应分开保存。未提供标签时仅对少量明确的中文喜好句式做精确对象匹配。带标签与未带标签的记录不会任意合并。语义相似度只参与检索。日期精度为天。
 
-升级时请先退出旧版。已有 MCP 配置的程序路径如包含 `0.3.0` 或 `0.3.1`，请改为 `0.4.0` 并重新加载。Android 请直接覆盖安装。
+升级时请先退出旧版。已有 MCP 配置的程序路径如包含旧版本号，请改为 `0.5.0` 并重新加载。Android 请直接覆盖安装。
 
 ## 明确更新一项个人事实
 

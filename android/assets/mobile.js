@@ -98,7 +98,7 @@ function edit(m){
   el('share').checked=!!editing.share;
   el('shareLine').hidden=mode==='pc';el('delete').hidden=fresh||locked;
   el('save').hidden=locked;el('ask').hidden=fresh;
-  el('noteInfo').textContent=mode==='local'?'手机库独立保存。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
+  el('noteInfo').textContent=mode==='local'?'开启云同步后，本人记录也会同步到同账号设备。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
   el('edit').showModal();
 }
 function showFact(){

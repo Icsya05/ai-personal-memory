@@ -66,6 +66,15 @@ async function main() {
   assert.equal(mobile.filter(r=>!r.deleted&&!r.superseded).length,1)
   const rev=phone.rev
   await sync(phone,mobile);assert.equal(phone.rev,rev)
+  // Edit while the first device is uploading and another device's download is pending.
+  desktop.push(row('同步期间的第一版','d'.repeat(32)))
+  const pending=await c.exchange(pc,desktop,rpc,async()=>false)
+  assert.equal(pending.retry,true)
+  delete pending.retry
+  desktop.at(-1).text='同步期间的第二版'
+  await sync(pending,desktop);await sync(phone,mobile)
+  assert.ok(mobile.some(r=>r.text==='同步期间的第二版' && !r.superseded))
+  assert.ok(!mobile.some(r=>r.text==='同步期间的第一版'))
   await sql.close()
   console.log('PASS PostgreSQL isolation, CAS race, encrypted restore, conflict history, deletion, preferences, idle polling')
 }
