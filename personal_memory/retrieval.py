@@ -1,13 +1,15 @@
 import math
-from .index import required_method_terms, terms
+import re
+from datetime import date
+from .index import required_method_terms, required_text_terms, terms
 
 from .store import Problem, choice, string
 
 
 TASKS = {
     "general": (),
-    "explain": ("skill", "goal"),
-    "plan": ("goal", "skill", "time", "constraint", "decision"),
+    "explain": ("skill", "goal", "background", "exercise", "experience"),
+    "plan": ("goal", "skill", "time", "constraint", "decision", "background", "exercise"),
 }
 STRATEGIES = ("keyword", "semantic", "hybrid")
 
@@ -45,7 +47,8 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
             raise Problem(503, "semantic model returned invalid scores")
 
     query_terms = terms(query)
-    min_terms = required_method_terms(query_terms) if by_method else 2
+    min_terms = required_method_terms(query_terms) if by_method else required_text_terms(query)
+    today = date.today()
     candidates = []
     for row, similarity in zip(eligible, scores):
         if by_method:
@@ -84,6 +87,17 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
         output = dict(row)
         output.pop("topic_match", None)
         output["reason"] = reason
+        if row["kind"] == "exercise":
+            days = (today - date.fromisoformat(row["occurred_on"])).days
+            output["days_ago"] = days
+            stage = re.match(r"^【(独立完成|提示后完成|仍有疑问|看过答案|过程记录)】", row["text"])
+            if stage:
+                output["stage"] = stage[1]
+            # Dated evidence breaks ties only. Never infer mastery from a view.
+            weight = {"独立完成": 3, "提示后完成": 1}.get(output.get("stage"), 0)
+            rank += ((1 + weight) / (1 + max(days, 0)/90),)
+        else:
+            rank += (1.0,)
         candidates.append((rank, output))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
 
@@ -93,6 +107,7 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
         match = next((row for _, row in candidates if row["kind"] == kind), None)
         if match:
             result.append(match)
-    if task == "general" or len(result) < len(kinds):
+    essential = {"explain": ("skill","goal"), "plan": ("goal","skill","time","constraint","decision")}
+    if task == "general" or not set(essential[task]).issubset(row["kind"] for row in result):
         result.extend(row for _, row in candidates if task == "general" or row["kind"] == "unclassified")
     return result[:limit]

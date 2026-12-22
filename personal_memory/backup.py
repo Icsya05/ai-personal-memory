@@ -165,6 +165,7 @@ def apply_snapshot(lib, db, data):
     # Fixed schema and parameterized inserts. The caller owns the rollback boundary.
     if db.execute("SELECT 1 FROM memories WHERE user_id!='local' LIMIT 1").fetchone():
         raise Problem(409, "请使用独立的拾忆桌面数据库。")
+    db.execute("DELETE FROM restore_pending")
     for table in ("memory_terms","memory_readers","memory_vectors","memory_method_vectors",
                   "notion_documents","memories","memory_topic_names","memory_topics"):
         db.execute(f"DELETE FROM {table}")
@@ -183,6 +184,8 @@ def apply_snapshot(lib, db, data):
             db.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join(':'+k for k in row)})", row)
             if table == "memories" and not row["deleted"]:
                 index.project(db, row["id"], "local", row)
+    db.execute("""INSERT INTO restore_pending SELECT id FROM memories
+                  WHERE user_id='local' AND (subject='self' OR deleted=1)""")
 
 
 class Vault:

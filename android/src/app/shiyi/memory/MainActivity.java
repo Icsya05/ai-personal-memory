@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         runOnUiThread(()->{
             if(isDestroyed()||isFinishing())return;
             new AlertDialog.Builder(this).setTitle("恢复 "+preview.count+" 条手机记忆？")
-                .setMessage("将替换当前手机库，恢复的记录默认不分享给 AI。电脑库不受影响。")
+                .setMessage("将替换当前手机库，恢复的记录默认不分享给 AI。再次同步时与云端合并，已删记录用新编号恢复，有冲突的备份版本留在历史。")
                 .setNegativeButton("取消",null).setPositiveButton("确定恢复",(d,i)->pool.execute(()->{
                     try{if(account().has("key"))throw new IOException("请先退出云同步再恢复本机备份");engine.restore(preview);js("tab('local')");notice("手机记忆已恢复");}
                     catch(Exception e){failure(e);}

@@ -2,7 +2,7 @@
 
 **让不同的 AI 在你允许的范围内，共用同一份个人记忆。**
 
-[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.5.0/Shiyi-0.5.0-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.5.0/Shiyi-0.5.0-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.5.0)
+[下载 Windows 安装包](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.5.1/Shiyi-0.5.1-Windows-Setup.exe) · [下载 Android APK](https://github.com/Icsya05/ai-personal-memory/releases/download/v0.5.1/Shiyi-0.5.1-Android.apk) · [版本说明与校验值](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.5.1)
 
 例如你上次做题只在提示后完成了关键一步。下次换一个 AI，获准连接的助手也能查到这段记录，用你亲手做过的题给提示。你可以随时查看原文、修正记录、删除记忆或撤销授权。
 
@@ -13,6 +13,14 @@
 本地使用无需注册。Windows 和 Android 可以通过自己的 Supabase 项目同步本人记忆。**公开安装包没有预置公共服务器**。项目管理员先按[部署说明](supabase/README.md)建表，获取项目连接码。桌面点「账号与同步」，手机点「连接 → 账号与同步」。注册并验证邮箱，两端使用同一账号和同一独立同步口令。忘记同步口令无法从云端解密。
 
 开启后，拾忆打开时自动同步，离线修改会在下次联网打开时合并。仅同步本人条目、本人历史和删除标记，包括导入的本人摘要。不会同步他人记录、Notion 原文、模型密钥或设备上的 AI 授权。每个账号密文上限 4 MiB。新装设备请在同步后检查状态和条目。双向删除也会传播，请另外保留备份。
+
+### 0.5.1 的恢复与检索规则
+
+- 恢复前先导出当前库并退出同步。确认恢复后，本机库会被替换。再次登录同一账号时，云端有而备份中没有的记录会回到本机。备份里的旧删除标记不会清掉云端仍在使用的版本。
+- 如果某条记忆已从云端删除，主动恢复会给它分配新编号。离线旧设备仍遵守原来的删除标记。两边同一编号的内容不同，优先保留云端当前版本，备份版本可在历史里查看。恢复会重新同步本人资料，请先核对备份范围。
+- AI 调用 recall 时，讲解用 task=explain，优先取基础、目标、背景与练习。规划用 task=plan，优先取目标、基础、可用时间和限制。用 search_field=method 可以按抽象步骤另查旧经历。返回的内容供 AI 核对和使用。
+- Windows 和 Android 的 MCP 写入支持在本人 exercise 记录中填写 stage。为了兼容已有备份和同步格式，作答阶段保存在正文前缀中。仅明确标注的记录会返回阶段。日期和独立作答证据用于排序，不代表当前能力。旧记录不会自动补上阶段。
+- 备份文件按平台使用。两个平台之间请通过账号同步。同步仍有 4 MiB 密文上限，建议两端一起升级。
 
 ### 先给记忆库留一份异地副本
 
@@ -186,7 +194,7 @@ Invoke-RestMethod http://127.0.0.1:8765/search -Method Post -Headers $memoryHead
 
 接入 AI 应先查现有记录，为同一项本人偏好复用 `kind=preference`、主题和 `fact_key`。标签描述对象和场景，如 `drink.work.coffee`，不要把喜欢或讨厌写进标签名。不同对象和不同场景应分开保存。未提供标签时仅对少量明确的中文喜好句式做精确对象匹配。带标签与未带标签的记录不会任意合并。语义相似度只参与检索。日期精度为天。
 
-升级时请先退出旧版。已有 MCP 配置的程序路径如包含旧版本号，请改为 `0.5.0` 并重新加载。Android 请直接覆盖安装。
+升级时请先退出旧版。已有 MCP 配置的程序路径如包含旧版本号，请改为 `0.5.1` 并重新加载。Android 请直接覆盖安装。
 
 ## 明确更新一项个人事实
 

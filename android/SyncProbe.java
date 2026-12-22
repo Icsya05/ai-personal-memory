@@ -9,10 +9,19 @@ public class SyncProbe {
         Engine engine=new Engine(new File(args[0]));
         BufferedReader in=new BufferedReader(new InputStreamReader(System.in,"UTF-8"));
         PrintStream out=new PrintStream(System.out,true,"UTF-8");
+        byte[] archive=null;
+        char[] password="only-fake-records".toCharArray();
         String line;
         while((line=in.readLine())!=null){
             JSONObject req=new JSONObject(line);
-            out.println(engine.run(req.getString("op"),req.getJSONObject("args")));
+            String op=req.getString("op");
+            if(op.equals("backup")){
+                archive=engine.exportArchive(password);
+                out.println("{}");
+            }else if(op.equals("restore")){
+                engine.restore(engine.previewArchive(archive,password));
+                out.println("{}");
+            }else out.println(engine.run(op,req.getJSONObject("args")));
         }
     }
 }

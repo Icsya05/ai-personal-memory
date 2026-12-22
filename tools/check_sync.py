@@ -113,6 +113,8 @@ def test(tmp, browser, engine):
             mobile.wait_for_timeout(100)
         assert vault["rev"] == 2
         pull(pc)
+        backup=pc.evaluate("() => api('/backup/export','POST',{password:'only-fake-records'})")
+        backup["password"]="only-fake-records"
         pc.locator("#rows").get_by_text("虚构手机修改",exact=True).first.click()
         pc.click("#remove")
         pc.locator("#editor").wait_for(state="hidden")
@@ -126,7 +128,38 @@ def test(tmp, browser, engine):
         pc.click("#syncClose")
         login(pc)
         assert vault["rev"]==3 and not errors, errors
-        print("PASS Windows -> Android -> automatic phone edit -> Windows -> deletion -> re-login")
+        def logout(page):
+            page.click("#cloudOpen")
+            page.click("#syncExit")
+            page.locator("#syncSignIn").wait_for()
+            page.click("#syncClose")
+
+        def alive():
+            return [r for r in json.loads(handset("cloudRead","{}"))["records"] if not r.get("deleted")]
+
+        logout(pc)
+        pc.evaluate("""async data => {
+            const preview=await api('/backup/preview','POST',data);
+            return api('/backup/restore','POST',{...data,confirm:preview.confirm})
+        }""",backup)
+        login(pc)
+        pull(mobile)
+        assert len(alive())==1 and alive()[0]["text"]=="虚构手机修改"
+        old=alive()[0]["id"]
+        handset("backup","{}")
+        handset("delete",json.dumps(dict(id=old,version=1)))
+        pull(mobile)
+        pull(pc)
+        assert not alive()
+        logout(mobile)
+        handset("restore","{}")
+        login(mobile)
+        pull(pc)
+        pull(mobile)
+        assert len(alive())==1 and alive()[0]["id"]!=old and not alive()[0].get("restoring")
+        assert len(pc.evaluate("async ()=>(await api('/state')).memories"))==1
+        assert vault["rev"]==6 and not errors,errors
+        print("PASS edit, delete, re-login, desktop backup -> phone, second deletion, phone backup -> desktop, stable revision")
     finally:
         browser.close()
         server.shutdown()

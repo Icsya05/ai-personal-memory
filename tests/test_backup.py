@@ -52,6 +52,26 @@ class Backups(unittest.TestCase):
         self.assertEqual(["我不喜欢红茶了"],[r["text"] for r in self.dest.recall(OWNER,dict(query="茶饮"))["evidence"]])
         self.assertFalse(self.dest.recall(OWNER,dict(query="私有资料"))["evidence"])
 
+    def test_recovery_commit_moves_provenance_atomically(self):
+        from personal_memory import cloud
+        old = "a"*32
+        new = "b"*32
+        with self.src.connection(write=True) as db:
+            cloud.apply(self.src, db, dict(NOTE, id=old))
+            db.execute("INSERT INTO notion_documents VALUES(?,?,?,?)",(old,"practice","{}","私有附件"))
+        data = self.export()
+        preview = self.dest.dispatch("POST","/backup/preview",data)
+        self.dest.dispatch("POST","/backup/restore",dict(data,confirm=preview["confirm"]))
+        changes = [dict(id=old, deleted=True),dict(NOTE,id=new,recoveredFrom=old)]
+        with self.assertRaises(Problem), self.dest.connection(write=True) as db:
+            cloud.commit_changes(self.dest,db,changes+[dict(id="bad")])
+        with self.dest.connection(write=True) as db:
+            self.assertTrue(cloud.read(db)["records"][0]["restoring"])
+            cloud.commit_changes(self.dest,db,changes)
+            self.assertEqual(new,db.execute("SELECT memory_id FROM notion_documents").fetchone()[0])
+            self.assertFalse(any("restoring" in r for r in cloud.read(db)["records"]))
+        self.assertEqual([new],[r["id"] for r in self.dest.recall(OWNER,dict(query="饮品"))["evidence"]])
+
     def test_password_damage_and_stale_preview_are_safe(self):
         self.src.dispatch("POST","/memories",NOTE)
         data=self.export()
