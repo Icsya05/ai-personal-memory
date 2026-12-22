@@ -22,7 +22,8 @@ def make_bridge(library, token):
     def recall(query: str, topic: str | None = None, limit: int = 6,
                search_field: Literal["text", "method"] = "text",
                task: Literal["general", "explain", "plan"] = "general") -> dict:
-        """检索有效的本人记录，有本地模型时自动使用混合检索。跨场景找做法可用 method。返回候选原文、来源和命中原因。"""
+        """讲解用 task=explain 查基础、目标和作答，规划用 plan 查限制和时间。
+        跨场景迁移时另用 search_field=method 查抽象步骤。练习阶段只证明当时表现。"""
         client = library.authorize(token)
         data = dict(query=query, limit=limit, search_field=search_field, task=task)
         if topic is not None:
@@ -49,8 +50,10 @@ def make_bridge(library, token):
                      kind: Literal["skill", "goal", "time", "constraint", "experience", "decision",
                                    "preference", "exercise", "task", "background", "unclassified"] = "unclassified",
                      method: str | None = None, valid_until: str | None = None,
-                     fact_key: str | None = None, replaces: dict | None = None) -> dict:
+                     fact_key: str | None = None, replaces: dict | None = None,
+                     stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None = None) -> dict:
             """保存有依据的原话。source_id 每条唯一，重试复用。日期 YYYY-MM-DD。区分本人、他人和助手。
+            练习用 exercise，可填真实作答阶段 stage 和迁移做法 method，不能把助手解答当作独立完成。
             本人偏好用 preference。先查已有记录，沿用同一主题和具体 fact_key，如 drink.coffee，喜恶变化不要换标签。
             每项偏好单独保存。用原话的发生日期，补录时不能使用今天。长期变化自动更新，临时变化填 valid_until，
             一次性要求存 experience，给别人买用 other，模糊猜测不写。按场景区分标签，如 drink.work.coffee。
@@ -58,6 +61,10 @@ def make_bridge(library, token):
             client = library.authorize(token)
             if client["role"] != "writer":
                 raise ValueError("Write access required")
+            if stage:
+                if kind != "exercise" or subject != "self" or not text.strip() or text.lstrip().startswith("【"):
+                    raise ValueError("请将本人练习的阶段与证据分开填写")
+                text = f"【{stage}】{text.strip()}"
             data = dict(source_id=source_id, text=text, topic=topic, occurred_on=occurred_on,
                         subject=subject, kind=kind, method=method, valid_until=valid_until, fact_key=fact_key)
             if replaces is not None:

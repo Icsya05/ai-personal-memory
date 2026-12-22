@@ -51,6 +51,22 @@ public class Smoke {
     prefs.run("save",ice);
     prefs.run("save",ice.put("text","这周不加冰").put("valid_until","2099-04-30"));
     assert !prefs.rpc(lookup).toString().contains("平时要冰");
+    Engine study=new Engine(new File(a[0],"study.json"));
+    study.run("start",Engine.obj("write",true));
+    try{
+      JSONObject exercise=Engine.obj("topic","数学","text","完成了一次配方","kind","exercise","subject","self",
+          "source_id","exercise-1","occurred_on","2025-01-01","method","补全平方后消元","stage","提示后完成");
+      study.rpc(Engine.obj("method","tools/call","params",Engine.obj("name","remember","arguments",exercise)));
+      JSONObject find=Engine.obj("method","tools/call","params",Engine.obj("name","recall",
+          "arguments",Engine.obj("query","消元","search_field","method")));
+      String result=study.rpc(find).toString();
+      assert result.contains("补全平方")&&result.contains("提示后完成")&&result.contains("days_ago");
+      study.run("save",Engine.obj("topic","数学","text","参加竞赛","kind","goal","share",true));
+      for(int i=0;i<8;i++)
+        study.run("save",Engine.obj("topic","数学","text","练习"+i,"kind","exercise","share",true));
+      find.getJSONObject("params").put("arguments",Engine.obj("query","数学","task","plan"));
+      assert study.rpc(find).toString().contains("参加竞赛");
+    }finally{study.destroy();}
     char[] pass="白云与森林 mobile test".toCharArray();
     byte[] backup=prefs.exportArchive(pass);
     assert !new String(backup,StandardCharsets.UTF_8).contains("平时要冰");

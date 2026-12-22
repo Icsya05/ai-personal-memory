@@ -67,7 +67,7 @@ function render(){
   if(!hasHistory)showingHistory=false;
   el('history').hidden=!hasHistory;
   el('history').textContent=showingHistory?'返回当前记忆':'查看历史';
-  const visible=records.filter(m=>historical(m)===showingHistory&&(!filter||m.kind===filter)&&(mode==='pc'||(m.topic+' '+m.text).toLowerCase().includes(q)));
+  const visible=records.filter(m=>historical(m)===showingHistory&&(!filter||m.kind===filter)&&(mode==='pc'||(m.topic+' '+m.text+' '+(m.method||'')).toLowerCase().includes(q)));
   el('count').textContent=visible.length+' 条记录';
   el('new').hidden=showingHistory||(mode==='pc'&&role!=='writer');
   const filters=el('filters'),list=el('rows');clear(filters);clear(list);
@@ -90,7 +90,7 @@ function edit(m){
   const fresh=!m;editing=m||{kind:filter||'unclassified',occurred_on:today(),source_id:'phone-'+Date.now()};
   const locked=mode==='pc'&&!fresh;
   el('editTitle').textContent=fresh?'新建记忆':locked?'电脑记忆':'编辑记忆';
-  for(const [id,k] of Object.entries({topic:'topic',text:'text',kind:'kind',date:'occurred_on',until:'valid_until'})){
+  for(const [id,k] of Object.entries({topic:'topic',text:'text',method:'method',kind:'kind',date:'occurred_on',until:'valid_until'})){
     el(id).value=editing[k]||'';el(id).disabled=locked;
   }
   el('fact').value=editing.fact_key||'';el('fact').disabled=locked;
@@ -109,8 +109,12 @@ press('history',()=>{showingHistory=!showingHistory;filter='';render()});
 function payload(){
   const o={topic:el('topic').value.trim(),text:el('text').value.trim(),kind:el('kind').value,occurred_on:el('date').value,subject:'self'};
   if(!o.topic||!o.text||!o.occurred_on)throw Error('请填好主题、内容和日期');
+  const method=el('method').value.trim();
+  if(method&&(method!==editing.method||o.text===editing.text))o.method=method;
+  else if(editing.id&&mode==='local')o.method='';
   if(el('until').value)o.valid_until=el('until').value;
   if(o.kind==='preference'&&el('fact').value.trim())o.fact_key=el('fact').value.trim();
+  if(o.kind!=='preference'&&editing.kind===o.kind&&editing.fact_key)o.fact_key=editing.fact_key;
   return o;
 }
 for(const [k,name] of Object.entries(types))el('kind').add(new Option(name,k));

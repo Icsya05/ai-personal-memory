@@ -372,6 +372,8 @@ class Store:
     def indexed_records(self, client, topic, query, kinds, limit, strategy, threshold, *, topic_id=None,
                         search_field="text"):
         today = date.today().isoformat()
+        # Leave room for evidence ranking even for a one-result request.
+        limit = max(limit, 20)
         vectors = {}
         query_vector = self.vectorizer.embed_query(query) if strategy != "keyword" else None
         with self.connection() as db:

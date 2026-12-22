@@ -30,7 +30,7 @@
 <button id="stop">停止并撤销</button></div>
 <p>请保持拾忆在后台运行。系统结束进程或重新启动后，需要更新地址和令牌。</p></article>
 <article><h3>ChatGPT 与模型 API</h3><p>打开一条记忆，点「交给 AI」。你可以分享给 ChatGPT，或用自己的 API 密钥发给 GPT 或 DeepSeek。每次只发送你预览的这一条和问题。密钥不写入记忆库。</p></article>
-<article><h3>关于拾忆 · 0.5.0</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
+<article><h3>关于拾忆 · 0.5.1</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -238,6 +238,7 @@
 <label>主题<input id="topic" maxlength="150"></label>
 <label>内容<textarea id="text" rows="6" maxlength="8000"></textarea></label>
 <div class="line"><label>分类<select id="kind"></select></label><label>发生日期<input id="date" type="date"></label></div>
+<label>做法线索（可选）<input id="method" maxlength="300" placeholder="例如逐项计数，只保留汇总"></label>
 <label>有效至（可选）<input id="until" type="date"></label>
 <label id="factLine">偏好标签（可选）<input id="fact" maxlength="80" placeholder="例如 drink.coffee"></label>
 <p id="factHint">简单喜好会自动匹配。复杂偏好沿用同一主题和标签，临时要求请填写有效期。</p>

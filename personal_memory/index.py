@@ -19,6 +19,11 @@ def terms(text):
     return {part[i:i+2] for part in pieces for i in range(max(1, len(part)-1))}
 
 
+def required_text_terms(query):
+    # One complete two-character word is useful. A lone fragment of a long query isn't.
+    return 1 if re.fullmatch(r"[\u3400-\u9fff]{2}", query.strip()) else 2
+
+
 def required_method_terms(query_terms):
     return 1 if len(query_terms) == 1 else 2
 
@@ -70,7 +75,7 @@ def project(db, item_id, user, data, replace=False):
 
 
 def scope(client, day, topic, topic_id=None):
-    conditions = ["m.user_id=:user", "m.deleted=0", "m.subject='self'", "m.superseded_by IS NULL",
+    conditions = ["m.user_id=:user", "m.deleted=0", "m.occurred_on<=:day", "m.subject='self'", "m.superseded_by IS NULL",
                   "(m.valid_until IS NULL OR m.valid_until>=:day)"]
     params = {"user": client["user"], "day": day}
     # This scope only applies to indexed searches for current self evidence.
@@ -126,7 +131,7 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
     prefix = METHOD_TERM_PREFIX if search_field == "method" else ""
     query_terms = terms(query)
     db.executemany("INSERT INTO search_tokens VALUES (?)", ((prefix + term,) for term in query_terms))
-    params.update(query=query.casefold(), limit=limit)
+    params.update(query=query.casefold(), limit=limit, min_text=required_text_terms(query))
     if kinds:
         predicate += f" AND m.kind IN ({listed_values(params, 'need', (*kinds, 'unclassified'))})"
     partition = "PARTITION BY kind" if kinds else ""
@@ -140,7 +145,7 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
     elif topic is None and topic_id is None:
         candidates = f"""
             named_topics AS ({NAMED_TOPICS}), candidates AS (
-                SELECT memory_id, 0 AS exact FROM hits WHERE score>=2
+                SELECT memory_id, 0 AS exact FROM hits WHERE score>=:min_text
                 UNION ALL
                 SELECT m.id, 1 FROM named_topics n CROSS JOIN memories m
                 WHERE m.user_id=:user AND m.topic_id=n.topic_id AND m.deleted=0
