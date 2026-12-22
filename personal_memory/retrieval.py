@@ -2,6 +2,7 @@ import math
 import re
 from datetime import date
 from .context import patterns
+from .transfer import GUIDE
 from .index import required_method_terms, required_text_terms, terms
 
 from .store import Problem, choice, string
@@ -56,6 +57,8 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
         if by_method:
             same_topic = False
             shared = sorted(actions & patterns(row["method"]))
+            if query.strip() in GUIDE and not shared:
+                continue
             keyword_score = len(terms(row["method"]) & query_terms)
             if shared:
                 keyword_score += 12

@@ -42,6 +42,34 @@ class ContextTests(TestCase):
         self.assertFalse(self.find("分段过渡",task="analogy",topic="借阅室"))
         self.assertEqual("山路标记",self.find("统计各字母出现的次数")[0]["topic"])
 
+    def test_named_method_is_exact_in_both_directions(self):
+        from personal_memory.transfer import GUIDE
+        from personal_memory.context import patterns, RULES
+        self.assertEqual(set(GUIDE), {label for label,_,_ in RULES})
+        for label in GUIDE:
+            self.assertEqual({label}, patterns(label))
+        good=self.save("换机之前留了通讯录副本",method="先备份，出错可恢复")
+        self.save("只有版本号相近",method="保护网络，记录版本")
+        self.save("私有",method="保护可回退版本",readers=[])
+        hits=self.find("改配置",task="analogy",method="保护可回退版本")
+        self.assertEqual([good["id"]],[r["id"] for r in hits])
+        self.assertEqual(["保护可回退版本"],hits[0]["patterns"])
+        old=self.save("对账",method="对照核验")
+        with self.lib.connection(write=True) as db:
+            db.execute("DELETE FROM method_patterns_v1")
+            db.execute("DELETE FROM memory_terms WHERE term LIKE 'pattern:%'")
+        self.lib=Library(self.lib.path)
+        self.assertEqual(old["id"],self.find("两份清单交叉核对",task="analogy")[0]["id"])
+
+    def test_conflicting_hint_abstains_and_question_is_not_proof(self):
+        self.save("以前用过小样",method="先试后推广")
+        q="合同周二到期，怎么倒排每天的任务？"
+        self.save("当时只问了问题",method=q)
+        self.assertFalse(self.find(q,task="analogy",method="先试后推广"))
+        self.assertFalse(self.find(q,task="analogy"))
+        good=self.save("组织活动按结束时间倒排",method="逆向推导")
+        self.assertEqual([good["id"]],[r["id"] for r in self.find(q,task="analogy")])
+
     def test_duplicate_channels_keep_method_reason(self):
         self.save("我整理过库存和编号",topic="仓库",method="小范围试点，再推广")
         self.save("采购也谈过试点和推广",topic="采购")

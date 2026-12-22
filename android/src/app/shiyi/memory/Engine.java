@@ -191,12 +191,26 @@ final class Engine {
     }
     private final List<String> labels=new ArrayList<>();
     private final List<java.util.regex.Pattern[]> rules=new ArrayList<>();
-    void loadRules(InputStream in)throws Exception{
+    String guide="跨领域类比时提炼做法",conflict;
+    private JSONArray questions=new JSONArray();
+    private static String readConfig(InputStream in)throws Exception{
         ByteArrayOutputStream body=new ByteArrayOutputStream();
         byte[] buf=new byte[4096];
         int n;
         while((n=in.read(buf))!=-1)body.write(buf,0,n);
-        JSONArray list=new JSONArray(body.toString("UTF-8"));
+        return body.toString("UTF-8");
+    }
+    void loadTransfer(InputStream in)throws Exception{
+        JSONObject config=new JSONObject(readConfig(in)),methods=config.getJSONObject("guide");
+        questions=config.getJSONArray("questions");
+        conflict=config.getString("conflict");
+        StringBuilder prompt=new StringBuilder(config.getString("intro"));
+        for(String label:new LinkedHashSet<>(labels))
+            prompt.append("\n").append(label).append(" — ").append(methods.getString(label));
+        guide=prompt.toString();
+    }
+    void loadRules(InputStream in)throws Exception{
+        JSONArray list=new JSONArray(readConfig(in));
         for(int i=0;i<list.length();i++){
             JSONArray rule=list.getJSONArray(i);
             labels.add(rule.getString(0));
@@ -206,6 +220,10 @@ final class Engine {
     }
     Set<String> concepts(String text){
         Set<String> found=new LinkedHashSet<>();
+        if(labels.contains(text.trim())){
+            found.add(text.trim());
+            return found;
+        }
         if(!text.isEmpty())for(int i=0;i<rules.size();i++){
             java.util.regex.Pattern[] rule=rules.get(i);
             if(rule[0].matcher(text).find()&&rule[1].matcher(text).find())found.add(labels.get(i));
@@ -277,6 +295,7 @@ final class Engine {
             allowed.add(m);
             Set<String> shared=ideas.isEmpty()?new HashSet<>():concepts(m.optString("method"));
             shared.retainAll(ideas);
+            if(byMethod&&labels.contains(term)&&shared.isEmpty())continue;
             String topic=m.getString("topic").toLowerCase(Locale.ROOT);
             String hay=(byMethod?m.optString("method"):topic+" "+m.getString("text")).toLowerCase(Locale.ROOT);
             int hits=0;
@@ -552,12 +571,12 @@ final class Engine {
     static JSONObject tool(JSONObject result,boolean error)throws Exception{
         return obj("isError",error,"content",new JSONArray().put(obj("type","text","text",result.toString())));
     }
-    static JSONObject schema(String name,String description,String... keys)throws Exception{
+    JSONObject schema(String name,String description,String... keys)throws Exception{
         JSONObject properties=new JSONObject();
         for(String k:keys)properties.put(k,obj("type","string"));
         if(name.equals("recall")){
             properties.put("task",obj("type","string","enum",new JSONArray(Arrays.asList("general","plan","explain","analogy"))));
-            properties.put("method",obj("type","string","description","跨领域类比时提炼做法"));
+            properties.put("method",obj("type","string","description",guide));
             properties.put("search_field",obj("type","string","enum",new JSONArray(Arrays.asList("text","method"))));
         }
         if(name.equals("remember")){
@@ -592,6 +611,17 @@ final class Engine {
                     String cue=a.has("method")?text(a,"method",300):null;
                     if(cue!=null)request.put("method",cue);
                     if(desktop)return tool(remote(pairing,"/search",request),false);
+                    if("analogy".equals(task)&&(cue==null||labels.contains(cue))){
+                        Set<String> direct=concepts(q);
+                        for(int i=0;i<questions.length();i++){
+                            JSONArray rule=questions.getJSONArray(i);
+                            if(java.util.regex.Pattern.compile(rule.getString(1)).matcher(q).find()&&
+                               java.util.regex.Pattern.compile(rule.getString(2)).matcher(q).find())direct.add(rule.getString(0));
+                        }
+                        if(cue!=null&&!direct.isEmpty()&&!direct.contains(cue))
+                            return tool(obj("evidence",new JSONArray(),"recall_hint",conflict),false);
+                        if(cue==null&&direct.size()==1)cue=direct.iterator().next();
+                    }
                     boolean byMethod="method".equals(field)||"analogy".equals(task);
                     JSONArray hits=local(byMethod&&cue!=null?cue:q,task,byMethod);
                     if(!byMethod&&cue!=null){

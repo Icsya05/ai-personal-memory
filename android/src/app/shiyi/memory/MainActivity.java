@@ -23,9 +23,10 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        try(InputStream rules=getAssets().open("methods.json")){
+        try(InputStream rules=getAssets().open("methods.json"); InputStream guide=getAssets().open("transfer.json")){
             engine=new Engine(new File(getFilesDir(),"memories.json"));
             engine.loadRules(rules);
+            engine.loadTransfer(guide);
         }
         catch(Exception e){Toast.makeText(this,"本机库无法读取，已停止写入",Toast.LENGTH_LONG).show();finish();return;}
         history=new LocalHistory(getFilesDir());

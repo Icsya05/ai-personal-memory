@@ -70,6 +70,19 @@ public class Smoke {
       study.run("save",Engine.obj("topic","出游","text","准备本地地图","method","断网时切换到离线副本","share",true));
       find.getJSONObject("params").put("arguments",Engine.obj("query","现场演示","task","analogy","method","掉线时使用备用材料"));
       assert study.rpc(find).toString().contains("本地地图");
+      try(InputStream in=new FileInputStream("personal_memory/web/transfer.json")){study.loadTransfer(in);}
+      assert study.guide.contains("主通道");
+      study.run("save",Engine.obj("topic","换机","text","留好通讯录","method","先备份，出错就恢复","share",true));
+      study.run("save",Engine.obj("topic","游戏","text","干扰记录","method","保护设备，更新版本","share",true));
+      JSONObject args1=Engine.obj("query","调色","task","analogy","method","保护可回退版本");
+      find.getJSONObject("params").put("arguments",args1);
+      String actual=study.rpc(find).toString();
+      assert actual.contains("留好通讯录")&&!actual.contains("干扰记录");
+      args1.put("query","合同到期，怎么倒排工期？");
+      assert study.rpc(find).toString().contains("recall_hint");
+      args1.remove("method");
+      args1.put("query","误删的设置能恢复吗？");
+      assert study.rpc(find).toString().contains("留好通讯录");
       for(String goal:new String[]{"学素描","学油画"})
           study.run("save",Engine.obj("topic","艺术","kind","goal","text",goal,"fact_key","profile.target","share",true));
       for(String stage:new String[]{"独立完成","看过答案"})

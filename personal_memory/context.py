@@ -3,6 +3,7 @@ import json
 import re
 from datetime import date
 from pathlib import Path
+from .transfer import GUIDE, QUESTIONS
 
 RULES = [(label, re.compile(a), re.compile(b)) for label,a,b in
          json.loads(Path(__file__).with_name("web").joinpath("methods.json").read_text(encoding="utf8"))]
@@ -13,7 +14,14 @@ FACETS = ("skill","goal","time","constraint","background","decision")
 def patterns(text):
     if not text:
         return set()
+    if text.strip() in GUIDE:
+        return {text.strip()}
     return {name for name,a,b in RULES if a.search(text) and b.search(text)}
+
+
+def question_patterns(text):
+    # A problem can suggest an approach. It is never evidence of using it.
+    return patterns(text) | {name for name,a,b in QUESTIONS if a.search(text) and b.search(text)}
 
 
 def summary(rows, today):
