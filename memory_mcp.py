@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 
 from personal_memory.coverage import coverage, requirements_for
 from personal_memory.workspace import Library
+from personal_memory.transfer import INSTRUCTION
 
 
 def make_bridge(library, token):
@@ -18,14 +19,14 @@ def make_bridge(library, token):
         "只在用户授权范围内记下有价值的事实，保留原话和来源。不要保存密码、令牌或自己的猜测。"))
     read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
-    @mcp.tool(annotations=read)
+    @mcp.tool(annotations=read, description=(
+        "讲解用 task=explain 查基础、目标和作答，规划用 plan 查限制和时间。讲解也可附带 method。"
+        "practice 是实际练习汇总，needs_review 提示需要核实，不能推断独立掌握。"
+        "需要类比时主动检索，无需问用户。其他明确的做法可用自由短句查。"+INSTRUCTION))
     def recall(query: str, topic: str | None = None, limit: int = 6,
                search_field: Literal["text", "method"] = "text",
                task: Literal["general", "explain", "plan", "analogy"] = "general",
                method: str | None = None) -> dict:
-        """讲解用 task=explain 查基础、目标和作答，规划用 plan 查限制和时间。
-        需要类比时主动使用 task=analogy，method 由你提炼去掉题面后的动作和约束，无需问用户。讲解也可附带 method。
-        practice 是实际练习汇总，needs_review 提示需要核实，不能推断独立掌握。"""
         client = library.authorize(token)
         data = dict(query=query, limit=limit, search_field=search_field, task=task)
         if method is not None:

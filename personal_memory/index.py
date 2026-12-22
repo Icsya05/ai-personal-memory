@@ -38,9 +38,10 @@ def method_terms(method):
 def upgrade_methods(db):
     db.execute("""CREATE INDEX IF NOT EXISTS profile_lookup ON memories
                   (user_id,topic_id,kind,fact_key,occurred_on) WHERE deleted=0""")
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='method_patterns_v1'").fetchone():
+    db.execute("CREATE TABLE IF NOT EXISTS method_patterns_v1 (version INTEGER PRIMARY KEY)")
+    # Claim the upgrade in the same transaction as its projections.
+    if not db.execute("INSERT OR IGNORE INTO method_patterns_v1 VALUES (2)").rowcount:
         return
-    db.execute("CREATE TABLE method_patterns_v1 (version INTEGER PRIMARY KEY)")
     for row in db.execute("SELECT user_id,id,method FROM memories WHERE deleted=0 AND subject='self' AND method IS NOT NULL"):
         db.executemany("INSERT OR IGNORE INTO memory_terms VALUES (?,?,?,?)",
                        ((row["user_id"],"pattern:"+label,row["id"],4) for label in context.patterns(row["method"])))
@@ -150,7 +151,11 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
     db.execute("CREATE TEMP TABLE search_tokens(term TEXT PRIMARY KEY)")
     prefix = METHOD_TERM_PREFIX if search_field == "method" else ""
     query_terms = terms(query)
-    tokens = method_terms(query) if prefix else query_terms
+    if prefix and query.strip() in context.GUIDE:
+        # Only matching procedures may use up the candidate budget.
+        tokens = ["pattern:" + query.strip()]
+    else:
+        tokens = method_terms(query) if prefix else query_terms
     db.executemany("INSERT INTO search_tokens VALUES (?)", ((term,) for term in tokens))
     params.update(query=query.casefold(), limit=limit, min_text=required_text_terms(query))
     if kinds:

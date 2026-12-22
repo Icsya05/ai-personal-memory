@@ -96,19 +96,29 @@ class Library(Store):
             data.update(task="general",search_field="method")
         data, topic_id = self.query_topic(data, client)
         query, topic, task, _, limit, field = options(data)
+        if analogy and (not cue or cue in context.GUIDE):
+            direct = context.question_patterns(query)
+            if cue and direct and cue not in direct:
+                from .transfer import CONFLICT
+                return {"evidence": [], "strategy": "keyword", "recall_hint": CONFLICT}
+            if not cue and len(direct) == 1:
+                cue = next(iter(direct))
         if field=="method" and cue:
             query=data["query"]=cue
         with self.search_lock:
-            self.prepare_model()
-            strategy = "hybrid" if self.vectorizer is not None else "keyword"
-            if self.vectorizer is not None:
+            named_method = field == "method" and query.strip() in context.GUIDE
+            if not named_method:
+                self.prepare_model()
+            strategy = "hybrid" if not named_method and self.vectorizer is not None else "keyword"
+            if strategy == "hybrid":
                 # Edits by separate UI/MCP processes may have invalidated stored vectors.
                 with self.connection(write=True) as db:
                     index.backfill_vectors(db, self.vectorizer)
             def find(request, purpose, channel):
-                rows, scores = self.indexed_records(client,topic,request,TASKS[purpose],limit,strategy,
+                mode = "keyword" if channel == "method" and request.strip() in context.GUIDE else strategy
+                rows, scores = self.indexed_records(client,topic,request,TASKS[purpose],limit,mode,
                                                     0.87,topic_id=topic_id,search_field=channel)
-                config=dict(data,strategy=strategy,query=request,task=purpose,search_field=channel)
+                config=dict(data,strategy=mode,query=request,task=purpose,search_field=channel)
                 return search(rows,config,vector_scores=scores)
 
             result=find(query,task,field)

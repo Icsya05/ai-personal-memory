@@ -27,7 +27,7 @@ def build(args, work):
         "--release","--output",work,"app.jar",args.zxing)
     run(bt/"aapt2","compile","--dir",root/"res","-o","res.zip")
     shutil.copytree(root/"assets",work/"assets")
-    for name in ("cloud.js","cloud.css","methods.json"):
+    for name in ("cloud.js","cloud.css","methods.json","transfer.json"):
         shutil.copyfile(root.parent/"personal_memory"/"web"/name,work/"assets"/name)
     run(bt/"aapt2","link","-I",sdk,"--manifest",root/"AndroidManifest.xml","-A",work/"assets",
         "-o","app.apk","res.zip")
