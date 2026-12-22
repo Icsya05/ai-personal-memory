@@ -8,6 +8,7 @@ from .store import Problem, now
 
 def read(db):
     stamp = db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]
+    pending = {r[0] for r in db.execute("SELECT id FROM restore_pending")}
     records = []
     for row in db.execute("""SELECT id,deleted,subject,topic,text,method,kind,fact_key,occurred_on,
                             valid_until,superseded_by FROM memories WHERE user_id='local' ORDER BY rowid"""):
@@ -18,7 +19,28 @@ def read(db):
             item = dict(row)
             item["superseded"] = bool(item.pop("superseded_by"))
             records.append(item)
+        if row["id"] in pending:
+            records[-1]["restoring"] = True
     return dict(stamp=stamp, records=records)
+
+
+def commit_changes(lib, db, changes):
+    # Move local provenance, original documents and derived indexes together.
+    for change in changes:
+        old = change.get("recoveredFrom")
+        if not old:
+            continue
+        new = change["id"]
+        moved = db.execute("""UPDATE memories SET id=? WHERE id=? AND subject='self'
+                              AND deleted=0 AND id IN (SELECT id FROM restore_pending)""", (new,old))
+        if moved.rowcount != 1:
+            raise Problem(409, "恢复状态已变更")
+        for table in ("notion_documents","memory_terms","memory_readers","memory_vectors","memory_method_vectors"):
+            db.execute(f"UPDATE {table} SET memory_id=? WHERE memory_id=?", (new,old))
+        db.execute("UPDATE memories SET superseded_by=? WHERE superseded_by=?", (new,old))
+    for change in changes:
+        apply(lib, db, change)
+    db.execute("DELETE FROM restore_pending")
 
 
 def apply(lib, db, m):
@@ -31,7 +53,7 @@ def apply(lib, db, m):
     if m.get("deleted") is True:
         if not old:
             db.execute("""INSERT INTO memories(id,user_id,app,source_id,readers,deleted,updated_at)
-                          VALUES (?,'local','cloud',?,'[]',1,?)""",(key,key,now()))
+                          VALUES (?,'local','cloud','deleted:'||?,'[]',1,?)""",(key,key,now()))
         if old and not old["deleted"] and old["subject"] == "self":
             db.execute("""UPDATE memories SET deleted=1,text=NULL,method=NULL,topic=NULL,subject=NULL,
                 kind=NULL,fact_key=NULL,preference_key=NULL,topic_key=NULL,topic_id=NULL,readers='[]',
@@ -40,6 +62,9 @@ def apply(lib, db, m):
             index.clear_projection(db,key)
             index.update_vector(db,key,old,None)
         return
+    if old and old["deleted"] and db.execute("SELECT 1 FROM restore_pending WHERE id=?", (key,)).fetchone():
+        db.execute("DELETE FROM memories WHERE id=?", (key,))
+        old = None
     if old and (old["deleted"] or old["subject"] != "self"):
         raise Problem(409, "本机已删除或移出本人范围的记录不能被覆盖")
     data = {k:m[k] for k in ("text","topic","kind","occurred_on")}
@@ -89,7 +114,6 @@ def dispatch(lib, verb, path, body):
             with lib.connection(write=True) as db:
                 if db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0] != body["stamp"]:
                     return {"ok":False}
-                for change in body["changes"]:
-                    apply(lib, db, change)
+                commit_changes(lib, db, body["changes"])
             return {"ok":True}
     raise Problem(404, "接口不存在")

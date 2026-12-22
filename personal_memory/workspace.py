@@ -54,6 +54,13 @@ class Library(Store):
 
             db.execute("CREATE TABLE IF NOT EXISTS vault_revision (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)")
             db.execute("INSERT OR IGNORE INTO vault_revision VALUES (1,0)")
+            db.execute("CREATE TABLE IF NOT EXISTS restore_pending (id TEXT PRIMARY KEY)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS restore_self AFTER UPDATE OF subject ON memories
+                WHEN NEW.subject='self' AND OLD.subject!='self' AND NEW.user_id='local'
+                BEGIN INSERT OR IGNORE INTO restore_pending VALUES (NEW.id); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS cancel_restore AFTER UPDATE OF deleted,subject ON memories
+                WHEN NEW.deleted=1 OR NEW.subject!='self'
+                BEGIN DELETE FROM restore_pending WHERE id=NEW.id; END""")
             for table in backup.TABLES:
                 for op in ("INSERT","UPDATE","DELETE"):
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS vault_{table}_{op} AFTER {op} ON {table}

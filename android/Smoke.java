@@ -65,6 +65,17 @@ public class Smoke {
     copy.restore(copy.previewArchive(backup,pass));
     assert copy.run("list",new JSONObject()).getJSONArray("memories").length()==5;
     assert !copy.rpc(lookup).toString().contains("红茶");
+    JSONObject state=copy.run("cloudRead",new JSONObject());
+    JSONObject live=state.getJSONArray("records").getJSONObject(0);
+    assert live.getBoolean("restoring");
+    String oldId=live.getString("id"), newId=Engine.rnd();
+    JSONArray changes=new JSONArray().put(Engine.obj("id",oldId,"deleted",true))
+        .put(live.put("id",newId).put("recoveredFrom",oldId));
+    assert !copy.run("cloudCommit",Engine.obj("stamp","obsolete","changes",changes)).getBoolean("ok");
+    assert copy.run("cloudCommit",Engine.obj("stamp",state.getString("stamp"),"changes",changes)).getBoolean("ok");
+    JSONObject after=copy.run("cloudRead",new JSONObject());
+    assert !after.toString().contains("restoring")&&after.toString().contains(newId);
+    assert copy.run("list",new JSONObject()).getJSONArray("memories").length()==5;
     backup[50]^=1;
     try{copy.previewArchive(backup,pass);assert false;}catch(IOException expected){}
     copy.destroy();

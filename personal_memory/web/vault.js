@@ -92,7 +92,7 @@
     const result=await api('/backup/preview','POST',await input());
     if(request!==turn)return;
     $('#backupSummary').textContent=result.count+' 条记忆 · '+result.documents+' 份来源资料';
-    $('#backupBefore').textContent='确认后将替换本机的 '+result.before+' 条记忆，含历史记录。';
+    $('#backupBefore').textContent='确认后将替换本机的 '+result.before+' 条记忆，含历史记录。再次开启同步时会与云端合并，已删记录用新编号恢复，同一记录有不同内容时备份版本留在历史。';
     proof=result.confirm;
     $('#readyBackup').hidden=false;$('#readyBackup').scrollIntoView({block:'nearest'});
   });

@@ -90,6 +90,7 @@ final class Engine {
     synchronized void restore(Preview preview)throws Exception{
         if(preview.baseline!=rows||listener!=null)
             throw new IOException("记忆或连接状态已变化，请重新预览");
+        for(int i=0;i<preview.pending.length();i++)preview.pending.getJSONObject(i).put("restoring",true);
         commit(preview.pending);
     }
     static final java.util.regex.Pattern SIMPLE=java.util.regex.Pattern.compile(
@@ -148,6 +149,7 @@ final class Engine {
                  "source_id",item==null?source:item.optString("source_id"),
                  "fingerprint",item==null?(ai?fingerprint(input):""):item.optString("fingerprint"));
         }
+        if(item!=null&&!delete&&item.optBoolean("restoring"))row.put("restoring",true);
         if(item!=null&&item.optBoolean("superseded")&&!delete)row.put("superseded",true);
         if(item!=null&&!delete&&item.has("method"))row.put("method",item.getString("method"));
         String key=preference(row);
@@ -227,6 +229,7 @@ final class Engine {
             if(m.optBoolean("deleted"))clean.put("deleted",true);
             else for(String k:new String[]{"text","topic","kind","method","occurred_on","valid_until","fact_key","superseded"})
                 if(m.has(k))clean.put(k,m.get(k));
+            if(m.optBoolean("restoring"))clean.put("restoring",true);
             out.put(clean);
         }
         return obj("stamp",stamp(),"records",out);
@@ -238,6 +241,15 @@ final class Engine {
             JSONObject row=rows.getJSONObject(i);original.put(row.getString("id"),row);
         }
         JSONArray changes=input.getJSONArray("changes"), next=new JSONArray();
+        boolean pending=false;
+        for(JSONObject row:original.values())if(row.optBoolean("restoring"))pending=true;
+        for(int i=0;i<changes.length();i++){
+            JSONObject m=changes.getJSONObject(i);
+            if(!m.has("recoveredFrom"))continue;
+            JSONObject old=original.remove(m.getString("recoveredFrom"));
+            if(old==null||!old.optBoolean("restoring")||old.optBoolean("deleted")
+               ||original.put(m.getString("id"),old)!=null)throw new IOException("恢复状态已变更");
+        }
         Set<String> seen=new HashSet<>();
         for(int i=changes.length()-1;i>=0;i--){
             JSONObject m=changes.getJSONObject(i);
@@ -248,6 +260,7 @@ final class Engine {
             if(m.optBoolean("deleted")){
                 next.put(obj("deleted",true,"id",id,"source_id",source));continue;
             }
+            if(old!=null&&old.optBoolean("deleted")&&old.optBoolean("restoring"))old=null;
             if(old!=null&&old.optBoolean("deleted"))throw new IOException("记录已删除");
             String date=text(m,"occurred_on",10),until=m.optString("valid_until"),fact=m.optString("fact_key");
             LocalDate day=LocalDate.parse(date);
@@ -261,8 +274,14 @@ final class Engine {
                 "fingerprint",old==null?"":old.optString("fingerprint"),"superseded",m.optBoolean("superseded"));
             next.put(row);
         }
-        for(JSONObject row:original.values())next.put(row);
-        if(changes.length()>0)commit(next);
+        for(JSONObject row:original.values()){
+            if(row.optBoolean("restoring")){
+                row=new JSONObject(row.toString());
+                row.remove("restoring");
+            }
+            next.put(row);
+        }
+        if(changes.length()>0||pending)commit(next);
         return obj("ok",true);
     }
     JSONObject run(String action,JSONObject in)throws Exception{

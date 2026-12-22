@@ -58,7 +58,7 @@ async function snapshot(rows){
 }
 function preference(m){
   if(m.deleted||m.superseded||m.valid_until||!['preference','unclassified'].includes(m.kind))return
-  let key=m.fact_key
+  let key=m.fact_key?'key:'+m.fact_key:''
   if(key && m.kind!=='preference')return
   if(!key){
     const match=m.text.normalize('NFKC').trim().toLowerCase().match(/^(?:我(?:现在|如今|已经|最近)?|(?:现在|如今|最近)我?)?(?:不再|不太|很|非常|不)?喜欢([\u3400-\u9fff0-9a-z ]{1,40}?)了?[。.!！]?$/u)
@@ -68,13 +68,28 @@ function preference(m){
   }
   return m.topic.toLowerCase()+'\n'+key
 }
-async function merge(local,remote,base){
+async function merge(local,remote,base,restoring){
+  const recovered=new Map()
   const result=new Map(remote.map), copies=[]
   for(const [id,m] of local.map){
     const other=remote.map.get(id), hash=local.hashes[id]
+    if(restoring.has(id)){
+      // A backup tombstone is not a new request to delete.
+      if(m.deleted)continue
+      if(other?.deleted){
+        // Stable across interrupted commits. Old devices retain the old tombstone.
+        let copy=(await digest('restore/'+id+'/'+hash)).slice(0,32)
+        while(result.get(copy)?.deleted)copy=(await digest('restore/'+copy+'/'+hash)).slice(0,32)
+        if(!local.map.has(copy)){
+          if(!result.has(copy))result.set(copy,{...m,id:copy})
+          recovered.set(copy,id)
+        }
+        continue
+      }
+    }
     if(!other || m.deleted){result.set(id,m);continue}
-    if(other.deleted || remote.hashes[id]===hash || base[id]===hash) continue
-    if(base[id]===remote.hashes[id]) result.set(id,m)
+    if(other.deleted || remote.hashes[id]===hash || (!restoring.has(id)&&base[id]===hash)) continue
+    if(!restoring.has(id)&&base[id]===remote.hashes[id]) result.set(id,m)
     else {
       // Same-record concurrent edit. Retain the offline version outside current recall.
       const copy=(await digest('conflict/'+id+'/'+hash)).slice(0,32)
@@ -87,15 +102,18 @@ async function merge(local,remote,base){
     const k=preference(m)
     if(!k)continue
     const prior=active.get(k)
-    if(prior && prior.occurred_on>m.occurred_on)m.superseded=true
+    const restored=recovered.has(m.id)||restoring.has(m.id)
+    if(prior && (prior.occurred_on>m.occurred_on ||
+       (prior.occurred_on===m.occurred_on&&restored&&remote.map.has(prior.id))))m.superseded=true
     else {if(prior)prior.superseded=true;active.set(k,m)}
   }
-  return {...await snapshot([...result.values()]),copies}
+  return {...await snapshot([...result.values()]),copies,recovered}
 }
 const equal=(a,b)=>Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>b[k]===a[k])
 async function exchange(s,records,rpc,commit){
-  const local=await snapshot(records.filter(r=>!r.deleted||s.base[r.id]))
-  const known=equal(local.hashes,s.base)?s.rev:-1
+  const restoring=new Set(records.filter(r=>r.restoring).map(r=>r.id))
+  const local=await snapshot(records.filter(r=>!r.deleted||s.base[r.id]||r.restoring))
+  const known=!restoring.size&&equal(local.hashes,s.base)?s.rev:-1
   for(let i=0;i<4;i++){
     const cloud=await rpc('shiyi_read',{known})
     let rev=cloud.rev
@@ -104,7 +122,7 @@ async function exchange(s,records,rpc,commit){
     const remote=await snapshot(rev?await crypt(s,rev,cloud.payload,false):[])
     // A record whose owner changed locally must not be published again.
     for(const r of records)if(r.deleted && remote.map.has(r.id))local.map.set(r.id,{id:r.id,deleted:true})
-    const next=await merge(local,remote,s.base)
+    const next=await merge(local,remote,s.base,restoring)
     const pushed=!rev || !equal(next.hashes,remote.hashes)
     if(pushed){
       const payload=await crypt(s,rev+1,[...next.map.values()],true)
@@ -114,6 +132,8 @@ async function exchange(s,records,rpc,commit){
       rev=put.rev
     }
     const changes=[...next.map.values()].filter(r=>local.hashes[r.id]!==next.hashes[r.id])
+    // Only the native transaction sees recovery metadata.
+    for(const r of changes)if(next.recovered.has(r.id))r.recoveredFrom=next.recovered.get(r.id)
     if(!await commit(changes)){
       // A successful upload is the common ancestor only for records actually pushed.
       // Advancing the baseline for uncommitted downloads would undo remote changes.
@@ -146,7 +166,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<p>退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
   '<details><summary>同步范围与设置</summary><p>只使用自己信任的 Supabase 项目。连接码由项目 ID、英文冒号和 Publishable key 组成。项目管理员需先运行 supabase/setup.sql。请勿输入管理密钥。</p>'+
   '<p>仅在拾忆打开时自动同步。本人记忆包括导入的本人摘要，不含 Notion 原文附件、他人记录、AI 密钥或授权。各设备原有的 AI 访问范围仍然有效。</p>'+
-  '<p>同条记录冲突时云端版本生效，本机修改留在历史。删除优先，误删请查看本机备份。</p></details>'
+  '<p>同条记录冲突时云端版本生效，本机修改留在历史。普通删除优先。主动恢复备份后，云端已删记录会以新编号恢复，同编号有不同内容时备份版本留在历史。</p></details>'
 document.body.append(panel)
 const el=id=>document.getElementById('sync'+id)
 const defaultProject='' // Optional public client configuration for private builds only.
