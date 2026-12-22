@@ -102,7 +102,9 @@ function edit(m){
   el('edit').showModal();
 }
 function showFact(){
-  el('factLine').hidden=el('factHint').hidden=el('kind').value!=='preference';
+  const pref=el('kind').value==='preference';
+  el('factHint').textContent=pref?'同一偏好沿用相同标签，临时变化请填写有效期。':'同一目标可沿用 profile.target。练习和基础按知识点共用标签，例如 skill.dp。';
+  el('fact').placeholder=pref?'例如 drink.coffee':'例如 profile.target 或 skill.dp';
 }
 el('kind').onchange=showFact;
 press('history',()=>{showingHistory=!showingHistory;filter='';render()});
@@ -113,8 +115,7 @@ function payload(){
   if(method&&(method!==editing.method||o.text===editing.text))o.method=method;
   else if(editing.id&&mode==='local')o.method='';
   if(el('until').value)o.valid_until=el('until').value;
-  if(o.kind==='preference'&&el('fact').value.trim())o.fact_key=el('fact').value.trim();
-  if(o.kind!=='preference'&&editing.kind===o.kind&&editing.fact_key)o.fact_key=editing.fact_key;
+  if(el('fact').value.trim())o.fact_key=el('fact').value.trim();
   return o;
 }
 for(const [k,name] of Object.entries(types))el('kind').add(new Option(name,k));

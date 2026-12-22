@@ -1,6 +1,7 @@
 import math
 import re
 from datetime import date
+from .context import patterns
 from .index import required_method_terms, required_text_terms, terms
 
 from .store import Problem, choice, string
@@ -47,13 +48,17 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
             raise Problem(503, "semantic model returned invalid scores")
 
     query_terms = terms(query)
+    actions = patterns(query) if by_method else set()
     min_terms = required_method_terms(query_terms) if by_method else required_text_terms(query)
     today = date.today()
     candidates = []
     for row, similarity in zip(eligible, scores):
         if by_method:
             same_topic = False
+            shared = sorted(actions & patterns(row["method"]))
             keyword_score = len(terms(row["method"]) & query_terms)
+            if shared:
+                keyword_score += 12
         else:
             candidate_topic = row["topic"].casefold()
             same_topic = row.get("topic_match") or candidate_topic in query.casefold() or candidate_topic == topic
@@ -75,6 +80,18 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
                         keyword_score += 1.5
         lexical = strategy != "semantic" and (same_topic or (keyword_score if by_method else max(original, keyword_score)) >= min_terms)
         vector = similarity is not None and similarity >= semantic_threshold
+        if by_method and strategy == "hybrid" and not shared:
+            # Similar embeddings alone often describe the setting, not the procedure.
+            if not lexical and (similarity is None or similarity < 0.94):
+                continue
+            if actions and keyword_score < 3 and query.casefold() not in row["method"].casefold():
+                continue
+        if not by_method and strategy=="hybrid" and not same_topic and len(query_terms)>=12:
+            # A stray topic fragment or generic embedding similarity is weak evidence
+            # for a long question. Keep exact scopes and strong semantic matches.
+            shared_words=(terms(row["text"]) | terms(candidate_topic)) & query_terms
+            if len(shared_words)<3 and (similarity is None or similarity<0.93):
+                continue
         if not lexical and not vector:
             continue
         rank = (int(same_topic) if strategy != "semantic" else 0,
@@ -86,6 +103,9 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
             reason = "关键词与向量均命中" if lexical and vector else ("向量相近，请核对原文" if vector else "主题或原文命中")
         output = dict(row)
         output.pop("topic_match", None)
+        if by_method and shared:
+            output["patterns"] = shared
+            reason = "做法相通 · " + "、".join(shared) + "，请核对原文"
         output["reason"] = reason
         if row["kind"] == "exercise":
             days = (today - date.fromisoformat(row["occurred_on"])).days
@@ -98,7 +118,7 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
             rank += ((1 + weight) / (1 + max(days, 0)/90),)
         else:
             rank += (1.0,)
-        candidates.append((rank, output))
+        candidates.append(((int(bool(shared)) if by_method else 0,) + rank, output))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
 
     result = []

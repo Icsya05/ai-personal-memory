@@ -15,19 +15,59 @@ async function derive(pass,binding){
   return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes('shiyi-v1/'+binding),
     hash:'SHA-256',iterations:600000},raw,256))
 }
+async function gzipBytes(input,unpack=false){
+  const Codec=unpack?globalThis.DecompressionStream:globalThis.CompressionStream
+  if(!Codec)throw Error('当前环境不支持压缩同步，请升级浏览器或系统 WebView。')
+  const reader=new Blob([input]).stream().pipeThrough(new Codec('gzip')).getReader()
+  const chunks=[]
+  let size=0
+  try{
+    for(;;){
+      const {value,done}=await reader.read()
+      if(done)break
+      size+=value.length
+      if(size>6291456)throw Error('同步内容超过 6 MiB，请先整理本机记录。')
+      chunks.push(value)
+    }
+  }finally{await reader.cancel()}
+  const result=new Uint8Array(size)
+  let off=0
+  for(const bytes of chunks){result.set(bytes,off);off+=bytes.length}
+  return result
+}
 async function crypt(s,rev,input,encrypt){
   const key=await crypto.subtle.importKey('raw',un64(s.key),'AES-GCM',false,['encrypt','decrypt'])
   const data=encrypt?null:un64(input)
   const iv=encrypt?crypto.getRandomValues(new Uint8Array(12)):data.slice(0,12)
   const options={name:'AES-GCM',iv,additionalData:bytes('shiyi-v1/'+s.binding+'/'+rev)}
   if(encrypt){
-    const payload=b64(iv)+b64(await crypto.subtle.encrypt(options,key,bytes(JSON.stringify({v:1,rows:input}))))
-    if(payload.length>4194304) throw Error('同步库已超过 4 MiB 密文上限，本机记录仍会保留。')
+    // Keep the original schema and omit only fields that default identically on old clients.
+    const rows=input.map(r=>{
+      if(r.deleted)return r
+      const m={...r}
+      for(const k of ['method','valid_until','fact_key','superseded'])if(!m[k])delete m[k]
+      return m
+    })
+    let clear=bytes(JSON.stringify({v:1,rows}))
+    const oversized=clear.length+28>3145728
+    if(oversized&&!s.compressed&&!s.allowCompression)
+      throw Error('同步库已超过 4 MiB。升级所有设备并备份后，可在同步设置允许压缩。')
+    if(s.compressed||oversized){
+      if(clear.length>6291456)throw Error('同步内容超过 6 MiB，请先整理本机记录。')
+      clear=await gzipBytes(clear)
+      s.compressed=true
+    }
+    const payload=b64(iv)+b64(await crypto.subtle.encrypt(options,key,clear))
+    if(payload.length>4194304)throw Error('压缩后的密文仍超过 4 MiB，本机记录仍会保留。')
+    s.payloadSize=payload.length
     return payload
   }
   let clear
   try{clear=await crypto.subtle.decrypt(options,key,data.slice(12))}
   catch{throw Error('无法解密，请核对同步口令。云端数据未被覆盖。')}
+  s.payloadSize=input.length
+  s.compressed=new Uint8Array(clear)[0]===31
+  if(s.compressed)clear=await gzipBytes(clear,true)
   const obj=JSON.parse(new TextDecoder().decode(clear))
   if(obj.v!==1 || !Array.isArray(obj.rows)) throw Error('同步格式无法识别，请升级拾忆。')
   return obj.rows
@@ -119,13 +159,14 @@ async function exchange(s,records,rpc,commit){
     let rev=cloud.rev
     if(!Number.isSafeInteger(rev)||rev<s.rev)throw Error('云端版本回退，已暂停同步。')
     if(rev && rev===known && !cloud.payload)return s
-    const remote=await snapshot(rev?await crypt(s,rev,cloud.payload,false):[])
+    const transfer={...s}
+    const remote=await snapshot(rev?await crypt(transfer,rev,cloud.payload,false):[])
     // A record whose owner changed locally must not be published again.
     for(const r of records)if(r.deleted && remote.map.has(r.id))local.map.set(r.id,{id:r.id,deleted:true})
     const next=await merge(local,remote,s.base,restoring)
     const pushed=!rev || !equal(next.hashes,remote.hashes)
     if(pushed){
-      const payload=await crypt(s,rev+1,[...next.map.values()],true)
+      const payload=await crypt(transfer,rev+1,[...next.map.values()],true)
       const put=await rpc('shiyi_put',{expected:rev,payload})
       if(!put.ok)continue
       if(put.rev!==rev+1)throw Error('云端回执异常')
@@ -143,7 +184,7 @@ async function exchange(s,records,rpc,commit){
       }
       return {...s,base,retry:true}
     }
-    return {...s,rev,base:next.hashes,conflicts:(s.conflicts||0)+next.copies.length}
+    return {...transfer,rev,base:next.hashes,conflicts:(s.conflicts||0)+next.copies.length}
   }
   throw Error('另一台设备正在写入，将自动重试。')
 }
@@ -163,6 +204,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div></section>'+
   '<section id="syncActive" hidden><p id="syncAccount"></p><p id="syncDetails"></p>'+
   '<div class="syncButtons"><button id="syncNow">立即同步</button><button id="syncExit">退出登录</button></div>'+
+  '<p id="syncCapacity"></p><label class="agree"><input id="syncCompress" type="checkbox">容量不足时允许压缩。请先备份，并确认所有设备均已升级到 0.6.0。首次压缩后旧版无法读写此库。</label>'+
   '<p>退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
   '<details><summary>同步范围与设置</summary><p>只使用自己信任的 Supabase 项目。连接码由项目 ID、英文冒号和 Publishable key 组成。项目管理员需先运行 supabase/setup.sql。请勿输入管理密钥。</p>'+
   '<p>仅在拾忆打开时自动同步。本人记忆包括导入的本人摘要，不含 Notion 原文附件、他人记录、AI 密钥或授权。各设备原有的 AI 访问范围仍然有效。</p>'+
@@ -177,7 +219,7 @@ function status(msg,warning=false){
   entry.classList.toggle('syncWarning',warning)
   entry.title=warning?'同步未完成，打开查看原因':msg
 }
-let active={},busy=false,last=0,dirtyTimer
+let active={},busy=false,last=0,dirtyTimer,verified
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
   const match=projectPattern.exec(s.project)
@@ -220,6 +262,9 @@ function render(){
   el('Active').hidden=!active.key
   el('Login').hidden=!!active.key
   el('Account').textContent=active.email||''
+  el('Capacity').textContent=active.payloadSize?'云端密文 '+(active.payloadSize/1048576).toFixed(2)+' / 4 MiB'+(active.compressed?' · 已压缩':''):''
+  el('Compress').checked=!!(active.allowCompression||active.compressed)
+  el('Compress').disabled=!!active.compressed||!globalThis.CompressionStream
   el('Details').textContent='云端版本 '+(active.rev||0)+(active.conflicts?' · 已保留 '+active.conflicts+' 份冲突历史':'')
   if(active.project)el('Project').value=active.project
   el('Project').parentElement.hidden=!!defaultProject||!!active.project
@@ -230,6 +275,15 @@ async function sync(){
   if(!active.key)return
   if(active.expires<Date.now()+90000)
     await save(tokens(active,await request(active,'auth/v1/token?grant_type=refresh_token',{refresh_token:active.refresh})))
+  if(verified?.generation===active.generation && verified.stamp===(await bridge('Stamp')).stamp){
+    const cloud=await rpcFor(active)('shiyi_read',{known:active.rev})
+    if(cloud.rev===active.rev){
+      last=Date.now()
+      status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
+      return
+    }
+  }
+  verified=undefined
   const {records,stamp}=await bridge('Read')
   let changed=false
   const next=await exchange(active,records,rpcFor(active),async changes=>{
@@ -245,6 +299,7 @@ async function sync(){
     throw Error('同步期间本机有修改，将重新合并。')
   }
   if(next!==active)await save(next)
+  if(!changed)verified={stamp,generation:active.generation}
   if(changed)await (phone?reloadRows():refresh())
   last=Date.now()
   status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
@@ -304,6 +359,11 @@ panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('C
 el('SignIn').onclick=()=>perform(()=>login(false))
 el('SignUp').onclick=()=>perform(()=>login(true))
 el('Now').onclick=()=>perform(sync)
+el('Compress').onchange=()=>perform(async()=>{
+  if(!active.key||active.compressed)return
+  await save({...active,allowCompression:el('Compress').checked})
+  await sync()
+})
 el('Exit').onclick=()=>perform(logout)
 function wake(){if(!document.hidden&&active.key)perform(sync)}
 addEventListener('online',wake)

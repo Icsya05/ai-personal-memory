@@ -1,0 +1,93 @@
+"""Derive views from visible evidence. Never infer a trait or mark someone as proficient."""
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+RULES = [(label, re.compile(a), re.compile(b)) for label,a,b in
+         json.loads(Path(__file__).with_name("web").joinpath("methods.json").read_text(encoding="utf8"))]
+STAGE = re.compile(r"^【(独立完成|提示后完成|仍有疑问|看过答案|过程记录)】")
+FACETS = ("skill","goal","time","constraint","background","decision")
+
+
+def patterns(text):
+    if not text:
+        return set()
+    return {name for name,a,b in RULES if a.search(text) and b.search(text)}
+
+
+def summary(rows, today):
+    attempts = []
+    for r in rows:
+        match = STAGE.match(r["text"])
+        if match:
+            attempts.append((r["occurred_on"], match[1]))
+    if not attempts:
+        return None
+    latest = max(day for day,_ in attempts)
+    stages = sorted({stage for day,stage in attempts if day == latest})
+    days = sorted({day for day,stage in attempts if stage == "独立完成"})
+    elapsed = (today-date.fromisoformat(days[-1])).days if days else None
+    return dict(attempts=len(attempts), independent_days=len(days), last_independent=days[-1] if days else None,
+                days_since_independent=elapsed, latest=latest, latest_stages=stages,
+                needs_review=not days or elapsed>90 or stages != ["独立完成"])
+
+
+def annotate(db, client, rows, today):
+    from .index import scope
+    keys = {(r["topic_id"],r["fact_key"]) for r in rows if r["kind"] in ("exercise","skill")
+            and r.get("fact_key") and r.get("topic_id")}
+    if not keys:
+        return
+    where,args=scope(client,today.isoformat(),None)
+    grouped={}
+    for i,(topic,key) in enumerate(sorted(keys)):
+        args[f"t{i}"],args[f"k{i}"]=topic,key
+        grouped[topic,key]=[]
+    pairs=",".join(f"(:t{i},:k{i})" for i in range(len(keys)))
+    for item in db.execute(f"""WITH wanted(topic_id,fact_key) AS (VALUES {pairs})
+        SELECT m.topic_id,m.fact_key,m.occurred_on,substr(m.text,1,12) AS text
+        FROM wanted w JOIN memories m ON w.topic_id=m.topic_id AND w.fact_key=m.fact_key
+        WHERE m.kind='exercise' AND {where}""",args):
+        grouped[item["topic_id"],item["fact_key"]].append(item)
+    histories={k:summary(items,today) for k,items in grouped.items()}
+    for r in rows:
+        evidence=histories.get((r.get("topic_id"),r.get("fact_key")))
+        if evidence and r["kind"] in ("exercise","skill"):
+            r["practice"]=evidence
+
+
+def enrich(db, client, hits, task, limit, topic, kinds):
+    """Attach context only after a visible, relevant anchor. Explicit scopes stay hard."""
+    from .index import scope
+    from .store import public
+    today=date.today()
+    if hits and task in ("plan","explain"):
+        anchor=next((r for r in hits if not r["reason"].startswith("向量相近")),None)
+        if anchor:
+            predicate,args=scope(client,today.isoformat(),None)
+            args.update(anchor=anchor["topic_id"],global_ok=topic is None)
+            # Never pull another course's skills or a general goal into a specific course.
+            sql=f"""WITH ranked AS (
+                SELECT m.id,ROW_NUMBER() OVER (PARTITION BY m.kind ORDER BY
+                    (m.topic_id=:anchor) DESC,m.occurred_on DESC,m.rowid DESC) AS pos
+                FROM memories m WHERE {predicate} AND m.kind IN
+                    ('skill','time','constraint','background','goal','decision')
+                AND (m.topic_id=:anchor OR (:global_ok AND m.kind IN ('background','time','constraint')
+                    AND m.fact_key GLOB 'profile.global.*'))
+            ) SELECT m.* FROM ranked r JOIN memories m ON r.id=m.id WHERE pos=1"""
+            extra=[]
+            for raw in db.execute(sql,args):
+                r=public(raw)
+                if r["kind"] in kinds:
+                    r["reason"]="同主题档案" if r["topic_id"]==anchor["topic_id"] else "明确标记的通用档案"
+                    extra.append(r)
+            by_kind={r["kind"]:r for r in extra}
+            for r in reversed(hits):
+                if r["topic_id"]==anchor["topic_id"]:
+                    by_kind[r["kind"]]=r
+            selected=[by_kind[k] for k in kinds if k in by_kind]
+            hits=selected+[r for r in hits if r not in selected]
+    hits=hits[:limit]
+    annotate(db,client,hits,today)
+    return hits
