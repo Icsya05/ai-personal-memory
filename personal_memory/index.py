@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 
-from . import preferences
+from . import context, preferences
 
 
 NAMED_TOPICS = """
@@ -28,9 +28,28 @@ def required_method_terms(query_terms):
     return 1 if len(query_terms) == 1 else 2
 
 
+def method_terms(method):
+    for term in terms(method):
+        yield METHOD_TERM_PREFIX + term
+    for label in context.patterns(method):
+        yield "pattern:" + label
+
+
+def upgrade_methods(db):
+    db.execute("""CREATE INDEX IF NOT EXISTS profile_lookup ON memories
+                  (user_id,topic_id,kind,fact_key,occurred_on) WHERE deleted=0""")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='method_patterns_v1'").fetchone():
+        return
+    db.execute("CREATE TABLE method_patterns_v1 (version INTEGER PRIMARY KEY)")
+    for row in db.execute("SELECT user_id,id,method FROM memories WHERE deleted=0 AND subject='self' AND method IS NOT NULL"):
+        db.executemany("INSERT OR IGNORE INTO memory_terms VALUES (?,?,?,?)",
+                       ((row["user_id"],"pattern:"+label,row["id"],4) for label in context.patterns(row["method"])))
+
+
 def initialize(db):
     columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
     if "topic_key" in columns:
+        upgrade_methods(db)
         return
     db.execute("ALTER TABLE memories ADD COLUMN topic_key TEXT")
     db.execute("""CREATE INDEX memories_scope ON memories
@@ -45,6 +64,7 @@ def initialize(db):
         PRIMARY KEY (user_id, term, memory_id)
     )""")
     db.execute("CREATE INDEX terms_memory ON memory_terms(memory_id)")
+    upgrade_methods(db)
     for row in db.execute("SELECT * FROM memories WHERE deleted=0").fetchall():
         project(db, row["id"], row["user_id"], row)
 
@@ -70,7 +90,7 @@ def project(db, item_id, user, data, replace=False):
         ])
         if data["method"]:
             db.executemany("INSERT INTO memory_terms VALUES (?,?,?,?)", (
-                (user, METHOD_TERM_PREFIX + term, item_id, 1) for term in sorted(terms(data["method"]))
+                (user, term, item_id, 4 if term.startswith("pattern:") else 1) for term in method_terms(data["method"])
             ))
 
 
@@ -130,7 +150,8 @@ def keyword_candidates(db, client, day, topic, query, kinds, limit, topic_id=Non
     db.execute("CREATE TEMP TABLE search_tokens(term TEXT PRIMARY KEY)")
     prefix = METHOD_TERM_PREFIX if search_field == "method" else ""
     query_terms = terms(query)
-    db.executemany("INSERT INTO search_tokens VALUES (?)", ((prefix + term,) for term in query_terms))
+    tokens = method_terms(query) if prefix else query_terms
+    db.executemany("INSERT INTO search_tokens VALUES (?)", ((term,) for term in tokens))
     params.update(query=query.casefold(), limit=limit, min_text=required_text_terms(query))
     if kinds:
         predicate += f" AND m.kind IN ({listed_values(params, 'need', (*kinds, 'unclassified'))})"
@@ -228,6 +249,18 @@ def cosine_distance(left, right):
     return 1.0 - sum(x*y for x, y in zip(a, b)) / divisor
 
 
+def native_distance(np):
+    # Keep doubles for accumulation, including vectors close to the score cutoff.
+    def cosine(left, right):
+        if len(left)!=len(right) or not left or len(left)%4:
+            return 2.0
+        a = np.frombuffer(left, dtype="<f4").astype("float64")
+        b = np.frombuffer(right, dtype="<f4").astype("float64")
+        norm = (float(a @ a) * float(b @ b)) ** 0.5
+        return 1.0 - float(a @ b) / norm if norm else 2.0
+    return cosine
+
+
 def vector_distance(db):
     try:
         import sqlite_vec
@@ -237,7 +270,12 @@ def vector_distance(db):
         finally:
             db.enable_load_extension(False)
     except (ImportError, AttributeError, OSError, sqlite3.Error):
-        db.create_function("vec_distance_cosine", 2, cosine_distance)
+        try:
+            import numpy
+            metric = native_distance(numpy)
+        except ImportError:
+            metric = cosine_distance
+        db.create_function("vec_distance_cosine", 2, metric)
 
 
 def vector_candidates(db, client, day, topic, query_vector, model_id, kinds, limit, cutoff, topic_id=None,

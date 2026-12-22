@@ -159,7 +159,14 @@ def test(tmp, browser, engine):
         assert len(alive())==1 and alive()[0]["id"]!=old and not alive()[0].get("restoring")
         assert len(pc.evaluate("async ()=>(await api('/state')).memories"))==1
         assert vault["rev"]==6 and not errors,errors
-        print("PASS edit, delete, re-login, desktop backup -> phone, second deletion, phone backup -> desktop, stable revision")
+        pc.evaluate("""() => api('/memories','POST',{
+          text:'虚构目标',topic:'摄影',subject:'self',kind:'goal',occurred_on:'2025-01-01',fact_key:'profile.target'
+        })""")
+        pc.click("#refresh")
+        pc.get_by_role("button",name="个人档案",exact=True).click()
+        pc.locator("#portrait .profileItem").get_by_text("虚构目标",exact=True).click()
+        assert pc.input_value('[name="fact_key"]')=="profile.target"
+        print("PASS edit, delete, re-login, desktop backup -> phone, second deletion, phone backup -> desktop, stable revision, profile inspection")
     finally:
         browser.close()
         server.shutdown()

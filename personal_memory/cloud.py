@@ -103,6 +103,9 @@ def dispatch(lib, verb, path, body):
                 raise Problem(409, "账号状态已变更，请刷新页面")
             backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
             return {"ok":True}
+        if verb == "GET" and path == "/cloud/stamp":
+            with lib.connection() as db:
+                return {"stamp":db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]}
         if verb == "GET" and path == "/cloud/read":
             with lib.connection() as db:
                 db.execute("BEGIN")

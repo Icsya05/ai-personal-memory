@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from . import backup, cloud, index, phone
+from . import backup, cloud, context, index, phone
 from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
@@ -88,8 +88,16 @@ class Library(Store):
                 self.model_dir = None
 
     def recall(self, client, data):
+        data = dict(data)
+        cue = string(data,"method",300) if "method" in data else None
+        data.pop("method",None)
+        analogy = data.get("task") == "analogy"
+        if analogy:
+            data.update(task="general",search_field="method")
         data, topic_id = self.query_topic(data, client)
         query, topic, task, _, limit, field = options(data)
+        if field=="method" and cue:
+            query=data["query"]=cue
         with self.search_lock:
             self.prepare_model()
             strategy = "hybrid" if self.vectorizer is not None else "keyword"
@@ -97,10 +105,36 @@ class Library(Store):
                 # Edits by separate UI/MCP processes may have invalidated stored vectors.
                 with self.connection(write=True) as db:
                     index.backfill_vectors(db, self.vectorizer)
-            rows, scores = self.indexed_records(client, topic, query, TASKS[task], max(limit, 20) if strategy == "hybrid" else limit, strategy,
-                                               0.87, topic_id=topic_id, search_field=field)
-        result = search(rows, dict(data, strategy=strategy), vector_scores=scores)
-        return {"evidence": result, "strategy": strategy}
+            def find(request, purpose, channel):
+                rows, scores = self.indexed_records(client,topic,request,TASKS[purpose],limit,strategy,
+                                                    0.87,topic_id=topic_id,search_field=channel)
+                config=dict(data,strategy=strategy,query=request,task=purpose,search_field=channel)
+                return search(rows,config,vector_scores=scores)
+
+            result=find(query,task,field)
+            related=[]
+            if field=="text" and (cue or context.patterns(query)):
+                related=find(cue or query,"general","method")
+                if not cue:
+                    related=[r for r in related if r.get("patterns")]
+            with self.connection() as db:
+                db.execute("BEGIN")
+                result=context.enrich(db,client,result,task,limit,topic,TASKS[task])
+                if related:
+                    context.annotate(db,client,related,context.date.today())
+                # When a record matched both channels, keep its stronger method evidence.
+                if related and (related[0].get("patterns") or cue):
+                    bridge=related[0]
+                    result=[r for r in result if r["id"]!=bridge["id"]]
+                    position=0 if task=="general" else min(len(result),limit-1)
+                    result.insert(position,bridge)
+                seen={r["id"] for r in result}
+                result=(result+[r for r in related if r["id"] not in seen])[:limit]
+        response={"evidence":result,"strategy":strategy}
+        if field=="text" and not cue and not any(r.get("patterns") for r in result):
+            response["recall_hint"]=("需要跨场景举例时，由助手自行提炼要解决的问题、动作和限制，"
+                                     "再用 task=analogy 和 method 查询一次。不要要求用户回忆旧例。")
+        return response
 
     def used(self, client, tool):
         # Keep a single status per connection, without the query or returned evidence.

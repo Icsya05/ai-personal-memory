@@ -47,7 +47,18 @@ def visibility(alias, client):
 def current(client):
     # Independent writers cannot edit each other's history. Compare only records the
     # caller can read, before matching keywords, ranking vectors or applying limits.
-    return f"""(m.preference_key IS NULL OR (m.occurred_on<=:day AND NOT EXISTS (
+    # A profile slot has one current value per topic and dimension. Other fact
+    # labels can describe multiple observations and must not be collapsed.
+    return f"""((NOT (m.subject='self' AND m.kind IN ('goal','skill','background','constraint','time','decision')
+          AND coalesce(m.fact_key,'') GLOB 'profile.*' AND EXISTS (
+            SELECT 1 FROM memories p WHERE p.user_id=m.user_id AND p.topic_id=m.topic_id
+              AND p.subject='self' AND p.kind=m.kind AND p.fact_key=m.fact_key
+              AND p.deleted=0 AND p.superseded_by IS NULL
+              AND p.occurred_on BETWEEN m.occurred_on AND :day
+              AND (p.occurred_on>m.occurred_on OR p.rowid>m.rowid)
+              AND (p.valid_until IS NULL OR p.valid_until>=:day)
+              AND {visibility("p", client)}
+          ))) AND (m.preference_key IS NULL OR (m.occurred_on<=:day AND NOT EXISTS (
         SELECT 1 FROM memories newer
         WHERE newer.user_id=m.user_id AND newer.topic_id=m.topic_id
           AND newer.preference_key=m.preference_key AND newer.preference_key IS NOT NULL
@@ -56,7 +67,7 @@ def current(client):
           AND (newer.occurred_on>m.occurred_on OR newer.rowid>m.rowid)
           AND (newer.valid_until IS NULL OR newer.valid_until>=:day)
           AND {visibility("newer", client)}
-    )))"""
+    ))))"""
 
 
 def archive(db, client, record):

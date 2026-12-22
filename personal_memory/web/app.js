@@ -58,7 +58,7 @@ async function recall(){
   try{
     const result=await api('/recall','POST',{query:input});
     if(turn!==requestNumber)return;
-    related={strategy:result.strategy,hits:new Map(result.evidence.map((x,i)=>[x.id,{i,version:x.version}]))};
+    related={strategy:result.strategy,hits:new Map(result.evidence.map((x,i)=>[x.id,{i,version:x.version,reason:x.reason,practice:x.practice}]))};
     view='all'; topic.value='';
   }catch(e){report(e)}
   finally{if(turn===requestNumber){$('#recall').disabled=false;render()}}
@@ -118,6 +118,32 @@ for(const [k,label] of Object.entries({...views,...sections,...kinds})){
   $(k in kinds?'#categories':k in sections?'#sections':'#views').append(b); menu[k]=b;
   if(k in kinds)fields.kind.add(new Option(label,k));
 }
+function portrait(rows){
+  const box=$('#portrait');
+  box.replaceChildren();
+  box.hidden=true;
+  if(view!=='profile'||related)return;
+  const fields=['background','goal','skill','preference','time','constraint','decision'];
+  const current=rows.filter(r=>r.subject==='self'&&!state(r)&&r.occurred_on<=today()&&fields.includes(r.kind));
+  if(!current.length)return;
+  box.hidden=false;
+  const header=node('div','','profileHead');
+  const history=node('button','查看历史');
+  history.onclick=()=>go('history');
+  header.append(node('b','当前画像'),node('span','每项显示最近一条有效记录，点击可核对原文'),history);
+  box.append(header);
+  const grid=node('div','','profileGrid');
+  for(const kind of fields){
+    const r=current.filter(r=>r.kind===kind).sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on))[0];
+    if(!r)continue;
+    const card=node('button','','profileItem');
+    card.append(node('span',kinds[kind]+' · '+r.topic,'tag '+kind),node('b',r.text),
+      node('small',r.valid_until?'有效至 '+r.valid_until:'记录于 '+r.occurred_on));
+    card.onclick=()=>edit(r);
+    grid.append(card);
+  }
+  box.append(grid);
+}
 function render(){
   const connecting=view==='connect';
   $('#links').hidden=$('#add').hidden=!connecting;
@@ -142,6 +168,7 @@ function render(){
     (related?related.hits.get(m.id)?.version===m.version:
       [m.topic,m.text,m.method,m.fact_key,kinds[displayKind(m)],source(m),doc(m)?.body,doc(m)?.properties?.关键词].some(t=>t?.toLowerCase().includes(term))))
     .sort((a,b)=>related?related.hits.get(a.id).i-related.hits.get(b.id).i:b[sort.value].localeCompare(a[sort.value]));
+  portrait(rows);
   $('#count').textContent=rows.length+' 条';
   const list=$('#rows'), grid=layout==='grid';
   $('#list').classList.toggle('active',!grid); $('#grid').classList.toggle('active',grid);
@@ -163,6 +190,12 @@ function render(){
   for(const m of rows){
     const b=node('button','',grid?'card':'line'), text=node('div');
     text.append(node('b',m.topic,'title'),node('span',m.text,'preview'));
+    const hit=related?.hits.get(m.id);
+    if(hit?.reason){
+      const p=hit.practice;
+      const note=p?' · '+p.independent_days+' 天独立完成'+(p.needs_review?' · 需要复核':''):'';
+      text.append(node('small',hit.reason+note,'matchReason'));
+    }
     const kind=displayKind(m);
     const label=node('span'), tag=node('div',kinds[kind],'tag '+kind);
     const tile=node('i','','tile '+kind); tile.append(icon(kind,20));

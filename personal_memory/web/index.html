@@ -49,6 +49,7 @@
         <div class="spacer"></div>
         <div class="switch"><button class="icon" id="list" aria-label="列表视图" data-icon="list"></button><button class="icon" id="grid" aria-label="卡片视图" data-icon="grid"></button></div>
       </div>
+      <section id="portrait" aria-label="当前画像" hidden></section>
       <div id="recap" hidden><span></span><button id="literal">返回普通搜索</button></div>
       <div id="rows"></div>
       <div class="empty" hidden>
@@ -91,7 +92,8 @@
       <small id="preferenceHint" hidden>同主题下，“我喜欢咖啡”改为“我不喜欢咖啡了”会自动更新。复杂表述可复用下方同一个事实标签。临时变化请填写有效期。</small>
       <details id="extra"><summary>做法与事实标签</summary>
         <label>做法<textarea name="method" rows="2" maxlength="300" placeholder="用一句话描述当时的做法"></textarea></label>
-        <label>事实标签<input name="fact_key" list="knownFacts" maxlength="80" placeholder="例如 drink.coffee"></label><datalist id="knownFacts"></datalist>
+        <label>事实标签<input name="fact_key" list="knownFacts" maxlength="80" placeholder="例如 profile.target 或 skill.dp"></label><datalist id="knownFacts"></datalist>
+        <small>同一主题下，变化中的目标沿用 profile.target 等标签，练习与基础可共用知识点标签，如 skill.dp。</small>
       </details>
       <div id="access"><strong>AI 可见范围</strong><div id="sharing"></div></div>
       <details id="document" hidden><summary>查看导入时的原文与属性</summary><pre></pre><dl></dl></details>

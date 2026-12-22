@@ -66,6 +66,19 @@ public class Smoke {
         study.run("save",Engine.obj("topic","数学","text","练习"+i,"kind","exercise","share",true));
       find.getJSONObject("params").put("arguments",Engine.obj("query","数学","task","plan"));
       assert study.rpc(find).toString().contains("参加竞赛");
+      try(InputStream in=new FileInputStream("personal_memory/web/methods.json")){study.loadRules(in);}
+      study.run("save",Engine.obj("topic","出游","text","准备本地地图","method","断网时切换到离线副本","share",true));
+      find.getJSONObject("params").put("arguments",Engine.obj("query","现场演示","task","analogy","method","掉线时使用备用材料"));
+      assert study.rpc(find).toString().contains("本地地图");
+      for(String goal:new String[]{"学素描","学油画"})
+          study.run("save",Engine.obj("topic","艺术","kind","goal","text",goal,"fact_key","profile.target","share",true));
+      for(String stage:new String[]{"独立完成","看过答案"})
+          study.run("save",Engine.obj("topic","艺术","kind","exercise","text","【"+stage+"】比例","fact_key","skill.art","share",true));
+      find.getJSONObject("params").put("arguments",Engine.obj("query","比例","task","plan"));
+      String profile=study.rpc(find).toString();
+      assert profile.contains("学油画")&&!profile.contains("学素描")&&profile.contains("independent_days");
+      find.getJSONObject("params").put("arguments",Engine.obj("query","学素描"));
+      assert !study.rpc(find).toString().contains("学素描");
     }finally{study.destroy();}
     char[] pass="白云与森林 mobile test".toCharArray();
     byte[] backup=prefs.exportArchive(pass);

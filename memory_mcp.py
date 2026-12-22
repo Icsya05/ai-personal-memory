@@ -21,11 +21,15 @@ def make_bridge(library, token):
     @mcp.tool(annotations=read)
     def recall(query: str, topic: str | None = None, limit: int = 6,
                search_field: Literal["text", "method"] = "text",
-               task: Literal["general", "explain", "plan"] = "general") -> dict:
+               task: Literal["general", "explain", "plan", "analogy"] = "general",
+               method: str | None = None) -> dict:
         """讲解用 task=explain 查基础、目标和作答，规划用 plan 查限制和时间。
-        跨场景迁移时另用 search_field=method 查抽象步骤。练习阶段只证明当时表现。"""
+        需要类比时主动使用 task=analogy，method 由你提炼去掉题面后的动作和约束，无需问用户。讲解也可附带 method。
+        practice 是实际练习汇总，needs_review 提示需要核实，不能推断独立掌握。"""
         client = library.authorize(token)
         data = dict(query=query, limit=limit, search_field=search_field, task=task)
+        if method is not None:
+            data["method"]=method
         if topic is not None:
             data["topic"] = topic
         result = library.recall(client, data)
@@ -53,7 +57,8 @@ def make_bridge(library, token):
                      fact_key: str | None = None, replaces: dict | None = None,
                      stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None = None) -> dict:
             """保存有依据的原话。source_id 每条唯一，重试复用。日期 YYYY-MM-DD。区分本人、他人和助手。
-            练习用 exercise，可填真实作答阶段 stage 和迁移做法 method，不能把助手解答当作独立完成。
+            会变化的目标、基础、时间和限制用稳定的 fact_key 如 profile.target。全局背景仅在明确通用时用 profile.global.stage。
+            同一知识点的练习和基础沿用具体标签如 skill.dp，练习用 exercise，可填真实作答阶段 stage 和迁移做法 method（说明适用条件、关键动作、保留或排除什么），不能把助手解答当作独立完成。
             本人偏好用 preference。先查已有记录，沿用同一主题和具体 fact_key，如 drink.coffee，喜恶变化不要换标签。
             每项偏好单独保存。用原话的发生日期，补录时不能使用今天。长期变化自动更新，临时变化填 valid_until，
             一次性要求存 experience，给别人买用 other，模糊猜测不写。按场景区分标签，如 drink.work.coffee。
