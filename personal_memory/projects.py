@@ -5,11 +5,11 @@ import re
 from datetime import date
 from uuid import uuid4
 
-from . import index, practice
+from . import index, practice, task_labels
 from .store import Problem, string, choice, day, now
 
 TABLES = {
-    "projects": "id,title,goal,status,version,updated_at",
+    "projects": "id,title,goal,status,version,updated_at,label_rules",
     "project_entries": ("id,task_id,app,source_id,kind,title,body,source,approach,gap,stage,"
                         "occurred_on,ref_id,version,updated_at,knowledge,ability,method,family,review"),
 }
@@ -54,6 +54,8 @@ def initialize(db):
         if name not in columns:
             default="normal" if name=="review" else ""
             db.execute(f"ALTER TABLE project_entries ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+    if not any(r["name"]=="label_rules" for r in db.execute("PRAGMA table_info(projects)")):
+        db.execute("ALTER TABLE projects ADD COLUMN label_rules TEXT NOT NULL DEFAULT ''")
     practice.initialize(db)
     db.execute("""CREATE INDEX IF NOT EXISTS project_dates
                   ON project_entries(task_id,kind,occurred_on DESC,updated_at DESC)""")
@@ -77,7 +79,9 @@ def initialize(db):
 
 
 def fields(data):
-    return dict(title=string(data,"title",100),goal=string(data,"goal",2000),
+    labels=data.get("label_rules","")
+    task_labels.rules(labels)
+    return dict(title=string(data,"title",100),goal=string(data,"goal",2000),label_rules=labels.strip(),
                 status=choice(data,"status",("active","paused","done"),"active"))
 
 
@@ -165,7 +169,9 @@ def task(db,ident,client=OWNER):
         raise Problem(404,"任务不存在或未授权")
     result=dict(row)
     result.pop("user_id")
-    if client["role"]=="owner":
+    if client["role"]!="owner":
+        result.pop("label_rules")
+    else:
         result["readers"]=[r[0] for r in db.execute("SELECT app FROM project_access WHERE task_id=?",(ident,))]
     return result
 
@@ -311,6 +317,13 @@ def recall(lib,client,run,query,purpose="general",method=None,facets=None):
         result=dict(run_id=run,**context(db,client,resolve(db,client,run),query,facets))
     return supplement(lib,client,result,query,purpose,method)
 
+def suggestions(lib,client,run,field,hint="",knowledge=""):
+    with lib.connection() as db:
+        db.execute("BEGIN")
+        task_id=resolve(db,client,run)["id"]
+        return dict(field=field,labels=practice.suggestions(db,task_id,date.today(),field,hint,knowledge))
+
+
 def read_material(lib,client,run,entry,part):
     """A hit is a citation pointer. The caller may read adjacent text without a dump."""
     if not isinstance(part,str) or not re.fullmatch(r"[1-9][0-9]{0,3}\.[1-9][0-9]{0,3}",part):
@@ -352,6 +365,9 @@ def linked(db,client,ident,query=""):
         sql+=f""" AND m.id IN (SELECT memory_id FROM memory_terms WHERE user_id=:user AND term IN ({params})
                  GROUP BY memory_id HAVING count(*)>=:minimum)"""
         args["minimum"]=min(2,len(keys))
+        if task_labels.needs_literal(query):
+            sql+=" AND instr(lower(m.topic||' '||m.text||' '||coalesce(m.method,'')),lower(:literal))>0"
+            args["literal"]=query
     sql+=" ORDER BY m.occurred_on DESC,m.updated_at DESC"
     if client["role"]!="owner":
         sql+=" LIMIT 6"
@@ -378,11 +394,12 @@ def context(db,client,header,query,facets=None):
             WHERE task_id=? AND kind='material' AND occurred_on<=? ORDER BY updated_at DESC LIMIT 4""",(ident,today))]
         return result
     keys=sorted(index.terms(query))[:64]
-    if not keys:
-        return result
     # Only tokenizer output enters the FTS expression. Restrict by both index and source task.
-    match='task:"'+ident+'" AND {heading words}:('+" OR ".join('"'+k+'"' for k in keys)+')'
+    match=('task:"'+ident+'" AND {heading words}:('+" OR ".join('"'+k+'"' for k in keys)+')') if keys else None
     result["attempts"]=practice.search(db,ident,date.fromisoformat(today),query,match,facets)
+    if not match:
+        return result
+    literal=task_labels.needs_literal(query)
     for kind,bucket in (("material","materials"),("progress","history")):
         seen=set()
         for hit in db.execute("""SELECT e.id,e.title,e.source,e.approach,e.gap,e.stage,e.occurred_on,
@@ -392,7 +409,7 @@ def context(db,client,header,query,facets=None):
                 ORDER BY bm25(project_search,0,0,0,4,1),e.occurred_on DESC,f.rowid LIMIT 80""",
                 dict(match=match,task=ident,kind=kind,today=today)):
             text=" ".join(hit[k] for k in ("title","excerpt","approach","gap","knowledge","ability","method","family"))
-            if query.casefold() not in text.casefold() and len(index.terms(text).intersection(keys))<min(2,len(keys)):
+            if query.casefold() not in text.casefold() and (literal or len(index.terms(text).intersection(keys))<min(2,len(keys))):
                 continue
             if hit["id"] in seen:
                 continue
@@ -415,7 +432,7 @@ def inspect_task(lib,ident,query,facets=None):
         if not query:
             result["entries"]=[dict(r) for r in db.execute("""
                 SELECT e.id,kind,title,substr(body,1,220) AS preview,source,approach,gap,stage,
-                occurred_on,updated_at,version,app,knowledge,ability,method,family,review,g.group_id
+                occurred_on,updated_at,version,app,e.knowledge,e.ability,e.method,e.family,review,g.group_id
                 FROM project_entries e LEFT JOIN project_groups g ON e.id=g.id
                 WHERE e.task_id=? AND kind!='link' ORDER BY occurred_on DESC,updated_at DESC""",(ident,))]
             practice.annotate(result["entries"],date.today())
@@ -581,6 +598,11 @@ def check_version(row,data):
 
 
 def dispatch(lib,verb,path,data):
+    if (verb,path)==("POST","/projects/labels"):
+        with lib.connection() as db:
+            db.execute("BEGIN")
+            ident=task(db,string(data,"task_id",32))["id"]
+            return {k:practice.suggestions(db,ident,date.today(),k) for k in practice.FACETS}
     if (verb,path)==("POST","/projects/extract"):
         return extract(data)
     if (verb,path)==("POST","/projects/view"):
@@ -636,11 +658,15 @@ def manage(db,verb,data):
     apps={r[0] for r in db.execute("SELECT id FROM workspace_grants WHERE active=1")}
     if not isinstance(readers,list) or any(not isinstance(a,str) or a not in apps for a in readers):
         raise Problem(400,"请选择有效的 AI 连接")
+    if verb=="PATCH" and "label_rules" not in data:
+        data=dict(data,label_rules=old["label_rules"])
     row=dict(fields(data),id=ident,version=version,updated_at=now())
-    db.execute("""INSERT INTO projects(id,title,goal,status,version,updated_at)
-        VALUES (:id,:title,:goal,:status,:version,:updated_at)
+    db.execute("""INSERT INTO projects(id,title,goal,status,version,updated_at,label_rules)
+        VALUES (:id,:title,:goal,:status,:version,:updated_at,:label_rules)
         ON CONFLICT(id) DO UPDATE SET title=:title,goal=:goal,status=:status,
-        version=:version,updated_at=:updated_at""",row)
+        version=:version,updated_at=:updated_at,label_rules=:label_rules""",row)
+    if verb=="PATCH" and old["label_rules"]!=row["label_rules"]:
+        practice.rebuild(db,ident)
     db.execute("DELETE FROM project_access WHERE task_id=?",(ident,))
     db.executemany("INSERT INTO project_access VALUES (?,?)",((ident,a) for a in set(readers)))
     db.execute("""DELETE FROM project_runs WHERE task_id=? AND app NOT IN

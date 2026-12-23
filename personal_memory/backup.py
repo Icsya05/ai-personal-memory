@@ -107,7 +107,12 @@ def snapshot(db):
         data[table] = [dict(row) for row in db.execute(
             f"SELECT {columns} FROM {table} WHERE {where} ORDER BY rowid")]
     if data["projects"]:
-        data["format"]=2
+        if any(row["label_rules"] for row in data["projects"]):
+            data["format"]=3
+        else:
+            data["format"]=2
+            for row in data["projects"]:
+                del row["label_rules"]
     else:
         for name in projects.TABLES:
             del data[name]
@@ -119,11 +124,18 @@ def snapshot(db):
 
 def validate(lib, clear):
     data = json.loads(clear)
-    if not isinstance(data, dict) or data.get("format") not in (1,2):
+    if not isinstance(data, dict) or data.get("format") not in (1,2,3):
         raise ValueError()
     if data["format"]==1:
         for name in projects.TABLES:
             data[name]=[]
+    if data["format"]==2:
+        if not isinstance(data["projects"],list):
+            raise ValueError()
+        for row in data["projects"]:
+            if not isinstance(row,dict) or "label_rules" in row:
+                raise ValueError()
+            row["label_rules"]=""
     for table, columns in TABLES.items():
         fields = set(columns.split(","))
         if not isinstance(data[table], list):

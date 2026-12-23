@@ -51,10 +51,15 @@ function taskEditor(t){
     l.append(c,g.name+(g.role==='writer'?' · 可写入':' · 只读'));shares.append(l);
   }
   shares.append(node('small',shares.children.length===1?'先在「AI 连接」添加本机连接，随后可在这里授权。':'授权包括任务内全部资料。关联的个人记忆仍受原有权限限制。'));
+  const names=node('details','','taskNames');
+  const rules=tInput('每行一组，可用知识点、能力、方法或同型题','label_rules',t?.label_rules,'area',4000,false);
+  rules.lastChild.placeholder='方法：回放核查、重看录像\n能力：识别前提、辨认前置条件';
+  names.append(node('summary','任务内的同义标签 · 可选'),rules,
+    node('small','常见别名已内置，如夹逼法和夹挤定理。额外名称只在本任务生效，保存后会重新分组，原文不变。删掉一行可取消该组设置。授权的 AI 可以查到使用中的标签。'));
   tDialog(t?'任务设置':'新建长任务',[
     tInput('任务名称','title',t?.title,'text',100),
     tInput('目标与约束','goal',t?.goal,'area',2000),
-    tSelect('状态','status',taskStatus,t?.status||'active'),shares
+    tSelect('状态','status',taskStatus,t?.status||'active'),names,shares
   ],async(body,f)=>{
     body.readers=new FormData(f).getAll('readers');
     if(t)Object.assign(body,{id:t.id,version:t.version});
@@ -125,11 +130,24 @@ function taskEntry(kind,row){
       dialog.close();
     };
   }
-  tDialog((row?'编辑':'添加')+taskTypes[kind],items,async values=>{
+  const form=tDialog((row?'编辑':'添加')+taskTypes[kind],items,async values=>{
     delete values.newKind;
     await api('/projects/entry',row?'PATCH':'POST',{...values,kind,task_id:id,id:row?.id,version:row?.version});
     taskTerm='';taskFacets={};taskTab=kind;
   },row&&{warning:'删除这条任务记录？',act:()=>api('/projects/entry','DELETE',{task_id:id,id:row.id,version:row.version})});
+  if(kind==='attempt'){
+    api('/projects/labels','POST',{task_id:id}).then(options=>{
+      if(!form.isConnected||taskId!==id)return;
+      for(const key of Object.keys(facetLabels)){
+        if(!options[key]?.length)continue;
+        const list=node('datalist');
+        list.id='taskOptions-'+key;
+        for(const text of options[key])list.append(new Option(text,text));
+        form.append(list);
+        form.elements.namedItem(key).setAttribute('list',list.id);
+      }
+    }).catch(e=>{if(form.isConnected)report(e)});
+  }
 }
 function taskLink(links){
   const search=tInput('查找原有记忆','keyword','','search',120,false);
@@ -196,6 +214,7 @@ function taskRow(r){
       const line=tBox('tEvidence',
         node('strong',r.selection_reason),
         node('span','同组 '+p.attempts+' 次 · '+(p.difficulty_on?'卡点后':'')+'独立完成 '+p.independent_days+' 天'));
+      if(r.matched_alias)line.append(node('span','检索别名 · '+r.matched_alias));
       if(p.prior_gap)line.append(node('span','此前卡点 · '+p.prior_gap));
       row.append(line);
     }

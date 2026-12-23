@@ -37,6 +37,20 @@ def run(p, folder, url):
     p.locator('.taskDialog select[name=stage]').select_option("提示后完成")
     click("保存")
     p.locator(".taskRow .tGap").wait_for()
+    click("任务设置")
+    click_names=p.get_by_text("任务内的同义标签 · 可选",exact=True)
+    click_names.click()
+    fill("label_rules","方法：构造辅助函数、搭桥函数")
+    click("保存")
+    p.locator(".taskDialog").wait_for(state="detached")
+    click("记一次尝试")
+    p.locator("#taskOptions-method option[value='构造辅助函数']").wait_for(state="attached")
+    click("取消")
+    term=p.locator(".tSearch input")
+    term.fill("搭桥函数")
+    term.press("Enter")
+    p.get_by_text("检索别名 · 搭桥函数",exact=True).wait_for()
+    click("清除")
     click("方法 · 构造辅助函数")
     p.locator(".tFilters").get_by_text("方法 · 构造辅助函数",exact=False).wait_for()
     click("能力 · 识别前提")
@@ -75,7 +89,7 @@ def run(p, folder, url):
     click("删除")
     p.get_by_text("我的任务",exact=True).wait_for()
     assert not errors,errors
-    print("PASS task editor, stage, PDF page search, context prompt, responsive layout, delete")
+    print("PASS task editor, alias search, label options, stage, PDF page search, context prompt, responsive layout, delete")
 
 
 if __name__=="__main__":

@@ -31,6 +31,132 @@ class ReviewTest(unittest.TestCase):
     def find(self,q="数列极限",**opts):
         return projects.recall(self.lib,self.client,self.run,q,**opts)["attempts"]
 
+    def rules(self,rules,task=None):
+        t=projects.inspect_task(self.lib,task or self.task,"")["task"]
+        return self.lib.dispatch("PATCH","/projects",dict(t,label_rules=rules))
+
+    def test_known_aliases_keep_raw_evidence_and_recall_both_directions(self):
+        gap=self.add(10,"提示后完成",method="夹挤定理",gap="漏掉绝对值")
+        head=self.add(2,method="夹逼法")
+        self.add(1,method="放缩法",body="不适合直接套夹逼法")
+        for name in ("夹挤定理","夹逼法","夹逼","迫敛定理"):
+            with self.subTest(name=name):
+                row,=self.find(name,facets={"method":name,"ability":"估计误差"})
+                self.assertEqual(row["id"],head)
+                self.assertEqual(row["method"],"夹逼法")
+                self.assertEqual(row["practice"]["evidence_id"],gap)
+                self.assertEqual(row["practice"]["independent_days"],1)
+                self.assertEqual(self.find(name)[0]["id"],head)
+        original=self.lib.dispatch("POST","/projects/read",dict(id=gap,task_id=self.task))
+        self.assertEqual(original["method"],"夹挤定理")
+        self.assertEqual(len(self.find()),2)
+        self.assertFalse(self.find("夹挤定理",facets={"knowledge":"夹逼法"}))
+
+    def test_custom_rules_are_local_reversible_and_apply_to_old_entries(self):
+        self.add(5,"仍有疑问",method="回放核查",gap="缺时间戳")
+        head=self.add(2,method="重看录像")
+        other=self.new_task()
+        self.add(1,task_id=other,method="重看录像")
+        self.assertEqual(len(self.find()),2)
+        rules="方法：回放核查、重看录像、逐帧复盘"
+        self.rules(rules)
+        hit,=self.find("逐帧复盘")
+        self.assertEqual(hit["id"],head)
+        self.assertEqual(hit["practice"]["prior_gap"],"缺时间戳")
+        self.assertNotIn("label_rules",projects.recall(self.lib,self.client,self.run,"逐帧复盘")["task"])
+        self.assertFalse(projects.inspect_task(self.lib,other,"逐帧复盘")["attempts"])
+        self.assertFalse(self.find("数列极限",facets={"ability":"逐帧复盘"}))
+        self.rules("")
+        self.assertFalse(self.find("逐帧复盘"))
+        self.assertEqual(len(self.find()),2)
+        self.assertFalse(any("archive_reason" in r and r["archive_reason"]
+                             for r in projects.inspect_task(self.lib,self.task,"")["entries"]))
+
+    def test_no_fuzzy_merge_of_formula_names_families_or_methods(self):
+        for a,b in (("C++","C#"),("x²","x2"),("夹逼法","夹逼法的反例"),
+                    ("二分查找","二叉搜索树"),("前缀和","差分"),("MB","Mb")):
+            with self.subTest(a=a):
+                ident=self.add(2,method=a,family=a+"练习")
+                self.add(1,method=b,family=a+"练习")
+                self.assertEqual([r["id"] for r in self.find(facets={"method":a})],[ident])
+        self.add(1,family="夹逼法")
+        self.add(3,family="夹挤定理")
+        self.assertEqual(len(self.find("夹逼",facets={"method":"夹逼"})),2)
+
+    def test_symbol_only_distinctions_do_not_leak_via_keyword_fallback(self):
+        self.add(1,method="C#")
+        self.assertFalse(self.find("C++"))
+        self.add(2,method="x2")
+        self.assertFalse(self.find("x²"))
+        self.add(3,method="C++")
+        self.assertEqual([r["method"] for r in self.find("C++")],["C++"])
+
+    def test_conflicting_or_invalid_rules_do_not_change_task(self):
+        from personal_memory.store import Problem
+        for value in ("方法：左、右\n方法：右、中","方法：夹逼法、二分查找",
+                      "知识点：", "方法：甲、", "字段：甲、乙", "方法：甲、甲", ["abc"]):
+            with self.subTest(value=value),self.assertRaises(Problem):
+                self.rules(value)
+        self.assertEqual(projects.inspect_task(self.lib,self.task,"")["task"]["version"],1)
+
+    def test_previous_index_can_be_repaired_without_changing_original_records(self):
+        first=self.add(5,"提示后完成",method="折半查找",gap="区间没有缩小")
+        self.add(2,method="二分查找")
+        with self.lib.connection(write=True) as db:
+            # Simulate the previous preview's three-column group projection.
+            db.execute("DELETE FROM project_groups WHERE id=?",(first,))
+            db.execute("INSERT INTO project_groups VALUES (?,?,?)",(first,self.task,"old"))
+            db.execute("DELETE FROM project_label_keys WHERE id=?",(first,))
+        self.lib=Library(self.lib.path)
+        row,=self.find("二分搜索")
+        self.assertEqual(row["practice"]["evidence_id"],first)
+        self.assertEqual(row["practice"]["attempts"],2)
+
+    def test_scoped_label_suggestions_only_return_active_names(self):
+        self.add(2,method="夹挤定理")
+        self.add(3,method="夹逼法")
+        self.add(2,method="过期",review="resolved")
+        self.add(2,method="其他任务",task_id=self.new_task())
+        self.add(-1,method="将来")
+        self.add(1200,method="久远")
+        self.add(1,method="不再使用",review="archive")
+        self.add(2,method="重复使用",knowledge="几何")
+        def names(**opts):
+            return projects.suggestions(self.lib,self.client,self.run,"method",**opts)["labels"]
+        self.assertEqual(set(names()),{"夹逼定理","重复使用"})
+        self.assertEqual(names(hint="夹挤"),["夹逼定理"])
+        self.assertEqual(names(hint="迫敛定理"),["夹逼定理"])
+        self.assertEqual(names(knowledge="几何"),["重复使用"])
+        for i in range(8):
+            self.add(1,method=f"独立方法{i}")
+        self.assertLessEqual(len(names()),6)
+        from personal_memory.store import Problem
+        with self.assertRaises(Problem):
+            projects.suggestions(self.lib,self.client,self.run,"title")
+
+    def test_label_rules_in_backup_and_legacy_default(self):
+        from personal_memory import backup
+        import json
+        self.add(8,method="平铺")
+        with self.lib.connection() as db:
+            old=backup.snapshot(db)
+        self.assertEqual(json.loads(old)["format"],2)
+        self.assertNotIn("label_rules",json.loads(old)["projects"][0])
+        legacy,_=backup.validate(self.lib,old)
+        self.assertEqual(legacy["projects"][0]["label_rules"],"")
+        self.rules("方法：平铺、展开陈列")
+        with self.lib.connection() as db:
+            clear=backup.snapshot(db)
+        self.assertEqual(json.loads(clear)["format"],3)
+        dst=Library(self.lib.path.parent/"alias_restore.db")
+        password="synthetic-label-restore"
+        saved=self.lib.dispatch("POST","/backup/export",dict(password=password))
+        req=dict(file=saved["file"],password=password)
+        preview=dst.dispatch("POST","/backup/preview",req)
+        dst.dispatch("POST","/backup/restore",dict(req,confirm=preview["confirm"]))
+        hit,=projects.inspect_task(dst,self.task,"展开陈列")["attempts"]
+        self.assertEqual(hit["method"],"平铺")
+
     def test_explicit_conflicts_are_rejected_without_reclassifying(self):
         from personal_memory.store import Problem
         for i,(kind,stage,body) in enumerate([

@@ -124,6 +124,8 @@ class BridgeTest(unittest.TestCase):
         self.assertFalse(call("recall",query="定义域")["evidence"])
         call("task_add",run_id=a,kind="attempt",source_id="trial",occurred_on="2026-01-01",
              title="方程",body="用换元法处理",method="换元法",knowledge="函数",ability="降次")
+        self.assertEqual(call("task_labels",run_id=a,field="method",knowledge="函数")["labels"],["换元法"])
+        self.assertEqual(call("task_labels",run_id=b,field="method")["labels"],[])
         self.assertFalse(call("task_recall",run_id=a,query="函数",practice_method="求导")["attempts"])
         self.assertEqual(1,len(call("task_recall",run_id=a,query="函数",practice_method="换元法",
                                    ability="降次")["attempts"]))
@@ -142,6 +144,7 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn("review_stage",str(denied))
         self.ui.request("DELETE","/connections/"+connection["id"])
         self.assertTrue(rpc("tools/call",name="task_recall",arguments=dict(run_id=a,query="定义域"))["isError"])
+        self.assertTrue(rpc("tools/call",name="task_labels",arguments=dict(run_id=a,field="method"))["isError"])
 
     def bridge(self, connection):
         config = connection["config"]
