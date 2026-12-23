@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import index
+from . import index, projects
 from .store import Problem, Store, string
 
 MAGIC = b"SHIYI-W1"
@@ -22,6 +22,7 @@ LIMIT = 32 * 1024 * 1024
 KEEP = 12
 NAME = re.compile(r"win-\d{8}-\d{12}-[0-9a-f]{8}\.shiyi")
 TABLES = {
+    **projects.TABLES,
     "memory_topics": "id,name",
     "memory_topic_names": "name,topic_id",
     "memories": "id,app,source_id,fingerprint,text,method,topic,subject,kind,fact_key,occurred_on,"
@@ -105,6 +106,11 @@ def snapshot(db):
                  if table == "notion_documents" else "user_id='local'")
         data[table] = [dict(row) for row in db.execute(
             f"SELECT {columns} FROM {table} WHERE {where} ORDER BY rowid")]
+    if data["projects"]:
+        data["format"]=2
+    else:
+        for name in projects.TABLES:
+            del data[name]
     clear = dump(data)
     if len(clear) > LIMIT:
         raise Problem(413, "备份内容超过 32 MB，未生成新备份。")
@@ -113,8 +119,11 @@ def snapshot(db):
 
 def validate(lib, clear):
     data = json.loads(clear)
-    if not isinstance(data, dict) or data.get("format") != 1:
+    if not isinstance(data, dict) or data.get("format") not in (1,2):
         raise ValueError()
+    if data["format"]==1:
+        for name in projects.TABLES:
+            data[name]=[]
     for table, columns in TABLES.items():
         fields = set(columns.split(","))
         if not isinstance(data[table], list):
@@ -158,6 +167,7 @@ def validate(lib, clear):
                 or not isinstance(row["body"],str) or not isinstance(json.loads(row["properties"]),dict)):
             raise ValueError()
         attached.add(row["memory_id"])
+    projects.validate(data)
     return data, len(live)
 
 
@@ -166,7 +176,8 @@ def apply_snapshot(lib, db, data):
     if db.execute("SELECT 1 FROM memories WHERE user_id!='local' LIMIT 1").fetchone():
         raise Problem(409, "请使用独立的拾忆桌面数据库。")
     db.execute("DELETE FROM restore_pending")
-    for table in ("memory_terms","memory_readers","memory_vectors","memory_method_vectors",
+    for table in ("project_access","project_runs","project_search","project_entries","projects",
+                  "memory_terms","memory_readers","memory_vectors","memory_method_vectors",
                   "notion_documents","memories","memory_topic_names","memory_topics"):
         db.execute(f"DELETE FROM {table}")
     for table, columns in TABLES.items():
@@ -182,6 +193,8 @@ def apply_snapshot(lib, db, data):
                     row.update(lib.clean(original,"local"))
             # Keys are the exact allowlist enforced in validate(), plus fixed derived columns.
             db.execute(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join(':'+k for k in row)})", row)
+            if table=="project_entries":
+                projects.project(db,row)
             if table == "memories" and not row["deleted"]:
                 index.project(db, row["id"], "local", row)
     db.execute("""INSERT INTO restore_pending SELECT id FROM memories
@@ -333,6 +346,7 @@ class Vault:
                              "sha256").hexdigest()
             if not restore:
                 return dict(count=count,documents=len(data["notion_documents"]),confirm=check,
+                            projects=len(data["projects"]),before_projects=db.execute("SELECT count(*) FROM projects").fetchone()[0],
                             before=db.execute("SELECT COUNT(*) FROM memories WHERE deleted=0").fetchone()[0])
             if not hmac.compare_digest(check, string(body,"confirm",64)):
                 raise Problem(409, "记忆或备份已变更，请重新预览。")
@@ -341,7 +355,7 @@ class Vault:
             if sys.platform == "win32":
                 with self.guard():
                     self.save_local(previous)
-            elif db.execute("SELECT 1 FROM memories LIMIT 1").fetchone():
+            elif db.execute("SELECT 1 FROM memories UNION ALL SELECT 1 FROM projects LIMIT 1").fetchone():
                 raise Problem(409, "非 Windows 设备仅支持恢复到空库。")
             apply_snapshot(self.lib, db, data)
             if snapshot(db) != clear:

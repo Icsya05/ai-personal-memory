@@ -1,0 +1,51 @@
+#projects{display:grid;gap:16px;min-width:0}
+#projects h1,#projects p,.taskDialog p,#projects strong,#projects small{overflow-wrap:anywhere;white-space:pre-wrap}
+#projects small,.taskDialog small{color:#686c87;font-size:12px}
+#projects h2{font-size:18px}
+.taskHero{background:radial-gradient(circle at 87% 30%,#ffcf99 0 21px,transparent 22px),repeating-radial-gradient(ellipse 240px 166px at 87% 30%,transparent 0 39px,#ffffff30 40px,transparent 41px),linear-gradient(118deg,#242057 0%,#5049c3 65%,#a191fd);color:#fff;border-radius:22px;display:flex;align-items:center;justify-content:space-between;padding:30px 36px;gap:18px;min-height:174px;box-shadow:0 9px 25px #4437bf13}
+.tHeading{max-width:72%;min-width:0}
+#projects .taskHero small{color:#e9e5ff;letter-spacing:1.5px;font-weight:600}
+.taskHero h1{margin:4px 0 6px;font-size:29px;line-height:1.35}
+.taskHero p{color:#eeeefe;max-height:180px;overflow:auto}
+.taskHero button{align-self:end;font-weight:600;color:#383094;height:42px}
+.taskGrid,.taskIntro{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:17px}
+.taskGrid:empty{display:none}
+.taskLine{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.taskRow,.tLatest,.tStep,.tCard{display:block;min-width:0;text-align:left;height:auto;white-space:normal;padding:20px 24px;background:white;border:1px solid #e3e4f3;border-radius:16px;box-shadow:0 3px 12px #20186605}
+.tStep{padding:30px;background:linear-gradient(145deg,#fff,#f5f5ff)}
+#projects .tStep small{color:#6051e2;font-size:22px;letter-spacing:2px}
+.tStep h3{margin:12px 0 6px}
+.tCard:hover{background:#f7f6ff;border-color:#b5affb}
+.tCard strong,.tLatest strong,.tText strong{display:block;color:#242541;font-weight:600;font-size:17px;margin:7px 0}
+.tCard p,.tLatest p,.tText p,.tStep p{color:#5e637c;line-height:1.75}
+.tCard p,.tLatest p,.tText p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.tCard p{min-height:46px;margin-bottom:16px;-webkit-line-clamp:2}
+.tLatest{border-left:4px solid #7064f0}
+.tBadge{color:#5248b6;background:#eeedff;border-radius:7px;padding:3px 10px;font-size:12px}
+.tSearch input{flex:1;min-width:120px}
+.tTabs{gap:4px}
+.tTabs button{background:transparent;border:0;color:#696b83}
+.tTabs .chosen{color:#473aa9;background:#e8e6ff;font-weight:600}
+.tText,.tText:hover{display:block;text-align:left;width:100%;padding:0;border:none;height:auto;background:transparent;white-space:normal}
+.tText:hover strong{color:#5649cd}
+.tText .tGap{color:#9d5522}
+.tText small{display:block;margin-top:8px}
+.tEmpty{padding:36px;text-align:center;color:#73728d}
+.taskDialog{width:min(620px,94vw);max-height:90vh;padding:22px;overflow:auto}
+.taskDialog .taskFields{display:flex;flex-direction:column;gap:14px;padding:16px 2px}
+.taskFields label,.tShares{display:grid;gap:7px;font-size:13px}
+.taskFields textarea,.taskFields input:not([type=checkbox]),.taskFields select,.tSearch input{width:100%;display:block;border-radius:9px;background:#fafaff;padding:9px 12px;border:1px solid #dddff0;color:#282842}
+.taskFields textarea{height:92px;resize:vertical}
+.taskFields select[size]{height:175px}
+.taskFields option{padding:4px}
+.taskFields textarea[name=body],.taskFields textarea[readonly]{height:176px}
+.tShares label{display:flex;align-items:center}
+.taskDialog .tDanger{color:#b14a4a}
+.tDimensions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.tChips{margin-top:13px}
+.tChips button{display:block;overflow:hidden;text-overflow:ellipsis;max-width:100%;height:29px;font-size:12px;background:#f3f5fc;color:#494674;border:0}
+@media(max-width:700px){
+.taskHero{padding:24px;display:grid;background:linear-gradient(138deg,#29245c,#675cf2)}
+.tHeading{max-width:100%}.taskHero button{justify-self:start}.taskLine{gap:6px}
+.taskLine button{padding:0 10px}.taskRow{padding:16px}
+}

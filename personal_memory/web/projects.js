@@ -1,0 +1,274 @@
+/* A task selection belongs to this page. An assistant opens its own independent run. */
+const taskArea=$('#projects'), taskTypes={progress:'进度',attempt:'关键尝试',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
+const taskStatus={active:'进行中',paused:'已暂停',done:'已完成'};
+let taskId='', taskTab='all', taskTerm='', taskTurn=0;
+$('#taskNav').onclick=()=>chooseTask('');
+function chooseTask(id){
+  taskId=id;taskTab='all';taskTerm='';go('projects');
+}
+function tButton(label,action,cls=''){
+  const b=node('button',label,cls);b.type='button';b.onclick=action;return b;
+}
+function tBox(cls,...children){
+  const box=node('div','',cls);box.append(...children);return box;
+}
+function tInput(label,name,value='',type='text',max=180,required=true){
+  const l=node('label',label),input=node(type==='area'?'textarea':'input');
+  if(type!=='area')input.type=type;
+  input.required=required;input.name=name;input.value=value;input.maxLength=max;
+  l.append(input);return l;
+}
+function tSelect(label,name,items,value){
+  const l=node('label',label),input=node('select');input.name=name;input.required=true;
+  for(const [k,v] of Object.entries(items))input.add(new Option(v,k));
+  input.value=value;l.append(input);return l;
+}
+function tDialog(title,items,accept,remove){
+  const d=node('dialog','','taskDialog'),f=node('form'),ok=node('button','保存','primary');
+  const cancel=()=>{if(discard())d.close()};
+  const actions=tBox('taskLine',node('span','','spacer'),tButton('取消',cancel),ok);
+  if(remove)actions.prepend(tButton('删除',e=>{
+    if(confirm(remove.warning))submit(e.currentTarget,async()=>{await remove.act();d.close();await refresh()});
+  },'tDanger'));
+  f.append(tBox('taskLine',node('h2',title),node('span','','spacer'),tButton('关闭',cancel)),
+    tBox('taskFields',...items),actions);
+  d.append(f);document.body.append(d);
+  f.oninput=()=>dirty=true;
+  f.onsubmit=e=>{e.preventDefault();submit(ok,async()=>{
+    await accept(Object.fromEntries(new FormData(f)),f);
+    d.close();await refresh();
+  })};
+  d.oncancel=e=>{if(!discard())e.preventDefault()};
+  d.onclose=()=>{dirty=false;document.body.append($('#toast'));d.remove()};
+  d.showModal();return f;
+}
+function taskEditor(t){
+  const shares=tBox('tShares',node('b','允许哪些 AI 使用这个任务'));
+  for(const g of data.connections.filter(x=>x.active)){
+    const l=node('label'),c=node('input');c.type='checkbox';c.name='readers';c.value=g.id;
+    c.checked=t?.readers.includes(g.id)||false;
+    l.append(c,g.name+(g.role==='writer'?' · 可写入':' · 只读'));shares.append(l);
+  }
+  shares.append(node('small',shares.children.length===1?'先在「AI 连接」添加本机连接，随后可在这里授权。':'授权包括任务内全部资料。关联的个人记忆仍受原有权限限制。'));
+  tDialog(t?'任务设置':'新建长任务',[
+    tInput('任务名称','title',t?.title,'text',100),
+    tInput('目标与约束','goal',t?.goal,'area',2000),
+    tSelect('状态','status',taskStatus,t?.status||'active'),shares
+  ],async(body,f)=>{
+    body.readers=new FormData(f).getAll('readers');
+    if(t)Object.assign(body,{id:t.id,version:t.version});
+    const saved=await api('/projects',t?'PATCH':'POST',body);
+    taskId=saved.id;taskTerm='';taskTab='all';
+  },t&&{warning:'删除整个任务和任务内资料？仅取消关联，原记忆会保留。',act:async()=>{
+    await api('/projects','DELETE',{id:t.id,version:t.version});taskId='';
+  }});
+}
+function taskEntry(kind,row){
+  const id=taskId,items=[tInput('标题','title',row?.title)];
+  if(kind==='material'){
+    const file=node('input');file.type='file';file.accept='.md,.txt,.pdf';
+    const input=node('label','导入文件或在下方粘贴原文');input.append(file);
+    items.push(input,node('small','文字版 PDF、TXT、Markdown，最多 12 MiB。保存提取的文字，原文件请自行留存。'),
+      tInput('出处、版本或链接','source',row?.source,'text',1000,false));
+    file.onchange=async()=>{
+      const doc=file.files[0];if(!doc)return;
+      const f=file.form,ok=f.querySelector('.primary');ok.disabled=file.disabled=true;
+      try{
+        if(doc.size>12*1024*1024)throw Error('超过 12 MiB，请拆分章节再导入');
+        if(f.elements.body.value&&!confirm('用文件文字替换当前正文？'))return;
+        const payload=await new Promise((resolve,reject)=>{
+          const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(doc);
+        });
+        const parsed=await api('/projects/extract','POST',{file:payload});
+        if(!f.isConnected)return;
+        f.elements.body.value=parsed.body;
+        f.elements.title.value||=doc.name.slice(0,180);f.elements.source.value||=doc.name;
+        dirty=true;toast('已提取 '+parsed.body.length+' 字，请核对后保存');
+      }catch(err){report(err)}finally{file.disabled=ok.disabled=false}
+    };
+  }
+  items.push(tInput(({material:'资料正文',progress:'进展、卡点与下次起点',attempt:'问题与实际作答'})[kind],
+    'body',row?.body,'area',kind==='material'?1500000:8000));
+  if(kind==='attempt'){
+    const states=['过程记录','独立完成','提示后完成','仍有疑问','看过答案'];
+    items.push(tBox('tDimensions',
+      tSelect('完成情况','stage',Object.fromEntries(states.map(x=>[x,x])),row?.stage||states[0]),
+      tSelect('日常检索','review',{normal:'自动筛选',keep:'长期保留',resolved:'问题已解决',archive:'归入历史'},row?.review||'normal'),
+      tInput('知识点','knowledge',row?.knowledge,'text',120,false),
+      tInput('考察能力','ability',row?.ability,'text',120,false),
+      tInput('使用方法','method',row?.method,'text',120,false),
+      tInput('同型题名称','family',row?.family,'text',120,false)),
+      node('small','条件和思路一致时沿用同型题名称。三个维度也相同时优先选代表题，三年前的普通题可在历史题中查看。'),
+      tInput('我当时怎么做的','approach',row?.approach,'area',2000,false),
+      tInput('暴露的问题','gap',row?.gap,'area',2000,false));
+  }
+  items.push(tInput('记录日期','occurred_on',row?.occurred_on||today(),'date'));
+  if(row){
+    const category=tSelect('分类','newKind',{progress:'进度',attempt:'关键尝试',material:'资料'},kind);
+    items.unshift(category);
+    category.lastChild.onchange=()=>{
+      const next=category.lastChild.value;
+      if(next===kind)return;
+      const f=category.closest('form');
+      const fields=Object.fromEntries(new FormData(f));
+      const details=[fields.source,fields.approach,fields.gap,fields.stage,fields.knowledge,fields.ability,fields.method,fields.family].filter(Boolean);
+      const body=[fields.body,...details].join('\n');
+      if(next!=='material'&&body.length>8000){
+        category.lastChild.value=kind;toast('正文超过 8000 字，请先拆分再改分类');return;
+      }
+      const dialog=f.closest('dialog');
+      dialog.addEventListener('close',()=>{
+        taskEntry(next,{...row,...fields,body,stage:'过程记录',gap:'',approach:'',source:''});
+        dirty=true;
+      });
+      dialog.close();
+    };
+  }
+  tDialog((row?'编辑':'添加')+taskTypes[kind],items,async values=>{
+    delete values.newKind;
+    await api('/projects/entry',row?'PATCH':'POST',{...values,kind,task_id:id,id:row?.id,version:row?.version});
+    taskTerm='';taskTab=kind;
+  },row&&{warning:'删除这条任务记录？',act:()=>api('/projects/entry','DELETE',{task_id:id,id:row.id,version:row.version})});
+}
+function taskLink(links){
+  const search=tInput('查找原有记忆','keyword','','search',120,false);
+  const choices=node('select');choices.name='ref_id';choices.size=7;choices.required=true;
+  const preview=node('small'),existing=new Set(links.map(x=>x.id));
+  const update=()=>{
+    const term=search.lastChild.value.toLowerCase().trim();choices.replaceChildren();
+    for(const r of data.memories){
+      if(r.subject!=='self'||state(r)||existing.has(r.id)||r.occurred_on>today())continue;
+      if(![r.topic,r.text,r.method].some(x=>x?.toLowerCase().includes(term)))continue;
+      choices.add(new Option(r.topic+' · '+r.text.slice(0,60),r.id));
+    }
+    choices.selectedIndex=-1;preview.textContent=choices.length?'选择一条查看原文':'没有可关联的有效本人记忆';
+  };
+  search.lastChild.oninput=update;update();
+  choices.onchange=()=>preview.textContent=data.memories.find(x=>x.id===choices.value)?.text;
+  const id=taskId;
+  tDialog('关联已有记忆',[search,choices,preview,node('small','只关联一份原文。原记忆删除、过期或权限撤销后，AI 无法再从这里读到。')],async values=>{
+    await api('/projects/entry','POST',{task_id:id,kind:'link',occurred_on:today(),ref_id:values.ref_id});
+    taskTerm='';taskTab='link';
+  });
+}
+
+function taskBanner(title,subtitle,tag,action){
+  const panel=tBox('taskHero',tBox('tHeading',node('small',tag),node('h1',title),node('p',subtitle)));
+  if(action)panel.append(action);
+  return panel;
+}
+function taskCard(t){
+  const card=tButton('',()=>chooseTask(t.id),'tCard');
+  card.append(tBox('taskLine',node('span',taskStatus[t.status],'tBadge'),node('small',t.id)),
+    node('strong',t.title),node('p',t.goal),node('small',t.total+' 条内容　进入任务 →'));return card;
+}
+function taskRow(r){
+  const linked=!!r.link_id,kind=linked?'link':r.kind;
+  const row=tBox('taskRow'),meta=tBox('taskLine',node('span',taskTypes[kind],'tBadge'),node('small',r.occurred_on));
+  if(r.stage)meta.append(node('small',r.stage));
+  if(r.archive_reason)meta.append(node('small',r.archive_reason));
+  if(r.review==='keep')meta.append(node('small','长期保留'));
+  if(r.part)meta.append(node('small','第 '+r.part.split('.')[0]+' 页 · 段 '+r.part.split('.')[1]));
+  if(r.app)meta.append(node('small',source(r)));
+  const editRow=async()=>{
+    if(linked||kind==='ordinary'){
+      const original=data.memories.find(x=>x.id===r.id);if(original)edit(original);
+    }else {
+      const requested=taskId;
+      const saved=await api('/projects/read','POST',{id:r.id,task_id:requested});
+      if(taskId===requested&&view==='projects')taskEntry(kind,saved);
+    }
+  };
+  const b=tButton('',e=>submit(e.currentTarget,editRow),'tText');
+  b.append(node('strong',r.title||r.topic),node('p',r.excerpt||r.preview||r.body||r.text));
+  if(r.approach)b.append(node('p','当时的做法　'+r.approach));
+  if(r.gap)b.append(node('p','暴露的问题　'+r.gap,'tGap'));
+  if(r.reason)b.append(node('small',r.reason));
+  if(r.source)b.append(node('small',r.source));
+  if(linked)meta.append(node('span','','spacer'),tButton('取消关联',e=>submit(e.currentTarget,async()=>{
+    await api('/projects/entry','DELETE',{task_id:taskId,id:r.link_id,version:r.link_version});await refresh();
+  })));
+  row.append(meta,b);
+  if(kind==='attempt'){
+    const chips=tBox('taskLine tChips');
+    for(const [name,label] of Object.entries({knowledge:'知识点',ability:'能力',method:'方法',family:'同型题'})){
+      if(r[name])chips.append(tButton(label+' · '+r[name],()=>{taskTerm=r[name];taskTab='attempt';renderProjects()}));
+    }
+    if(chips.childElementCount)row.append(chips);
+  }
+  return row;
+}
+function taskPrompt(t){
+  const d=node('dialog','','taskDialog');
+  const input=node('textarea');
+  input.value='请在本次对话调用拾忆 task_open，task_id 为 '+t.id+'。后续只在本对话沿用返回的 run_id。先看目标、上次进度和我的实际尝试，具体问题用 task_recall 先看任务证据，再结合 supplement 里的普通记忆，讲解时用 purpose=explain，引用材料注明来源。只有明确证据才用 task_add 更新任务。不要把你的解答算成我的独立成果，也不要将任务内容自动写进个人画像。';
+  input.readOnly=true;
+  const copy=tButton('复制指令',async()=>{
+    try{await navigator.clipboard.writeText(input.value);d.close();toast('已复制，可发给已授权的 AI')}
+    catch{input.select();toast('请按 Ctrl C 复制')}
+  },'primary');
+  d.append(tBox('taskFields',node('h2','在对话中接续任务'),node('p',t.readers.length?
+    '把这段话发给已授权且已加载新版拾忆工具的 AI。每个新对话发一次，切换任务时重新打开。':
+    '请先在任务设置中勾选允许访问的 AI 连接，再将以下指令发到对应的对话。'),input,
+    tBox('taskLine',tButton('关闭',()=>d.close()),copy)));
+  document.body.append(d);d.onclose=()=>{document.body.append($('#toast'));d.remove()};d.showModal();
+}
+async function renderProjects(){
+  const turn=++taskTurn,tasks=data.projects||[];
+  if(!tasks.some(t=>t.id===taskId))taskId='';
+  if(!taskId){
+    taskArea.replaceChildren(taskBanner('长任务','把目标、关键尝试和参考资料放在一起，让下一次对话接得上。','PROJECTS   /   任务空间',
+      tButton('＋ 新建长任务',()=>taskEditor())),
+      tBox('taskLine',node('h2','我的任务'),node('small',tasks.length+' 个 · 本机保存，包含在电脑加密备份中')),
+      tBox('taskGrid',...tasks.map(taskCard)));
+    if(!tasks.length)taskArea.append(tBox('taskIntro',...[
+      ['01','设定目标','备赛、做项目或学一门语言，都可以有独立的记录。'],
+      ['02','带上资料','导入教材和经验帖，关联以前的关键经历。'],
+      ['03','连接对话','让获准访问的 AI 查看进度，接着上次的难点继续。']
+    ].map(([num,label,text])=>tBox('tStep',node('small',num),node('h3',label),node('p',text)))));
+    return;
+  }
+  try{
+    const result=await api('/projects/view','POST',{task_id:taskId,query:taskTerm});
+    if(turn!==taskTurn||view!=='projects')return;
+    const t=result.task;
+    const top=tBox('taskLine',tButton('← 全部长任务',()=>chooseTask('')),node('span','','spacer'),
+      tButton('任务设置',()=>taskEditor(t)),tButton('连接对话',()=>taskPrompt(t),'primary'));
+    const hero=taskBanner(t.title,t.goal,taskStatus[t.status]+'    /    '+t.id);
+    const progress=result.progress;
+    const latest=tBox('tLatest',node('small','当前进度'+(progress?'  ·  '+progress.occurred_on:'')),
+      node('strong',progress?.title||'还没有进度记录'),node('p',progress?.body||'记下做到哪一步，下次好接着继续。'));
+    const actions=tBox('taskLine',tButton('＋ 记录进度',()=>taskEntry('progress'),'primary'),
+      tButton('记一次尝试',()=>taskEntry('attempt')),tButton('导入资料',()=>taskEntry('material')),
+      tButton('关联记忆',()=>taskLink(result.linked)));
+    const input=node('input');input.type='search';input.placeholder='搜知识点或做法 · 任务优先，同时查普通记忆';
+    input.value=taskTerm;input.maxLength=500;
+    const search=()=>{taskTerm=input.value.trim();taskTab='all';renderProjects()};
+    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)search()};
+    const searchBar=tBox('taskLine tSearch',input,tButton('搜索',search));
+    if(taskTerm)searchBar.append(tButton('清除',()=>{taskTerm='';renderProjects()}));
+    let entries=result.entries;
+    if(taskTerm){
+      entries=[];
+      for(const [key,kind] of [['attempts','attempt'],['materials','material'],['history','progress']])
+        entries.push(...result[key].map(r=>({...r,kind})));
+      if(progress&&[progress.title,progress.body].some(x=>x.toLowerCase().includes(taskTerm.toLowerCase())))
+        entries.unshift({...progress,kind:'progress'});
+    }
+    const archive=entries.filter(x=>x.archive_reason);
+    const all=[...entries.filter(x=>!x.archive_reason),...result.linked.map(x=>({...x,kind:'link'}))];
+    if(taskTerm)all.push(...result.supplement.map(x=>({...x,kind:'ordinary'})));
+    const tabs=tBox('taskLine tTabs');
+    for(const [k,v] of Object.entries({all:'全部',...taskTypes})){
+      if(k==='ordinary'&&!taskTerm||k==='archive'&&taskTerm)continue;
+      const count=k==='archive'?archive.length:k==='all'?all.length:all.filter(x=>x.kind===k).length;
+      tabs.append(tButton(v+' '+count,()=>{taskTab=k;renderProjects()},taskTab===k?'chosen':''));
+    }
+    const rows=taskTab==='archive'?archive:all.filter(x=>taskTab==='all'||x.kind===taskTab);
+    taskArea.replaceChildren(top,hero,latest,actions,searchBar,tabs,
+      node('small','仅本机 · 加密备份包含任务及资料文字，暂不参与手机云同步。'),
+      ...rows.map(taskRow));
+    if(taskTab==='archive')taskArea.insertBefore(node('small','这些题默认不交给 AI。可打开原文，改为长期保留或自行删除。'),taskArea.querySelector('.taskRow'));
+    if(!rows.length)taskArea.append(node('p',taskTerm?'任务和普通库均未查到证据，请尝试更短的关键词。':'这里还没有记录。','tEmpty'));
+  }catch(e){if(turn===taskTurn){taskArea.replaceChildren(tButton('返回长任务',()=>chooseTask('')));report(e)}}
+}

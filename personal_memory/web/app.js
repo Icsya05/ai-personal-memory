@@ -38,7 +38,7 @@ const views={all:'全部记忆',mine:'我记录的',ai:'AI 记录的',notion:'No
 const sections={profile:'个人档案',practice:'题目与作答',notes:'知识笔记',plans:'计划与任务'};
 const kinds={background:'背景',exercise:'题目',knowledge:'知识',task:'任务',preference:'偏好',goal:'目标',skill:'能力',experience:'经历',decision:'决定',time:'时间',constraint:'限制条件',unclassified:'未分类'};
 Object.assign(paths,{background:paths.profile,exercise:paths.practice,knowledge:paths.notes,task:paths.plans});
-const labels={...views,...sections,...kinds,connect:'AI 连接'};
+const labels={...views,...sections,...kinds,connect:'AI 连接',projects:'长任务'};
 const editor=$('#editor'), fields=$('#editForm').elements, grant=$('#grantForm').elements;
 const doc=m=>data.documents?.[m?.id];
 const menu={}, query=$('#query'), topic=$('#topic'), sort=$('#sort');
@@ -83,7 +83,7 @@ async function api(path,method='GET',body){
     if (result.error.includes('fact labels')) throw Error('事实标签可使用小写英文、数字和点、横线或下划线分隔。');
     throw Error(result.error);
   }
-  if(method!=='GET'&&!path.startsWith('/cloud/'))dispatchEvent(new Event('shiyi-write'));
+  if(method!=='GET'&&!path.startsWith('/cloud/')&&!path.startsWith('/projects'))dispatchEvent(new Event('shiyi-write'));
   return result;
 }
 function report(err){toast(err instanceof TypeError?'连接中断，请重新打开记忆库。':err.message)}
@@ -145,10 +145,14 @@ function portrait(rows){
   box.append(grid);
 }
 function render(){
-  const connecting=view==='connect';
+  const connecting=view==='connect',tasks=view==='projects';
+  $('#taskNav').classList.toggle('active',tasks);
+  $('#taskNav small').textContent=data.projects?.length||'';
+  $('#projects').hidden=!tasks;
+  $('.headline').hidden=tasks;
   $('#links').hidden=$('#add').hidden=!connecting;
-  $('#recall').hidden=connecting;
-  $('#library').hidden=$('#new').hidden=$('.search').hidden=connecting;
+  $('#recall').hidden=connecting||tasks;
+  $('#library').hidden=$('#new').hidden=$('.search').hidden=connecting||tasks;
   $('#connect').classList.toggle('active',connecting);
   $('#current').textContent=$('h1').textContent=labels[view];
   for(const [k,b] of Object.entries(menu)){
@@ -159,6 +163,7 @@ function render(){
   }
   menu.notion.hidden=view!=='notion'&&!data.memories.some(fromNotion);
   $('#summary').textContent=connecting?'独立授权 · 随时撤销':'本机保存 · '+data.connections.filter(x=>x.active).length+' 个授权连接';
+  if(tasks)return renderProjects();
   if(connecting)return connections();
   const term=query.value.trim().toLowerCase();
   $('#recap').hidden=!related;
@@ -319,7 +324,8 @@ function connections(){
   for(const g of active){
     const row=node('div','','grant'), detail=node('div'), del=node('button','撤销');
     detail.append(node('b',g.name),node('small',(g.role==='writer'?'读写':'只读')+' · '+(g.scope==='all_self'?'全部有效的本人记忆':'指定和自己写入的记忆')));
-    const actions={list:'上次浏览',remember:'上次写入',recall:'上次查询',check_evidence:'上次核对证据'};
+    const actions={list:'上次浏览',remember:'上次写入',recall:'上次查询',check_evidence:'上次核对证据',
+      task_open:'上次打开任务',task_add:'上次写入长任务',task_recall:'上次查询长任务',task_read:'上次阅读资料'};
     const status=g.last_used_at?actions[g.last_tool]+' · '+new Date(g.last_used_at).toLocaleString('zh-CN'):'尚无成功调用';
     detail.append(node('br'),node('small',status,g.last_used_at?'experience':''));
     del.onclick=()=>{
@@ -366,7 +372,7 @@ $('#connect').onclick=()=>go('connect');
 $('#new').onclick=()=>edit(null);
 document.onkeydown=e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){
-    e.preventDefault(); if(view==='connect')go('all'); query.focus();
+    e.preventDefault(); if(view==='connect'||view==='projects')go('all'); query.focus();
   }
 };
 window.onfocus=()=>{if(!document.querySelector('dialog[open]'))refresh().catch(report)};
