@@ -38,6 +38,9 @@ def run(p, folder, url):
     click("保存")
     p.locator(".taskRow .tGap").wait_for()
     click("方法 · 构造辅助函数")
+    p.locator(".tFilters").get_by_text("方法 · 构造辅助函数",exact=False).wait_for()
+    click("能力 · 识别前提")
+    p.locator(".tFilters button").nth(1).wait_for()
     click("清除")
     pdf=folder/"lecture.pdf"
     aux=p.context.new_page()

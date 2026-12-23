@@ -122,6 +122,24 @@ class BridgeTest(unittest.TestCase):
         self.assertFalse(call("task_recall",run_id=b,query="定义域")["materials"])
         self.assertIn("求导之前",str(call("task_recall",run_id=a,query="定义域")))
         self.assertFalse(call("recall",query="定义域")["evidence"])
+        call("task_add",run_id=a,kind="attempt",source_id="trial",occurred_on="2026-01-01",
+             title="方程",body="用换元法处理",method="换元法",knowledge="函数",ability="降次")
+        self.assertFalse(call("task_recall",run_id=a,query="函数",practice_method="求导")["attempts"])
+        self.assertEqual(1,len(call("task_recall",run_id=a,query="函数",practice_method="换元法",
+                                   ability="降次")["attempts"]))
+        case=dict(run_id=a,kind="attempt",source_id="second",occurred_on="2026-01-02",
+                  title="练习",body="教练让我从反面想，我照做以后完成了证明。",stage="独立完成")
+        refusal=call("task_add",**case)
+        self.assertEqual(refusal["status"],"review_stage")
+        self.assertFalse(refusal["created"])
+        self.assertNotIn(case["body"],str(refusal))
+        self.assertFalse(call("task_recall",run_id=a,query="反面")["attempts"])
+        retry=call("task_add",**dict(case,stage="提示后完成"))
+        self.assertTrue(retry["created"])
+        self.assertFalse(call("task_add",**dict(case,stage="提示后完成"))["created"])
+        denied=rpc("tools/call",name="task_add",arguments=dict(case,source_id="stop",body="请不要记下来"))
+        self.assertTrue(denied["isError"])
+        self.assertNotIn("review_stage",str(denied))
         self.ui.request("DELETE","/connections/"+connection["id"])
         self.assertTrue(rpc("tools/call",name="task_recall",arguments=dict(run_id=a,query="定义域"))["isError"])
 

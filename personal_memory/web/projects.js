@@ -1,10 +1,11 @@
 /* A task selection belongs to this page. An assistant opens its own independent run. */
 const taskArea=$('#projects'), taskTypes={progress:'进度',attempt:'关键尝试',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
 const taskStatus={active:'进行中',paused:'已暂停',done:'已完成'};
-let taskId='', taskTab='all', taskTerm='', taskTurn=0;
+let taskId='', taskTab='all', taskTerm='', taskTurn=0, taskFacets={};
+const facetLabels={knowledge:'知识点',ability:'能力',method:'方法',family:'同型题'};
 $('#taskNav').onclick=()=>chooseTask('');
 function chooseTask(id){
-  taskId=id;taskTab='all';taskTerm='';go('projects');
+  taskId=id;taskTab='all';taskTerm='';taskFacets={};go('projects');
 }
 function tButton(label,action,cls=''){
   const b=node('button',label,cls);b.type='button';b.onclick=action;return b;
@@ -58,7 +59,7 @@ function taskEditor(t){
     body.readers=new FormData(f).getAll('readers');
     if(t)Object.assign(body,{id:t.id,version:t.version});
     const saved=await api('/projects',t?'PATCH':'POST',body);
-    taskId=saved.id;taskTerm='';taskTab='all';
+    taskId=saved.id;taskTerm='';taskFacets={};taskTab='all';
   },t&&{warning:'删除整个任务和任务内资料？仅取消关联，原记忆会保留。',act:async()=>{
     await api('/projects','DELETE',{id:t.id,version:t.version});taskId='';
   }});
@@ -127,7 +128,7 @@ function taskEntry(kind,row){
   tDialog((row?'编辑':'添加')+taskTypes[kind],items,async values=>{
     delete values.newKind;
     await api('/projects/entry',row?'PATCH':'POST',{...values,kind,task_id:id,id:row?.id,version:row?.version});
-    taskTerm='';taskTab=kind;
+    taskTerm='';taskFacets={};taskTab=kind;
   },row&&{warning:'删除这条任务记录？',act:()=>api('/projects/entry','DELETE',{task_id:id,id:row.id,version:row.version})});
 }
 function taskLink(links){
@@ -148,7 +149,7 @@ function taskLink(links){
   const id=taskId;
   tDialog('关联已有记忆',[search,choices,preview,node('small','只关联一份原文。原记忆删除、过期或权限撤销后，AI 无法再从这里读到。')],async values=>{
     await api('/projects/entry','POST',{task_id:id,kind:'link',occurred_on:today(),ref_id:values.ref_id});
-    taskTerm='';taskTab='link';
+    taskTerm='';taskFacets={};taskTab='link';
   });
 }
 
@@ -190,9 +191,19 @@ function taskRow(r){
   })));
   row.append(meta,b);
   if(kind==='attempt'){
+    if(r.practice){
+      const p=r.practice;
+      const line=tBox('tEvidence',
+        node('strong',r.selection_reason),
+        node('span','同组 '+p.attempts+' 次 · '+(p.difficulty_on?'卡点后':'')+'独立完成 '+p.independent_days+' 天'));
+      if(p.prior_gap)line.append(node('span','此前卡点 · '+p.prior_gap));
+      row.append(line);
+    }
     const chips=tBox('taskLine tChips');
-    for(const [name,label] of Object.entries({knowledge:'知识点',ability:'能力',method:'方法',family:'同型题'})){
-      if(r[name])chips.append(tButton(label+' · '+r[name],()=>{taskTerm=r[name];taskTab='attempt';renderProjects()}));
+    for(const [name,label] of Object.entries(facetLabels)){
+      if(r[name])chips.append(tButton(label+' · '+r[name],()=>{
+        taskFacets[name]=r[name];taskTerm=r[name];taskTab='attempt';renderProjects();
+      }));
     }
     if(chips.childElementCount)row.append(chips);
   }
@@ -229,7 +240,7 @@ async function renderProjects(){
     return;
   }
   try{
-    const result=await api('/projects/view','POST',{task_id:taskId,query:taskTerm});
+    const result=await api('/projects/view','POST',{task_id:taskId,query:taskTerm,facets:taskFacets});
     if(turn!==taskTurn||view!=='projects')return;
     const t=result.task;
     const top=tBox('taskLine',tButton('← 全部长任务',()=>chooseTask('')),node('span','','spacer'),
@@ -243,10 +254,19 @@ async function renderProjects(){
       tButton('关联记忆',()=>taskLink(result.linked)));
     const input=node('input');input.type='search';input.placeholder='搜知识点或做法 · 任务优先，同时查普通记忆';
     input.value=taskTerm;input.maxLength=500;
-    const search=()=>{taskTerm=input.value.trim();taskTab='all';renderProjects()};
+    const search=()=>{taskTerm=input.value.trim();if(!taskTerm)taskFacets={};taskTab=Object.keys(taskFacets).length?'attempt':'all';renderProjects()};
     input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)search()};
     const searchBar=tBox('taskLine tSearch',input,tButton('搜索',search));
-    if(taskTerm)searchBar.append(tButton('清除',()=>{taskTerm='';renderProjects()}));
+    if(taskTerm)searchBar.append(tButton('清除',()=>{taskTerm='';taskFacets={};taskTab='all';renderProjects()}));
+    const filters=tBox('taskLine tFilters');
+    for(const [name,value] of Object.entries(taskFacets)){
+      filters.append(tButton(facetLabels[name]+' · '+value+' ×',()=>{
+        delete taskFacets[name];
+        if(taskTerm===value)taskTerm=Object.values(taskFacets).at(-1)||'';
+        renderProjects();
+      }));
+    }
+    if(filters.childElementCount)searchBar.append(filters);
     let entries=result.entries;
     if(taskTerm){
       entries=[];

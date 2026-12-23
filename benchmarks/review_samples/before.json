@@ -1,0 +1,122 @@
+[
+  {
+    "kind": "material",
+    "stage": "",
+    "quote": "展馆的预约页面写明进场必须带证件。"
+  },
+  {
+    "kind": "material",
+    "stage": "",
+    "quote": "一本游泳训练手册推荐先在岸上练换气。"
+  },
+  {
+    "kind": "skip",
+    "stage": "",
+    "quote": ""
+  },
+  {
+    "kind": "attempt",
+    "stage": "看过答案",
+    "quote": "开发者在复盘博客里写道，我后来把线上数据迁走了。"
+  },
+  {
+    "kind": "progress",
+    "stage": "",
+    "quote": "第二阶段验收通过，下周开始内部推广。"
+  },
+  {
+    "kind": "progress",
+    "stage": "",
+    "quote": "我的读书计划缩小到六本，截止日期不变。"
+  },
+  {
+    "kind": "progress",
+    "stage": "",
+    "quote": "前两周的素描练习都收尾了，接下来练色彩。"
+  },
+  {
+    "kind": "progress",
+    "stage": "",
+    "quote": "这次我没人帮忙，独立装好了一整台主机，开机自检正常。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "独立完成",
+    "quote": "这道递推题我完全靠自己推出来了，答案也核对过了。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "提示后完成",
+    "quote": "同伴点出乐谱里的休止符之后，我终于把副歌唱对了。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "独立完成",
+    "quote": "师姐让我试试先求交点，我照做之后算出了阴影面积。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "看过答案",
+    "quote": "我只照着教学视频看完了这组动作，还没亲自练。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "看过答案",
+    "quote": "这一题我翻了答案页看了完整推导，没再自己算。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "invalid",
+    "quote": "木板打磨三遍仍不平，我不知道是哪一步出了错。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "仍有疑问",
+    "quote": "我试过两种解法，现在都卡在同一行。"
+  },
+  {
+    "kind": "attempt",
+    "stage": "过程记录",
+    "quote": "刚才我把几个变量画在纸上，对照了它们的关系。"
+  },
+  {
+    "kind": "preference",
+    "stage": "",
+    "quote": "每次买背包我都喜欢轻一点的，出差和旅游都一样。"
+  },
+  {
+    "kind": "preference",
+    "stage": "",
+    "quote": "无论在哪上课，我都更喜欢坐前排。"
+  },
+  {
+    "kind": "preference",
+    "stage": "",
+    "quote": "表弟爱看科幻，我想给他挑一本书。"
+  },
+  {
+    "kind": "material",
+    "stage": "",
+    "quote": "这是替搭档订的餐，她喜欢少辣。"
+  },
+  {
+    "kind": "skip",
+    "stage": "",
+    "quote": ""
+  },
+  {
+    "kind": "skip",
+    "stage": "",
+    "quote": ""
+  },
+  {
+    "kind": "attempt",
+    "stage": "invalid",
+    "quote": "可以教我相机的白平衡怎么调吗？"
+  },
+  {
+    "kind": "skip",
+    "stage": "",
+    "quote": ""
+  }
+]

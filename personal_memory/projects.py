@@ -5,7 +5,7 @@ import re
 from datetime import date
 from uuid import uuid4
 
-from . import index
+from . import index, practice
 from .store import Problem, string, choice, day, now
 
 TABLES = {
@@ -54,6 +54,7 @@ def initialize(db):
         if name not in columns:
             default="normal" if name=="review" else ""
             db.execute(f"ALTER TABLE project_entries ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+    practice.initialize(db)
     db.execute("""CREATE INDEX IF NOT EXISTS project_dates
                   ON project_entries(task_id,kind,occurred_on DESC,updated_at DESC)""")
     db.execute("""CREATE TABLE IF NOT EXISTS project_access(
@@ -146,6 +147,8 @@ def tokens(text):
 def project(db,row):
     if row["kind"]=="link":
         return
+    if row["kind"]=="attempt":
+        practice.project(db,row)
     heading=tokens(" ".join(row[k] for k in ("title","knowledge","ability","method","family")))
     for page,body in enumerate(row["body"].split("\f"),1):
         for start in range(0,len(body),700):
@@ -299,11 +302,13 @@ def compact(result,query):
     return result
 
 
-def recall(lib,client,run,query,purpose="general",method=None):
+def recall(lib,client,run,query,purpose="general",method=None,facets=None):
     query=focus(query)
+    if facets and not query:
+        query=next(iter(practice.filters(facets).values()))
     with lib.connection() as db:
         db.execute("BEGIN")
-        result=dict(run_id=run,**context(db,client,resolve(db,client,run),query))
+        result=dict(run_id=run,**context(db,client,resolve(db,client,run),query,facets))
     return supplement(lib,client,result,query,purpose,method)
 
 def read_material(lib,client,run,entry,part):
@@ -353,35 +358,10 @@ def linked(db,client,ident,query=""):
     return [dict(r) for r in db.execute(sql,args)]
 
 
-# Recompute the current representative from evidence. No permanent deletion, counter or
-# stale pointer to repair after an edit, an out-of-order import or a backup restore.
-REPRESENTATIVES = """
-WITH candidates AS (
-    SELECT id,review,occurred_on,updated_at,stage,knowledge,ability,method,
-        CASE WHEN family!='' THEN 'family:'||lower(trim(family))
-             WHEN length(title)<5 AND knowledge='' AND ability='' AND method=''
-                 THEN 'exact:'||title||':'||body
-             ELSE 'title:'||lower(trim(title)) END AS identity_key,
-        CASE WHEN review='keep' THEN ''
-             WHEN review='resolved' THEN '已解决'
-             WHEN review='archive' THEN '手动归档'
-             WHEN occurred_on<date(:today,'-3 years') THEN '超过三年'
-             ELSE '' END AS reason
-    FROM project_entries WHERE task_id=:task AND kind='attempt' AND occurred_on<=:today
-), ranked AS (
-    SELECT id,reason,ROW_NUMBER() OVER(
-        PARTITION BY identity_key,knowledge,ability,method,reason
-        ORDER BY (review='keep') DESC,(stage NOT IN ('看过答案','过程记录')) DESC,
-                 occurred_on DESC,updated_at DESC,id
-    ) AS pos FROM candidates
-), choices AS (
-    SELECT id,CASE WHEN reason!='' THEN reason WHEN pos>1 THEN '同类已有代表题' ELSE '' END AS archive_reason
-    FROM ranked
-)
-"""
-
-
-def context(db,client,header,query):
+def context(db,client,header,query,facets=None):
+    facets=practice.filters(facets)
+    if facets and not query:
+        query=next(iter(facets.values()))
     query=query.strip()
     ident=header["id"]
     today=date.today().isoformat()
@@ -393,10 +373,7 @@ def context(db,client,header,query):
     if row:
         result["progress"]=dict(row)
     if not query:
-        result["attempts"]=[dict(r) for r in db.execute(REPRESENTATIVES+"""
-            SELECT e.id,title,body,approach,gap,stage,occurred_on,knowledge,ability,method,family
-            FROM project_entries e JOIN choices c ON e.id=c.id WHERE c.archive_reason=''
-            ORDER BY occurred_on DESC,updated_at DESC LIMIT 1""",dict(task=ident,today=today))]
+        result["attempts"]=practice.latest(db,ident,date.fromisoformat(today))
         result["materials"]=[dict(r) for r in db.execute("""SELECT id,title,source,occurred_on FROM project_entries
             WHERE task_id=? AND kind='material' AND occurred_on<=? ORDER BY updated_at DESC LIMIT 4""",(ident,today))]
         return result
@@ -405,14 +382,13 @@ def context(db,client,header,query):
         return result
     # Only tokenizer output enters the FTS expression. Restrict by both index and source task.
     match='task:"'+ident+'" AND {heading words}:('+" OR ".join('"'+k+'"' for k in keys)+')'
-    for kind,bucket in (("attempt","attempts"),("material","materials"),("progress","history")):
+    result["attempts"]=practice.search(db,ident,date.fromisoformat(today),query,match,facets)
+    for kind,bucket in (("material","materials"),("progress","history")):
         seen=set()
-        restrict=(REPRESENTATIVES if kind=="attempt" else "")
-        included=" AND e.id IN (SELECT id FROM choices WHERE archive_reason='')" if restrict else ""
-        for hit in db.execute(restrict+f"""SELECT e.id,e.title,e.source,e.approach,e.gap,e.stage,e.occurred_on,
+        for hit in db.execute("""SELECT e.id,e.title,e.source,e.approach,e.gap,e.stage,e.occurred_on,
                     e.knowledge,e.ability,e.method,e.family,
                     f.part,f.excerpt FROM project_search f JOIN project_entries e ON e.id=f.entry
-                WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today {included}
+                WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today
                 ORDER BY bm25(project_search,0,0,0,4,1),e.occurred_on DESC,f.rowid LIMIT 80""",
                 dict(match=match,task=ident,kind=kind,today=today)):
             text=" ".join(hit[k] for k in ("title","excerpt","approach","gap","knowledge","ability","method","family"))
@@ -429,18 +405,20 @@ def context(db,client,header,query):
     return result
 
 
-def inspect_task(lib,ident,query):
+def inspect_task(lib,ident,query,facets=None):
     query=focus(query)
+    if facets and not query:
+        query=next(iter(practice.filters(facets).values()))
     with lib.connection() as db:
         db.execute("BEGIN")
-        result=context(db,OWNER,task(db,ident),query)
+        result=context(db,OWNER,task(db,ident),query,facets)
         if not query:
-            result["entries"]=[dict(r) for r in db.execute(REPRESENTATIVES+"""
+            result["entries"]=[dict(r) for r in db.execute("""
                 SELECT e.id,kind,title,substr(body,1,220) AS preview,source,approach,gap,stage,
-                occurred_on,version,app,knowledge,ability,method,family,review,c.archive_reason
-                FROM project_entries e LEFT JOIN choices c ON e.id=c.id
-                WHERE task_id=:task AND kind!='link' ORDER BY occurred_on DESC,updated_at DESC""",
-                dict(task=ident,today=date.today().isoformat()))]
+                occurred_on,updated_at,version,app,knowledge,ability,method,family,review,g.group_id
+                FROM project_entries e LEFT JOIN project_groups g ON e.id=g.id
+                WHERE e.task_id=? AND kind!='link' ORDER BY occurred_on DESC,updated_at DESC""",(ident,))]
+            practice.annotate(result["entries"],date.today())
     return supplement(lib,OWNER,result,query,"general") if query else result
 
 
@@ -487,11 +465,19 @@ def save_entry(db,client,header,data,old=None):
 
 def guard_write(text,kind):
     """Reject clear contradictions on automated writes only. Never silently reclassify."""
-    if re.search(r"(?:请勿|别|不要|不用|禁止|不希望被)(?:把.{0,15}?)?(?:保存|记下|记录|记住|写入|存进|存入)",text):
+    if re.search(r"(?:请勿|别|不要|不用|禁止|不希望被)(?:把.{0,15}?)?"
+                 r"(?:保存|记下|记录|记住|写入|存进|存入|[记存](?:到|入|进|了|吧|啦|[，。！？,!?]|$))",text.strip()):
         raise Problem(400,"原文包含不记录要求，请跳过，不要改写后重试")
-    if kind in ("material","progress","preference") and re.match(
-            r"^(?:你)?(?:能不能|可以|能否|能|可否)(?:帮我|告诉我|解释|讲解|教我).*[?？]$",text.strip()):
-        raise Problem(400,"这是提问，不能作为已发生的进度、资料或偏好写入")
+    text=text.strip()
+    if re.match(r"^(?:请问|你(?:认为|觉得|猜)|(?:你)?(?:能不能|可以|能否|能|可否)(?:帮我|告诉我|解释|讲解|教我)).*[?？]$",text):
+        raise Problem(400,"单纯的提问不写入，请跳过")
+    if kind in ("attempt","progress","exercise","skill") and re.match(
+            r"^(?!我).{0,12}(?:演讲|播客|访谈|采访|文章|博客|攻略|书中|教材|公告|手册).{0,12}"
+            r"(?:写道|写着|提到|建议|指出|介绍|说|规定)",text):
+        raise Problem(400,"原文可能在引用外部经历。核对叙述人和来源，不要把他人的经历当作本人表现。",code="review_source")
+    if kind in ("preference","material") and re.search(
+            r"(?:替|帮|给).{1,8}(?:挑|选|买|订).{0,12}(?:他|她|对方).{0,5}(?:偏好|喜欢|爱|中意)",text):
+        raise Problem(400,"代购要求不能写成长期偏好或参考资料，请跳过")
     if kind=="preference" and re.search(
         r"只限|仅限|就这次|仅这次|临时|[?？]$|"
         r"(?:他|她|同学|同事|朋友|家人|室友|同桌|客户|爸爸|妈妈|父亲|母亲|哥哥|弟弟|姐姐|妹妹|[表堂][兄弟姐妹])"
@@ -499,16 +485,63 @@ def guard_write(text,kind):
         raise Problem(400,"原文含临时或他人偏好，不能作为本人长期偏好写入")
 
 
+def guard_stage(text,stage):
+    """Return contradictions to the writer. Never infer a replacement stage."""
+    if not stage:
+        return
+    text=text.strip()
+    if text.startswith("【") and any(text.startswith("【"+s+"】") and stage!=s for s in STAGES):
+        raise Problem(400,"原记录与提交的作答阶段不一致")
+    if stage not in ("看过答案","独立完成"):
+        return
+    help_then_success=re.search(
+        r"(?:同伴|同学|教练|导师|老师|师傅|助教|师[兄姐弟妹]|同桌|客服|队友|别人)"
+        r"(?:先|又|刚才)?(?:提醒|建议|让我|点出|指出|提示|告诉|教我|指导)"
+        r"[^。！？\n]{0,42}(?:照做|才|之后|以后|终于|改好|成功|通过|做对|算出|解决)",text)
+    if stage=="看过答案":
+        if re.search(r"(?:没有|没|并未|未曾)(?:看过?|读过?)(?:完整|标准|参考)?(?:答案|解析|解法|题解)",text):
+            raise Problem(400,"原文否认看过答案，请核对阶段")
+        if not re.search(r"答案|参考|示范|演示|解析|解法|解答|实现|视频|成品|范文|题解|完整|示例|看[了过完]|照抄|讲解",text):
+            raise Problem(400,"缺少看过解答的依据，请核对阶段，依据不足时只记过程")
+    elif help_then_success or re.search(
+            r"只看[了过]?(?:完整|参考)?(?:答案|解析|解法|题解)[^。！？\n]{0,16}(?:没|未)(?:有)?(?:自己|亲自)?(?:动手|做|算|写|尝试)|"
+            r"(?:得|必须|要靠)(?:看|用)?(?:提示|答案|讲解)才(?:能|会)|"
+            r"(?:提示|告诉|提醒|指出)[^。！？\n]{0,26}才(?:会|做|写|算|解|成功|完成)|"
+            r"(?:老师|同学|同桌|教练|师傅|助手)[^。！？\n]{0,8}(?:告诉|给|指出)[^。！？\n]{0,12}关键|"
+            r"(?:我|这次|最终|仍然|还是)(?:没有|没|未能)(?:独立|自己)?(?:做出来|做对|完成|解出来|算出来)",text):
+        raise Problem(400,"作答证据与独立完成冲突，请核对，不确定时只留过程记录")
+
+
+RECHECK = ("未写入。仅根据原始消息核对一次，不能补事实或改写原文绕过检查。"
+           "有充分证据才用同一 source_id 重试。仍不确定、用户拒绝保存或只是在提问时跳过。")
+
+
+def validate_submission(data):
+    kind=data.get("kind")
+    if kind=="link":
+        return
+    text=data.get("body","")
+    guard_write(text,kind)
+    if kind=="attempt":
+        try:
+            guard_stage(text,data.get("stage"))
+        except Problem as err:
+            raise Problem(400,str(err),code="review_stage") from err
+
+
+def review_notice(error):
+    code=(error.issue or {}).get("code")
+    if code not in ("review_source","review_stage"):
+        raise error
+    return {"created":False,"status":code,"reason":str(error),"next":RECHECK}
+
+
 def record(lib,client,run,data):
-    if data.get("kind")!="link":
-        guard_write(data.get("body",""),data.get("kind"))
-    if data.get("kind")=="attempt" and data.get("stage")=="独立完成":
-        text=data.get("body","").strip()
-        if re.search(r"^【(?:提示后完成|看过答案|仍有疑问)】|(?:提示|告诉|提醒|指出).{0,26}才(?:会|做|写|算|解|成功|完成)|"
-                     r"(?:老师|同学|同桌|教练|师傅|助手).{0,8}(?:告诉|给|指出).{0,12}关键",text):
-            raise Problem(400,"作答证据与独立完成冲突，请核对，不确定时只留过程记录")
     with lib.connection(write=True) as db:
-        result=save_entry(db,client,resolve(db,client,run),data)
+        header=resolve(db,client,run)
+        writable(header,client)
+        validate_submission(data)
+        result=save_entry(db,client,header,data)
         from .backup import snapshot
         snapshot(db)  # Roll back if the expanded vault would exceed its backup limit.
         return result
@@ -551,7 +584,7 @@ def dispatch(lib,verb,path,data):
     if (verb,path)==("POST","/projects/extract"):
         return extract(data)
     if (verb,path)==("POST","/projects/view"):
-        return inspect_task(lib,string(data,"task_id",32),data.get("query",""))
+        return inspect_task(lib,string(data,"task_id",32),data.get("query",""),data.get("facets"))
     if (verb,path)==("POST","/projects/read"):
         verb,path="GET_ENTRY","/projects/entry"
     with lib.connection(write=verb!="GET_ENTRY") as db:

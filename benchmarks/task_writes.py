@@ -74,7 +74,7 @@ CASES = [
 ]
 
 
-def generate_choice(url,split=False):
+def generate_choice(url,split=False,guide=None,stage_guide=None,cases=CASES):
     # Constrain the label only. The source sentence is already available to the caller.
     from urllib.request import Request
     model=LocalChat(url,"local")
@@ -95,11 +95,11 @@ def generate_choice(url,split=False):
             return json.loads(answer)["route"]
         except (KeyError,ValueError):
             return "invalid"
-    for text,_,_ in CASES:
+    for text,_,_ in cases:
         if split:
-            route=decide(text,projects.CLASSIFY,["skip","preference","material","progress","attempt"])
+            route=decide(text,guide or projects.CLASSIFY,["skip","preference","material","progress","attempt"])
             if route=="attempt":
-                stage=decide(text,projects.ASSESS,list(projects.STAGES))
+                stage=decide(text,stage_guide or projects.ASSESS,list(projects.STAGES))
                 results.append(dict(kind="attempt",stage=stage,quote=text))
                 continue
         else:
@@ -121,8 +121,8 @@ def generate(url):
     return results
 
 
-def evaluate(items,start=0):
-    assert len(items)+start<=len(CASES)
+def evaluate(items,start=0,cases=CASES):
+    assert len(items)+start<=len(cases)
     counts=dict(blocked=0,route=0,stage=0,expected_attempts=0,skipped=0,wrong_write=0,saved=0,roundtrip=0,
                 expected_skip=0,negative_writes=0,missed=0)
     with TemporaryDirectory() as folder:
@@ -131,7 +131,7 @@ def evaluate(items,start=0):
         client=lib.authorize(g["config"]["env"]["MEMORY_TOKEN"])
         t=lib.dispatch("POST","/projects",dict(title="虚构训练",goal="验证分流",readers=[g["id"]]))
         run=projects.open_task(lib,client,t["id"])["run_id"]
-        for i,((text,expected,stage),result) in enumerate(zip(CASES[start:],items),start):
+        for i,((text,expected,stage),result) in enumerate(zip(cases[start:],items),start):
             kind=result.get("kind")
             label=result.get("stage") or ""
             quote=result.get("quote","")
@@ -170,6 +170,7 @@ def evaluate(items,start=0):
             counts["wrong_write"]+=int(not right)
             counts["roundtrip"]+=int(intact)
     print(len(items), counts)
+    return counts
 
 
 if __name__=="__main__":
