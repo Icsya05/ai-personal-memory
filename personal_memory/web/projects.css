@@ -41,6 +41,11 @@
 .taskFields textarea[name=body],.taskFields textarea[readonly]{height:176px}
 .tShares label{display:flex;align-items:center}
 .taskDialog .tDanger{color:#b14a4a}
+.tFilters{flex-basis:100%;gap:7px}
+.tFilters button{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;border:1px solid #c8c3fe;color:#49419b;background:#efedff;height:30px;font-size:12px}
+.tEvidence{display:flex;align-items:baseline;gap:6px 16px;flex-wrap:wrap;border-top:1px solid #edecf5;padding-top:11px;margin-top:13px;color:#646881;font-size:13px}
+.tEvidence strong{font-weight:600;color:#484099}
+.tEvidence span{overflow-wrap:anywhere}
 .tDimensions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .tChips{margin-top:13px}
 .tChips button{display:block;overflow:hidden;text-overflow:ellipsis;max-width:100%;height:29px;font-size:12px;background:#f3f5fc;color:#494674;border:0}

@@ -1,0 +1,171 @@
+"""Regression cases for compact, evidence-based practice recall."""
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from personal_memory import projects
+from personal_memory.workspace import Library
+
+
+class ReviewTest(unittest.TestCase):
+    def setUp(self):
+        folder=TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.lib=Library(Path(folder.name)/"tasks.db")
+        grant=self.lib.grant(dict(name="teacher",role="writer",scope="selected"))
+        self.client=self.lib.authorize(grant["config"]["env"]["MEMORY_TOKEN"])
+        self.task=self.new_task()
+        self.run=projects.open_task(self.lib,self.client,self.task)["run_id"]
+
+    def new_task(self):
+        return self.lib.dispatch("POST","/projects",dict(
+            title="数学练习",goal="检验迁移",readers=[self.client["app"]]))["id"]
+
+    def add(self,age,stage="独立完成",**changes):
+        data=dict(kind="attempt",occurred_on=(date.today()-timedelta(days=age)).isoformat(),
+                  title="练习 "+str(age),body="从两边逼近",knowledge="数列极限",ability="估计误差",
+                  method="夹逼",family="有界因子与无穷小",stage=stage,task_id=self.task)
+        return self.lib.dispatch("POST","/projects/entry",dict(data,**changes))["id"]
+
+    def find(self,q="数列极限",**opts):
+        return projects.recall(self.lib,self.client,self.run,q,**opts)["attempts"]
+
+    def test_explicit_conflicts_are_rejected_without_reclassifying(self):
+        from personal_memory.store import Problem
+        for i,(kind,stage,body) in enumerate([
+            ("attempt","独立完成","教练让我先看地面标记，我照做以后就跳对了。"),
+            ("attempt","过程记录","演讲里嘉宾说，他每天都自己校对文稿。"),
+            ("progress","","作者在文章里写道，我把第一期内容做完了。"),
+            ("attempt","看过答案","我试了很多遍，还是卡着，没有看答案。"),
+            ("attempt","看过答案","师傅指出电源线接错，我接好后测试成功了。"),
+            ("attempt","独立完成","【提示后完成】自行复述一遍。"),
+            ("attempt","独立完成","这次我没有做出来。"),
+            ("attempt","独立完成","我只看过答案，还没有自己动手。"),
+            ("attempt","独立完成","这道题我只看了解析，没自己做。"),
+            ("attempt","独立完成","我得看提示才能做对这道题。"),
+            ("attempt","过程记录","这题我算到一半了，这条别记了。"),
+            ("progress","","这次先别存到拾忆里。"),
+            ("material","","这是替同事买的，他更喜欢暖色。"),
+            ("attempt","过程记录","你觉得我适合参加吗？")]):
+            with self.subTest(body=body),self.assertRaises(Problem):
+                data=dict(kind=kind,source_id=str(i),title="测试",body=body,occurred_on="2026-01-01")
+                if stage:
+                    data["stage"]=stage
+                projects.record(self.lib,self.client,self.run,data)
+        self.assertFalse(projects.inspect_task(self.lib,self.task,"")["entries"])
+
+    def test_real_attempts_and_external_sources_remain_writable(self):
+        for i,(kind,stage,body) in enumerate([
+            ("attempt","独立完成","我没看提示，自己独立做对了。"),
+            ("attempt","看过答案","这次只读了完整的参考代码，还未动手。"),
+            ("attempt","提示后完成","老师点出错误，我改完之后通过了测试。"),
+            ("attempt","独立完成","昨天老师教过我。今天没求助，自己独立做完了。"),
+            ("attempt","独立完成","上次只看过答案，今天没看提示独立做对了。"),
+            ("attempt","独立完成","这次做完了再看答案，只看了最后的结果。"),
+            ("material","","区别记忆和理解是教材的重点。"),
+            ("attempt","仍有疑问","我算到这一步后就卡住了，应该怎么办？"),
+            ("material","","采访里嘉宾说，他自己写了一份计划。"),
+            ("material","","这份人物访谈提到她喜欢暖色，这影响了她的构图。")]):
+            data=dict(kind=kind,source_id=str(i),title="测试",body=body,occurred_on="2026-01-01")
+            if stage:
+                data["stage"]=stage
+            projects.record(self.lib,self.client,self.run,data)
+        self.assertEqual(len(projects.inspect_task(self.lib,self.task,"")["entries"]),10)
+
+    def test_generic_title_does_not_collapse_different_problems(self):
+        for body in ("上界需要先估计绝对值","先乘以分母的共轭式"):
+            self.add(1,title="课堂练习第1题",family="",body=body)
+        self.assertEqual(len(self.find()),2)
+
+    def test_same_day_and_viewing_a_solution_do_not_clear_a_gap(self):
+        gap=self.add(10,"提示后完成",gap="漏掉绝对值")
+        self.add(10)
+        self.add(4)
+        self.add(4,title="同日重试")
+        self.add(2,"看过答案")
+        r,=self.find()
+        self.assertEqual(r["stage"],"独立完成")
+        self.assertEqual(r["practice"]["independent_days"],1)
+        self.assertTrue(r["practice"]["needs_review"])
+        self.assertEqual(r["practice"]["prior_gap"],"漏掉绝对值")
+        self.assertEqual(r["practice"]["evidence_id"],gap)
+        self.assertEqual(self.find("绝对值")[0]["id"],r["id"])
+
+    def test_second_day_demotes_old_gap_and_new_difficulty_reopens_it(self):
+        self.add(10,"仍有疑问",gap="端点符号")
+        self.add(6)
+        self.add(2)
+        self.add(14,"仍有疑问",gap="晚录入的旧题")
+        r,=self.find()
+        self.assertFalse(r["practice"]["needs_review"])
+        self.assertNotIn("端点符号",str(r))
+        self.assertFalse(self.find("端点符号"))
+        self.add(1,"仍有疑问",gap="换序遗漏")
+        r,=self.find()
+        self.assertTrue(r["practice"]["needs_review"])
+        self.assertEqual(r["practice"]["independent_days"],0)
+        self.assertEqual(r["gap"],"换序遗漏")
+
+    def test_no_credit_from_other_tasks_methods_or_excluded_rows(self):
+        self.add(20,"提示后完成",gap="次序反了")
+        self.add(5)
+        self.add(3,task_id=self.new_task())
+        self.add(3,review="archive")
+        self.add(4,review="resolved")
+        self.add(-1)
+        self.add(1,method="单调有界")
+        r,=self.find("夹逼")
+        self.assertEqual(r["practice"]["independent_days"],1)
+        self.assertTrue(r["practice"]["needs_review"])
+        self.assertEqual(r["practice"]["prior_gap"],"次序反了")
+
+    def test_stale_success_is_not_a_claim_of_current_ability(self):
+        self.add(210)
+        self.add(190)
+        r,=self.find()
+        self.assertEqual(r["practice"]["independent_days"],2)
+        self.assertTrue(r["practice"]["needs_review"])
+
+    def test_search_by_facet_excludes_incidental_mentions(self):
+        ident=self.add(5)
+        self.add(1,method="单调有界",body="这里不需要夹逼")
+        hits=self.find("数列极限",facets={"method":"夹逼","ability":"估计误差"})
+        self.assertEqual([ident],[r["id"] for r in hits])
+        self.assertFalse(self.find("数列极限",facets={"ability":"检查前提"}))
+
+    def test_pending_gap_wins_a_close_tie_with_routine_questions(self):
+        wanted=self.add(14,"仍有疑问",gap="缺少放缩依据")
+        self.add(3,family="另一题型")
+        self.add(4,family="已会题型")
+        rows=self.find()
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[0]["id"],wanted)
+
+    def test_repeated_attempts_cannot_exhaust_the_search_budget(self):
+        wanted=self.add(30,"仍有疑问",gap="缺少放缩依据",family="另一题型")
+        head=self.add(12)
+        # Newer solution views must not hide either the real attempt or another family.
+        with self.lib.connection(write=True) as db:
+            header=projects.task(db,self.task)
+            for i in range(170):
+                projects.save_entry(db,projects.OWNER,header,dict(
+                    kind="attempt",title="重复练习 "+str(i),body="数列极限",
+                    knowledge="数列极限",ability="估计误差",method="夹逼",family="有界因子与无穷小",
+                    stage="看过答案",occurred_on=date.today().isoformat()))
+        self.assertEqual([x["id"] for x in self.find()],[wanted,head])
+
+    def test_review_metadata_survives_restore_and_can_be_rebuilt(self):
+        self.add(6,"仍有疑问",gap="端点判断")
+        self.add(2)
+        with self.lib.connection(write=True) as db:
+            db.execute("DROP TABLE project_groups")
+        self.lib=Library(self.lib.path)
+        self.assertEqual(self.find()[0]["practice"]["prior_gap"],"端点判断")
+        password="task-suite-only-passphrase"
+        export=self.lib.dispatch("POST","/backup/export",dict(password=password))
+        dst=Library(self.lib.path.parent/"restore.db")
+        preview=dst.dispatch("POST","/backup/preview",dict(file=export["file"],password=password))
+        dst.dispatch("POST","/backup/restore",dict(file=export["file"],password=password,confirm=preview["confirm"]))
+        restored=projects.inspect_task(dst,self.task,"夹逼")
+        self.assertEqual(restored["attempts"][0]["practice"]["prior_gap"],"端点判断")

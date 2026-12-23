@@ -9,7 +9,7 @@ class Setup {
     static int Main(string[] args) {
         bool silent = Array.IndexOf(args, "/silent") >= 0;
         try {
-            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Shiyi\0.7.0-preview.1");
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Shiyi\0.7.0-preview.2");
             Directory.CreateDirectory(root);
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Bundle"))
             using (var archive = new ZipArchive(stream, ZipArchiveMode.Read)) {
