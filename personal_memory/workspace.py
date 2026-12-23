@@ -19,9 +19,12 @@ from . import backup, cloud, context, index, phone
 from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
+from . import projects
+
 OWNER = {"user": "local", "app": "owner", "role": "owner"}
 WEB = Path(__file__).with_name("web")
-ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+ASSETS = {"/projects.js": ("projects.js","text/javascript"), "/projects.css": ("projects.css","text/css"),
+          "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/cloud.js": ("cloud.js", "application/javascript"), "/cloud.css": ("cloud.css", "text/css"),
           "/vault.js": ("vault.js", "application/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
@@ -61,6 +64,7 @@ class Library(Store):
             db.execute("""CREATE TRIGGER IF NOT EXISTS cancel_restore AFTER UPDATE OF deleted,subject ON memories
                 WHEN NEW.deleted=1 OR NEW.subject!='self'
                 BEGIN DELETE FROM restore_pending WHERE id=NEW.id; END""")
+            projects.initialize(db)
             for table in backup.TABLES:
                 for op in ("INSERT","UPDATE","DELETE"):
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS vault_{table}_{op} AFTER {op} ON {table}
@@ -190,6 +194,8 @@ class Library(Store):
                                         "env": {"MEMORY_TOKEN": token}}}
 
     def dispatch(self, verb, path, data):
+        if path=="/projects" or path.startswith("/projects/"):
+            return projects.dispatch(self,verb,path,data)
         if path.startswith("/cloud/"):
             return cloud.dispatch(self,verb,path,data)
         if path == "/backup/restore":
@@ -201,12 +207,13 @@ class Library(Store):
             return self.vault.dispatch(verb, path, data)
         if (verb, path) == ("GET", "/state"):
             with self.connection() as db:
+                tasks = projects.listing(db)
                 documents = {row["memory_id"]: dict(group=row["section"], body=row["body"],
                              properties=json.loads(row["properties"])) for row in db.execute("""
                     SELECT d.* FROM notion_documents d JOIN memories m ON m.id=d.memory_id
                     WHERE m.user_id=? AND m.deleted=0""", (OWNER["user"],))}
             return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path),
-                    "documents": documents, "backup_error": self.vault.error}
+                    "documents": documents, "projects":tasks, "backup_error": self.vault.error}
         if (verb, path) == ("GET", "/ping"):
             return {"ok": True}
         if (verb, path) == ("POST", "/recall"):
@@ -277,6 +284,8 @@ def serve(path):
                     raise Problem(401, "请重新打开记忆库")
                 size = int(self.headers.get("Content-Length", 0))
                 maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session") else 65536
+                if self.path in ("/projects/entry","/projects/extract"):
+                    maximum = 17*1024*1024
                 if not 0 <= size <= maximum or self.headers.get("Transfer-Encoding"):
                     raise Problem(400, "请求过大")
                 data = json.loads(self.rfile.read(size)) if size else {}

@@ -7,6 +7,7 @@
 <link rel="icon" href="/logo.svg">
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
+<link rel="stylesheet" href="/projects.css"><script defer src="/projects.js"></script>
 <script defer src="/vault.js"></script>
 <link rel="stylesheet" href="/cloud.css"><script defer src="/cloud.js"></script>
 </head>
@@ -15,6 +16,7 @@
   <div class="brand"><img src="/logo.svg" width="34" alt="">拾忆<span>个人记忆库</span></div>
   <div class="side-scroll"><div class="caption first">记忆空间</div>
   <nav id="views" aria-label="记忆视图"></nav>
+  <nav><button id="taskNav" data-icon="plans">长任务<small></small></button></nav>
   <div class="caption">资料分区</div>
   <nav id="sections" aria-label="资料分区"></nav>
   <div class="caption">分类</div>
@@ -68,6 +70,7 @@
         <h2></h2><p></p><button id="emptyAction"></button>
       </div>
     </div>
+    <div id="projects" hidden></div>
     <div id="links" hidden>
       <p>为每个 AI 单独创建一个本地 MCP 连接。关闭记忆库窗口后，授权仍然有效。</p>
       <div id="grants"></div>

@@ -105,6 +105,26 @@ class BridgeTest(unittest.TestCase):
     setUp = WorkspaceTest.setUp
     connect = WorkspaceTest.connect
 
+    def test_two_task_conversations_and_revoked_access(self):
+        connection=self.connect()
+        rpc=self.bridge(connection)
+        def call(name,**args):
+            res=rpc("tools/call",name=name,arguments=args)
+            self.assertFalse(res["isError"],res)
+            return json.loads(res["content"][0]["text"])
+        self.assertEqual([],call("task_open")["tasks"])
+        def start(title):
+            t=self.ui.request("POST","/projects",dict(title=title,goal="目标",readers=[connection["id"]]))
+            return call("task_open",task_id=t["id"])["run_id"]
+        a,b=start("分析"),start("摄影")
+        call("task_add",run_id=a,kind="material",source_id="handbook",source="测试讲义",
+             occurred_on="2025-01-01",title="讲义",body="求导之前检查定义域")
+        self.assertFalse(call("task_recall",run_id=b,query="定义域")["materials"])
+        self.assertIn("求导之前",str(call("task_recall",run_id=a,query="定义域")))
+        self.assertFalse(call("recall",query="定义域")["evidence"])
+        self.ui.request("DELETE","/connections/"+connection["id"])
+        self.assertTrue(rpc("tools/call",name="task_recall",arguments=dict(run_id=a,query="定义域"))["isError"])
+
     def bridge(self, connection):
         config = connection["config"]
         process = subprocess.Popen([config["command"], *config["args"]], env={**os.environ, **config["env"]},

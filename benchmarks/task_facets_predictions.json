@@ -1,0 +1,62 @@
+[
+  {
+    "knowledge": "函数极限",
+    "ability": "表达式变形",
+    "method": "换元法"
+  },
+  {
+    "knowledge": "函数极限",
+    "ability": "否定结论",
+    "method": "反例法"
+  },
+  {
+    "knowledge": "定积分",
+    "ability": "表达式变形",
+    "method": "换元法"
+  },
+  {
+    "knowledge": "定积分",
+    "ability": "分段处理",
+    "method": "划分区间"
+  },
+  {
+    "knowledge": "中值定理",
+    "ability": "检查前提",
+    "method": "划分区间"
+  },
+  {
+    "knowledge": "中值定理",
+    "ability": "否定结论",
+    "method": "反例法"
+  },
+  {
+    "knowledge": "有序查找",
+    "ability": "定位边界",
+    "method": "二分法"
+  },
+  {
+    "knowledge": "有序查找",
+    "ability": "检查前提",
+    "method": "二分法"
+  },
+  {
+    "knowledge": "频次统计",
+    "ability": "分类计数",
+    "method": "桶计数"
+  },
+  {
+    "knowledge": "函数极限",
+    "ability": "排查原因",
+    "method": "控制变量"
+  },
+  {
+    "knowledge": "函数极限",
+    "ability": "排查原因",
+    "method": "控制变量"
+  },
+  {
+    "knowledge": "视频剪辑",
+    "ability": "检查前提",
+    "method": "条件核对"
+  }
+]
