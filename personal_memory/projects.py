@@ -6,7 +6,7 @@ from itertools import zip_longest
 from datetime import date
 from uuid import uuid4
 
-from . import index, practice, task_labels
+from . import index, practice, task_labels, teaching
 from .store import Problem, string, choice, day, now
 
 EXTRA_FIELDS = ("milestone_state","due_on","edition","valid_until")
@@ -252,12 +252,14 @@ def resume_at(db,client,header,entry,version,part):
     return result,cue
 
 
-def open_task(lib,client,ident,entry_id=None,entry_version=None,part=None):
+def open_task(lib,client,ident,entry_id=None,entry_version=None,part=None,offset=0):
+    if type(offset) is not int or not 0<=offset<=2**31-1 or (ident and offset):
+        raise Problem(400,"仅列出任务时可指定有效的起始位置")
     if (entry_id is not None and not ident) or (entry_id is None and (entry_version is not None or part is not None)):
         raise Problem(400,"从具体条目接续时需要任务编号和条目编号")
     with lib.connection(write=bool(ident)) as db:
         if not ident:
-            return {"tasks":listing(db,client)}
+            return teaching.task_list(db,client,offset) if client["role"]!="owner" else {"tasks":listing(db,client)}
         header=task(db,ident,client)
         if entry_id is None:
             result,cue=context(db,client,header,""),header["title"]
@@ -269,7 +271,7 @@ def open_task(lib,client,ident,entry_id=None,entry_version=None,part=None):
             SELECT rowid FROM project_runs WHERE app=? ORDER BY rowid DESC LIMIT -1 OFFSET 500)""",
             (client["app"],))
         result["run_id"]=run
-    return supplement(lib,client,result,cue,"general")
+    return supplement(lib,client,result,cue,"general",opening=True)
 
 
 def resolve(db,client,run):
@@ -288,7 +290,7 @@ def focus(query):
     return match[1] if match else query.strip()
 
 
-def supplement(lib,client,result,query,purpose,method=None):
+def supplement(lib,client,result,query,purpose,method=None,opening=False,stuck=False):
     """Keep task hits first, even when the ordinary library has many matches."""
     if purpose not in ("general","explain","plan"):
         raise Problem(400,"无效的查询用途")
@@ -297,6 +299,8 @@ def supplement(lib,client,result,query,purpose,method=None):
     if not query.strip():
         query=result["task"]["title"]
     request=dict(query=query,task=purpose,limit=10)
+    if purpose=="explain" and not stuck:
+        method=None
     if method:
         request["method"]=method
     keys=index.terms(query)
@@ -315,23 +319,28 @@ def supplement(lib,client,result,query,purpose,method=None):
             continue
         text=r["topic"]+" "+r["text"]
         match=len(keys & index.terms(text))
-        if (r.get("patterns") or query.casefold() in text.casefold() or r["topic"].casefold() in query.casefold()
+        matched_method=method and r.get("method") and (r["reason"]=="做法关键词命中" or r.get("patterns"))
+        if (matched_method or r.get("patterns") or query.casefold() in text.casefold() or r["topic"].casefold() in query.casefold()
                 or match>=max(2,min(4,(len(keys)+1)//2))
                 or r["reason"] in ("同主题档案","明确标记的通用档案")):
             add(r,r["reason"])
-        if len(extra)>=4:
+        if len(extra)>=(10 if purpose=="explain" else 4):
             break
     if purpose=="explain":
         # Query only permitted preferences with explicit teaching cues, not every preference.
         cues="教学 讲题 学习诊断 讲解"
         with lib.connection() as db:
             db.execute("BEGIN")
-            rows=index.keyword_candidates(db,client,date.today().isoformat(),None,cues,("preference",),15,None,"text")
+            rows=index.keyword_candidates(db,client,date.today().isoformat(),None,cues,("preference",),24,None,"text")
             for r in rows:
-                if r["kind"]=="preference" and re.search("教学|讲题|学习诊断|讲解",r["topic"]):
+                if r["kind"]=="preference" and teaching.preference_applies(r["topic"],query,result["task"]):
                     add(dict(r),"普通库中的教学偏好，需核对适用范围")
-                if len(extra)>=6:
-                    break
+            if not any(r["kind"]=="background" for r in extra+result["linked"]):
+                stage=teaching.global_stage(db,client)
+                if stage:
+                    add(stage,"通用阶段，仅供参考")
+    if client["role"]!="owner" and (opening or purpose=="explain"):
+        return teaching.packet(result,query,stuck=stuck,opening=opening)
     return compact(result,query) if client["role"]!="owner" else result
 
 
@@ -384,14 +393,20 @@ def compact(result,query):
     return result
 
 
-def recall(lib,client,run,query,purpose="general",method=None,facets=None):
+def recall(lib,client,run,query,purpose="general",method=None,facets=None,stuck=False):
+    if type(stuck) is not bool:
+        raise Problem(400,"卡住状态需为布尔值")
     query=focus(query)
     if facets and not query:
         query=next(iter(practice.filters(facets).values()))
     with lib.connection() as db:
         db.execute("BEGIN")
-        result=dict(run_id=run,**context(db,client,resolve(db,client,run),query,facets))
-    return supplement(lib,client,result,query,purpose,method)
+        header=resolve(db,client,run)
+        result=dict(run_id=run,**context(db,client,header,query,facets,explain=purpose=="explain"))
+        if purpose=="explain" and client["role"]!="owner":
+            known={r["id"] for r in result["linked"]}
+            result["linked"].extend(r for r in teaching.linked_basics(db,client,header["id"]) if r["id"] not in known)
+    return supplement(lib,client,result,query,purpose,method,stuck=stuck)
 
 def suggestions(lib,client,run,field,hint="",knowledge=""):
     with lib.connection() as db:
@@ -465,7 +480,7 @@ def linked(db,client,ident,query=""):
     return [dict(r) for r in db.execute(sql,args)]
 
 
-def context(db,client,header,query,facets=None):
+def context(db,client,header,query,facets=None,explain=False):
     facets=practice.filters(facets)
     if facets and not query:
         query=next(iter(facets.values()))
@@ -492,7 +507,7 @@ def context(db,client,header,query,facets=None):
     match=fts_match(ident,[query])
     result["attempts"]=practice.search(db,ident,date.fromisoformat(today),query,match,facets)
     result["ability_changes"]=practice.changes(db,ident,date.fromisoformat(today),query,result["attempts"],facets)
-    result["materials"]=passages(db,ident,today,query,"material")
+    result["materials"]=passages(db,ident,today,query,"material",explain=explain)
     if client["role"]=="owner":
         result["milestone_hits"]=passages(db,ident,today,query,"milestone")
     result["history"]=passages(db,ident,today,query,"progress",row["id"] if row else None)
@@ -508,7 +523,7 @@ def fts_match(task_id,terms):
     return 'task:"'+task_id+'" AND {heading words}:('+" OR ".join('"'+k+'"' for k in keys)+')'
 
 
-def passages(db,ident,today,query,kind,exclude=None):
+def passages(db,ident,today,query,kind,exclude=None,explain=False):
     names=[query]
     if kind=="material":
         names.extend(task_labels.equivalent_terms(task_labels.load(db,ident),query))
@@ -535,6 +550,11 @@ def passages(db,ident,today,query,kind,exclude=None):
             if literal or len(keys & index.terms(title+" "+excerpt))<min(2,len(keys)):
                 continue
             score=0
+        if explain:
+            if teaching.administrative(dict(hit),query):
+                continue
+            if teaching.ACADEMIC.search(hit["title"]):
+                score+=0.3
         if hit["id"] not in ranked or ranked[hit["id"]][0]<score:
             item=dict(hit)
             if term and term!=query:

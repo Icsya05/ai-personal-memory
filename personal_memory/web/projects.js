@@ -285,7 +285,7 @@ function taskPrompt(t,r=null){
   const args={task_id:t.id};
   if(r)Object.assign(args,{entry_id:r.id,entry_version:r.version,part:r.part||undefined});
   const focus=r?'请从 focus 指向的'+(r.kind==='attempt'?'这道题和当时的卡点':'这份资料的指定段落，必要时调用 task_read 核对原文')+'继续。如果条目失效，请告诉我，别换成其他记录。':'';
-  input.value='请在本次对话调用拾忆 task_open，参数为 '+JSON.stringify(args)+'。'+focus+'后续只在本对话沿用返回的 run_id。先看目标、上次进度和我的实际尝试，具体问题用 task_recall 先看任务证据，再结合 supplement 里的普通记忆，讲解时用 purpose=explain，引用材料注明来源。只有明确证据才用 task_add 更新任务。不要把你的解答算成我的独立成果，也不要将任务内容自动写进个人画像。';
+  input.value='请在本次对话调用拾忆 task_open，参数为 '+JSON.stringify(args)+'。'+focus+'后续只在本对话沿用返回的 run_id。先看目标、上次进度和我的实际尝试，具体问题用 task_recall 先看任务证据，再结合 supplement 里的普通记忆，讲解用 purpose=explain，按实际基础选起点、按目标定深度。等我卡住或主动要旧例时再传 stuck=true。引用材料注明来源。只有明确证据才用 task_add 更新任务。不要把你的解答算成我的独立成果，也不要将任务内容自动写进个人画像。';
   input.readOnly=true;
   const copy=tButton('复制指令',async()=>{
     try{await navigator.clipboard.writeText(input.value);d.close();toast('已复制，可发给已授权的 AI')}
