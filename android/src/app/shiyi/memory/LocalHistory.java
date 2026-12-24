@@ -16,7 +16,7 @@ final class LocalHistory implements Engine.LocalHistory {
     LocalHistory(File folder){this(folder,"previous.bin");}
     LocalHistory(File folder,String name){
         file=new File(folder,name);
-        alias=name.equals("previous.bin")?"shiyi-restore-v1":"shiyi-cloud-v1";
+        alias=name.equals("previous.bin")?"shiyi-restore-v1":name.equals("tasks.bin")?"shiyi-task-v1":"shiyi-cloud-v1";
     }
     boolean exists(){return file.isFile();}
 

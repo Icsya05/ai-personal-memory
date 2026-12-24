@@ -107,9 +107,22 @@ def snapshot(db):
         data[table] = [dict(row) for row in db.execute(
             f"SELECT {columns} FROM {table} WHERE {where} ORDER BY rowid")]
     if data["projects"]:
-        if any(row["label_rules"] for row in data["projects"]):
-            data["format"]=3
+        if any(row[k] for row in data["project_entries"] for k in projects.EXTRA_FIELDS):
+            data["format"]=5
         else:
+            for row in data["project_entries"]:
+                for k in projects.EXTRA_FIELDS:
+                    del row[k]
+        if any(row["next_step"] for row in data["project_entries"]) or any(row["target_on"] for row in data["projects"]):
+            data["format"]=max(data["format"],4)
+        if data["format"]<4:
+            for row in data["projects"]:
+                del row["target_on"]
+            for row in data["project_entries"]:
+                del row["next_step"]
+        if data["format"]<4 and any(row["label_rules"] for row in data["projects"]):
+            data["format"]=3
+        elif data["format"]<4:
             data["format"]=2
             for row in data["projects"]:
                 del row["label_rules"]
@@ -124,11 +137,31 @@ def snapshot(db):
 
 def validate(lib, clear):
     data = json.loads(clear)
-    if not isinstance(data, dict) or data.get("format") not in (1,2,3):
+    if not isinstance(data, dict) or data.get("format") not in (1,2,3,4,5):
         raise ValueError()
     if data["format"]==1:
         for name in projects.TABLES:
             data[name]=[]
+    if data["format"]<5:
+        if not isinstance(data["project_entries"],list):
+            raise ValueError()
+        for row in data["project_entries"]:
+            if not isinstance(row,dict) or any(k in row for k in projects.EXTRA_FIELDS):
+                raise ValueError()
+            row.update(dict.fromkeys(projects.EXTRA_FIELDS,""))
+    if data["format"] in (2,3):
+        if not isinstance(data["projects"],list):
+            raise ValueError()
+        for row in data["projects"]:
+            if not isinstance(row,dict) or "target_on" in row:
+                raise ValueError()
+            row["target_on"]=""
+        if not isinstance(data["project_entries"],list):
+            raise ValueError()
+        for row in data["project_entries"]:
+            if not isinstance(row,dict) or "next_step" in row:
+                raise ValueError()
+            row["next_step"]=""
     if data["format"]==2:
         if not isinstance(data["projects"],list):
             raise ValueError()
@@ -188,6 +221,9 @@ def apply_snapshot(lib, db, data):
     if db.execute("SELECT 1 FROM memories WHERE user_id!='local' LIMIT 1").fetchone():
         raise Problem(409, "请使用独立的拾忆桌面数据库。")
     db.execute("DELETE FROM restore_pending")
+    # A missing task in an older backup is not a request to delete it on other devices.
+    db.execute("UPDATE task_cloud_state SET base='null' WHERE id=1")
+    db.execute("UPDATE vault_revision SET n=n+1 WHERE id=1")
     for table in ("project_access","project_runs","project_search","project_entries","projects",
                   "memory_terms","memory_readers","memory_vectors","memory_method_vectors",
                   "notion_documents","memories","memory_topic_names","memory_topics"):

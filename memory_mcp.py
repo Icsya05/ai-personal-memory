@@ -100,18 +100,23 @@ def make_bridge(library, token):
 
     if library.authorize(token)["role"] == "writer":
         @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=False),
-                  description=projects.CLASSIFY+"\n"+projects.ASSESS+" 仅向当前任务写 progress、attempt、material，或用 link 和 ref_id 关联已有获准记忆。"
+                  description=projects.CLASSIFY+"\n"+projects.ASSESS+" 仅向当前任务写 progress、attempt、material、milestone，或用 link 和 ref_id 关联已有获准记忆。"
                   "使用 task_open 返回的 run_id，source_id 每项唯一，重试复用，occurred_on 填实际日期 YYYY-MM-DD。"
-                  "title 填标题，body 保留原话或资料正文，source 填资料出处。approach 和 gap 仅记录本人的做法和确有证据的卡点，stage 填真实完成情况。"
+                  "milestone 仅记录用户明确提出的阶段目标，milestone_state 用 planned、active 或 done，due_on 填明确日期。资料 edition 填版本，valid_until 填明确的有效截止日，不推测。"
+                  "progress 可用 next_step 记录本人明确说过的下次起点，不替用户拟计划。title 填标题，body 保留原话或资料正文，source 填资料出处。approach 和 gap 仅记录本人的做法和确有证据的卡点，stage 填真实完成情况。"
                   "尝试可标 knowledge 知识点、ability 所考能力、method 使用的方法和 family 同型题名称。方法只填本人实际做过的动作，不能从题型猜测，不确定的标签留空。可用 task_labels 查历史做法，先核实本次操作和必要条件完全相同再复用。新方法要另起名称，别选最相近的旧标签。只有解题结构和关键条件一致时复用同一 family，切勿仅因章节相同就合并。返回 review_stage 或 review_source 表示没有写入，请按 next 自行复核一次。")
-        def task_add(run_id: str, source_id: str, kind: Literal["progress","attempt","material","link"],
+        def task_add(run_id: str, source_id: str, kind: Literal["progress","attempt","material","milestone","link"],
                      occurred_on: str, title: str="", body: str="", source: str="",
                      approach: str="", gap: str="", knowledge: str="", ability: str="", method: str="", family: str="",
                      stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None=None,
-                     ref_id: str | None=None) -> dict:
-            data=dict(source_id=source_id,kind=kind,occurred_on=occurred_on,title=title,body=body,
+                     ref_id: str | None=None, next_step: str="", edition: str="", valid_until: str="",
+                     milestone_state: Literal["planned","active","done"] | None=None, due_on: str="") -> dict:
+            data=dict(source_id=source_id,kind=kind,occurred_on=occurred_on,title=title,body=body,next_step=next_step,
                       source=source,approach=approach,gap=gap,stage=stage,ref_id=ref_id,
                       knowledge=knowledge,ability=ability,method=method,family=family)
+            data.update(edition=edition,valid_until=valid_until,due_on=due_on)
+            if milestone_state is not None:
+                data["milestone_state"]=milestone_state
             if stage is None:
                 data.pop("stage")
             client=library.authorize(token)

@@ -15,8 +15,9 @@ public class MainActivity extends Activity {
     private WebView web;
     private Engine engine;
     private LocalHistory history, cloudStore;
+    private TaskStore tasks;
     private char[] secret;
-    private static final int EXPORT=41, IMPORT=42;
+    private static final int EXPORT=41, IMPORT=42, TASK_EXPORT=43, TASK_IMPORT=44;
     private final ExecutorService pool=Executors.newSingleThreadExecutor();
     private static final String ROOT="https://app.shiyi.invalid/";
     @Override public void onCreate(Bundle b){
@@ -32,6 +33,11 @@ public class MainActivity extends Activity {
         history=new LocalHistory(getFilesDir());
         engine.history=history;
         cloudStore=new LocalHistory(getFilesDir(),"cloud.bin");
+        LocalHistory taskFile=new LocalHistory(getFilesDir(),"tasks.bin");
+        tasks=new TaskStore(new TaskStore.Disk(){
+            public byte[] load() throws Exception {return taskFile.exists()?taskFile.read():null;}
+            public void save(byte[] data)throws Exception {taskFile.save(data);}
+        });
         web=new WebView(this);
         web.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
@@ -46,7 +52,7 @@ public class MainActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){
                 String path=req.getUrl().toString();
                 if(path.matches("https://[a-z0-9]{20}\\.supabase\\.co/(auth/v1/|rest/v1/rpc/).*"))return null;
-                if(path.equals(ROOT+"cloud.css")||path.equals(ROOT+"cloud.js")||path.equals(ROOT+"index.html")||path.equals(ROOT+"mobile.js")||path.equals(ROOT+"mobile.css")){
+                if(path.equals(ROOT+"cloud.css")||path.equals(ROOT+"cloud.js")||path.equals(ROOT+"index.html")||path.equals(ROOT+"tasks.js")||path.equals(ROOT+"mobile.js")||path.equals(ROOT+"mobile.css")){
                     String type=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":"text/html";
                     try{return new WebResourceResponse(type,"UTF-8",getAssets().open(path.substring(ROOT.length())));}
                     catch(IOException ignored){}
@@ -72,33 +78,59 @@ public class MainActivity extends Activity {
             cloudStore.save(in.toString().getBytes("UTF-8"));
             return Engine.obj("ok",true);
         }
-        if(op.equals("cloudCommit")){
+        if(op.equals("cloudTaskcommit")&&!account().optBoolean("taskEnabled"))
+            throw new IOException("长任务同步未开启");
+        if(op.equals("cloudCommit")||op.equals("cloudTaskcommit")){
             JSONObject current=account();
             if(!current.has("key")||!current.getString("generation").equals(in.optString("generation")))
                 throw new IOException("账号状态已变更");
         }
+        if(op.equals("cloudTaskcommit")||op.equals("cloudTasks")||op.equals("cloudTaskstamp")||op.equals("taskSave")||op.equals("taskRemove"))
+            return tasks.run(op,in);
         return engine.run(op,in);
     }
     public final class Bridge {
+        private StringBuilder incoming;
+        private int pendingId;
+        private String pendingOp;
+        // Each WebView call sequence runs synchronously, before the next JS event.
+        @JavascriptInterface public synchronized void sendPiece(int id,String op,String data,boolean first,boolean last){
+            if(first){pendingId=id;pendingOp=op;incoming=new StringBuilder();}
+            if(incoming==null||pendingId!=id||!op.equals(pendingOp)||incoming.length()+data.length()>16*1024*1024){
+                incoming=null;
+                js("receive("+id+",'数据过大或传输中断，请分批操作',true)");
+                return;
+            }
+            incoming.append(data);
+            if(last){String body=incoming.toString();incoming=null;send(id,op,body);}
+        }
         @JavascriptInterface public void send(int id,String op,String json){
             pool.execute(()->{
                 try{
                     JSONObject response=dispatch(op,new JSONObject(json));
-                    js("receive("+id+","+JSONObject.quote(response.toString())+",false)");
+                    String result=response.toString();
+                    for(int start=0;start<result.length();){
+                        int end=Math.min(result.length(),start+48000);
+                        if(end<result.length()&&Character.isHighSurrogate(result.charAt(end-1)))end--;
+                        js("receivePart("+id+","+JSONObject.quote(result.substring(start,end))+","+(end==result.length())+")");
+                        start=end;
+                    }
                 }catch(Exception e){
                     String msg=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().matches("^[\\u4e00-\\u9fa5].{0,90}$")?e.getMessage():"操作失败，请检查连接、权限、日期和模型配置";
                     js("receive("+id+","+JSONObject.quote(msg)+",true)");
                 }
             });
         }
-        @JavascriptInterface public void archive(boolean export,String password){
+        @JavascriptInterface public void archive(boolean export,String password){selectArchive(export,password,false);}
+        @JavascriptInterface public void taskArchive(boolean export,String password){selectArchive(export,password,true);}
+        private void selectArchive(boolean export,String password,boolean task){
             runOnUiThread(()->{
                 if(secret!=null||isFinishing()||isDestroyed())return;
                 secret=password.toCharArray();
                 Intent choice=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType(export?"application/octet-stream":"*/*");
-                if(export)choice.putExtra(Intent.EXTRA_TITLE,"Shiyi-Android-"+java.time.LocalDate.now()+".shiyi");
-                try{startActivityForResult(choice,export?EXPORT:IMPORT);}
+                if(export)choice.putExtra(Intent.EXTRA_TITLE,(task?"Shiyi-Tasks-":"Shiyi-Android-")+java.time.LocalDate.now()+".shiyi");
+                try{startActivityForResult(choice,task?(export?TASK_EXPORT:TASK_IMPORT):(export?EXPORT:IMPORT));}
                 catch(ActivityNotFoundException e){forget();notice("系统未提供文件选择器");}
             });
         }
@@ -156,8 +188,8 @@ public class MainActivity extends Activity {
     private void handleFile(int request,android.net.Uri uri,char[] pass){
         try{
             if(!"content".equals(uri.getScheme()))throw new IOException("请通过系统文件选择器选择文件");
-            if(request==EXPORT){
-                byte[] bytes=engine.exportArchive(pass);
+            if(request==EXPORT||request==TASK_EXPORT){
+                byte[] bytes=request==TASK_EXPORT?tasks.exportArchive(pass):engine.exportArchive(pass);
                 try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
                     if(out==null)throw new IOException("无法写入此位置");
                     out.write(bytes);out.flush();
@@ -173,7 +205,18 @@ public class MainActivity extends Activity {
                         if(bytes.size()+n>Archive.MAX+52)throw new IOException("文件超过八兆");
                         bytes.write(buf,0,n);
                     }
-                    confirmRestore(engine.previewArchive(bytes.toByteArray(),pass));
+                    if(request==TASK_IMPORT){
+                        TaskStore.Preview preview=tasks.preview(bytes.toByteArray(),pass);
+                        runOnUiThread(()->{
+                            if(isFinishing()||isDestroyed())return;
+                            new AlertDialog.Builder(this).setTitle("恢复 "+preview.count+" 个长任务？")
+                                .setMessage("将在本机新建暂停副本，保留现有任务。已开启同步时，恢复的副本也会上传。")
+                                .setNegativeButton("取消",null).setPositiveButton("恢复副本",(d,i)->pool.execute(()->{
+                                    try{tasks.restore(preview);js("tab('tasks');dispatchEvent(new Event('shiyi-write'))");}
+                                    catch(Exception e){failure(e);}
+                                })).show();
+                        });
+                    }else confirmRestore(engine.previewArchive(bytes.toByteArray(),pass));
                 }
             }
         }catch(Exception e){failure(e);}
@@ -186,7 +229,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int r,int code,Intent data){
         super.onActivityResult(r,code,data);
-        if(r==EXPORT||r==IMPORT){
+        if(r==EXPORT||r==IMPORT||r==TASK_EXPORT||r==TASK_IMPORT){
             if(secret==null){notice("请重新输入密码并选择文件");return;}
             if(code!=RESULT_OK||data==null||data.getData()==null){forget();return;}
             char[] pass=secret;secret=null;

@@ -10,11 +10,25 @@ function notify(s){
 }
 function run(action,args={}){
   return new Promise((ok,no)=>{
-    const id=++serial;waiting.set(id,{ok,no,action});Handset.send(id,action,JSON.stringify(args));
+    const id=++serial,body=JSON.stringify(args);waiting.set(id,{ok,no,action});
+    try{
+      if(body.length<=48000||!Handset.sendPiece)Handset.send(id,action,body);
+      else for(let at=0;at<body.length;){
+        let end=Math.min(at+48000,body.length);
+        if(end<body.length&&/[\uD800-\uDBFF]/.test(body[end-1]))end--;
+        Handset.sendPiece(id,action,body.slice(at,end),at===0,end===body.length);at=end;
+      }
+    }catch(e){waiting.delete(id);no(e)}
   });
 }
+function receivePart(id,s,last){
+  const p=waiting.get(id);if(!p)return;
+  if(!p.parts)p.parts=[];
+  p.parts.push(s);
+  if(last)receive(id,p.parts.join(''),false);
+}
 function receive(id,s,error){
-  const p=waiting.get(id);waiting.delete(id);
+  const p=waiting.get(id);if(!p)return;waiting.delete(id);
   if(!error&&['save','delete'].includes(p.action))dispatchEvent(new Event('shiyi-write'));
   if(error)p.no(Error(s));else p.ok(JSON.parse(s));
 }
@@ -29,13 +43,16 @@ function clear(n){while(n.firstChild)n.removeChild(n.firstChild)}
 function clearVault(){
   el('vaultPassword').value=el('vaultRepeat').value='';
 }
-function chooseBackup(exporting){
+function chooseBackup(exporting,tasks=false){
   const password=el('vaultPassword').value;
   if([...password.trim()].length<10)throw Error('请输入至少 10 个字符的密码。');
   if(exporting&&password!==el('vaultRepeat').value)throw Error('两次输入的密码不一致。');
-  if(!exporting&&connection)throw Error('恢复前请先停止本机 MCP。');
-  clearVault();Handset.archive(exporting,password);
+  if(!tasks&&!exporting&&connection)throw Error('恢复前请先停止本机 MCP。');
+  clearVault();
+  if(tasks)Handset.taskArchive(exporting,password);else Handset.archive(exporting,password);
 }
+press('exportTasks',()=>chooseBackup(true,true));
+press('importTasks',()=>chooseBackup(false,true));
 press('exportVault',()=>chooseBackup(true));
 press('importVault',()=>chooseBackup(false));
 press('previousVault',()=>Handset.previous());
@@ -43,14 +60,16 @@ function tab(next){
   clearVault();
   mode=next;showingHistory=false;filter='';el('query').value='';
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',next===b.dataset.tab));
-  el('library').hidden=mode==='settings';el('connections').hidden=!el('library').hidden;
+  el('library').hidden=mode==='settings'||mode==='tasks';
+  el('connections').hidden=mode!=='settings';el('tasks').hidden=mode!=='tasks';
+  if(mode==='tasks'){stamp++;el('status').textContent='长任务';refreshTasks();return}
   el('heading').textContent=mode==='local'?'手机记忆':'电脑记忆';
   el('status').textContent=mode==='local'?'保存在手机':mode==='pc'?'电脑实时读取':'连接管理';
   records=[];render();reloadRows();
 }
 async function reloadRows(){
   const turn=++stamp;
-  if(mode==='settings')return;
+  if(mode==='settings'||mode==='tasks')return;
   if(mode==='pc'&&!role){render();return}
   try{
     const q=el('query').value.trim();
@@ -123,7 +142,8 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t
 document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function backPage(){
   if(el("cloudPanel")?.open){el("cloudPanel").close();return true}
-  for(const k of ['ai','edit'])if(el(k).open){el(k).close();return true}
+  for(const k of ['ai','taskEdit','taskDetail','edit'])if(el(k).open){el(k).close();return true}
+  if(mode==='tasks'&&taskOpenId){openMobileTask('');return true}
   if(mode!=='local'){tab('local');return true}
   return false;
 }

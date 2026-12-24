@@ -188,8 +188,129 @@ async function exchange(s,records,rpc,commit){
   }
   throw Error('另一台设备正在写入，将自动重试。')
 }
-if(typeof document==='undefined'){module.exports={exchange,derive};return}
+// Task data never enters the ordinary memory envelope. Only these fields travel.
+const headerId=/^T[A-F0-9]{12}$/, entryId=/^[0-9a-f]{32}$/
+function taskRow(row){
+  const header=headerId.test(row.id)
+  if(!header&&!entryId.test(row.id))throw Error('长任务编号无效')
+  if(row.deleted===true)return {id:row.id,deleted:true}
+  const fields=header?{title:100,goal:2000,status:12,label_rules:4000,target_on:10}:
+    {task_id:13,kind:12,title:180,body:row.kind==='material'?1500000:8000,occurred_on:10,
+     source:1000,next_step:320,edition:80,valid_until:10,due_on:10,milestone_state:12,stage:20,approach:2000,gap:2000,review:12,knowledge:120,ability:120,method:120,family:120}
+  const out={id:row.id}
+  for(const [field,max] of Object.entries({...fields,updated_at:64})){
+    const val=row[field]??''
+    if(typeof val!=='string'||val.length>max*2||Array.from(val).length>max)throw Error('长任务内容超限或格式有误')
+    if(val)out[field]=val
+  }
+  if(!out.title?.trim()||!out.updated_at||!Number.isFinite(Date.parse(out.updated_at)))throw Error('任务缺少名称或时间')
+  if(header){
+    if(out.target_on&&(out.target_on.startsWith('0000')||!/^\d{4}-\d\d-\d\d$/.test(out.target_on)||!Number.isFinite(Date.parse(out.target_on))||
+       new Date(out.target_on).toISOString().slice(0,10)!==out.target_on))throw Error('目标日期无效')
+    if(!out.goal?.trim()||!['active','paused','done'].includes(out.status))throw Error('任务缺少目标或状态有误')
+  }else{
+    if(!headerId.test(out.task_id)||!['attempt','progress','material','milestone'].includes(out.kind)||!out.body?.trim()||
+       !/^\d{4}-\d\d-\d\d$/.test(out.occurred_on)||!Number.isFinite(Date.parse(out.occurred_on))||
+       new Date(out.occurred_on).toISOString().slice(0,10)!==out.occurred_on)throw Error('任务条目格式无效')
+    for(const d of [out.valid_until,out.due_on,out.occurred_on]){
+      if(d&&(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d)||d.startsWith('0000')||
+             !Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))throw Error('记录日期无效')
+    }
+    if(out.kind==='milestone'){
+      if(!['active','planned','done'].includes(out.milestone_state))throw Error('里程碑状态无效')
+    }else if(out.due_on||out.milestone_state)throw Error('仅里程碑可填写阶段属性')
+    if(out.kind!=='progress'&&out.next_step)throw Error('下次起点仅用于进度')
+    if(out.kind!=='material'&&(out.edition||out.valid_until||out.source))throw Error('仅资料可填写版本、有效期和出处')
+    if(out.kind==='material'&&out.body.split('\f').length>1000)throw Error('资料请分成不超过 1000 页的章节')
+    if(out.kind==='attempt'){
+      if(!['独立完成','提示后完成','仍有疑问','看过答案','过程记录'].includes(out.stage)||
+         !['normal','keep','resolved','archive'].includes(out.review))throw Error('尝试阶段或归档状态无效')
+    }else for(const k of ['review','stage','method','family','knowledge','ability','gap','approach'])delete out[k]
+  }
+  return out
+}
+async function taskSnapshot(rows){
+  const map=new Map(),hashes={}
+  for(const r of rows){
+    const row=taskRow(r)
+    if(map.has(row.id))throw Error('长任务编号重复')
+    map.set(row.id,row)
+  }
+  for(const row of map.values())if(row.task_id&&(!map.has(row.task_id)||map.get(row.task_id).deleted))
+    throw Error('任务条目缺少对应任务，已保留本机内容')
+  await Promise.all([...map].map(async([id,row])=>{hashes[id]=await digest(JSON.stringify(row))}))
+  return {map,hashes}
+}
+async function taskMerge(local,remote,base){
+  const result=new Map(remote.map),forks=new Map()
+  function retain(side,row){
+    const parent=row.task_id||row.id
+    forks.set((side===local?'local/':'remote/')+parent,{side,parent})
+  }
+  for(const id of new Set([...local.map.keys(),...Object.keys(base)])){
+    const here=local.map.get(id), there=remote.map.get(id)
+    const lh=local.hashes[id],rh=remote.hashes[id]
+    if(lh===rh||lh===base[id])continue
+    if(!here){
+      if(there&&!there.deleted&&rh!==base[id])retain(remote,there)
+      result.set(id,{id,deleted:true})
+    }else if(!there||rh===base[id])result.set(id,here)
+    else retain(local,here)
+  }
+  // An offline addition under a deleted task belongs in a separate, paused copy.
+  for(const [id,row] of result){
+    if(!row.task_id||!result.get(row.task_id)?.deleted)continue
+    if(local.hashes[id]!==base[id]&&local.map.has(id))retain(local,row)
+    else if(remote.hashes[id]!==base[id]&&remote.map.has(id))retain(remote,row)
+    result.set(id,{id,deleted:true})
+  }
+  let copies=0
+  for(const {parent,side} of forks.values()){
+    const header=side.map.get(parent)
+    if(!header||header.deleted)throw Error('无法保留冲突副本，已停止写入')
+    const children=[...side.map.values()].filter(r=>r.task_id===parent)
+    const seed=await digest('task-copy/'+parent+'/'+side.hashes[parent]+'/'+children.map(r=>side.hashes[r.id]).sort().join('/'))
+    const id='T'+seed.slice(0,12).toUpperCase()
+    if(result.has(id))continue // idempotent retry after upload
+    result.set(id,{...header,id,title:'离线副本 · '+Array.from(header.title).slice(0,90).join(''),status:'paused'})
+    for(const item of children){
+      const key=(await digest(seed+'/'+item.id)).slice(0,32)
+      result.set(key,{...item,id:key,task_id:id})
+    }
+    copies++
+  }
+  return {...await taskSnapshot([...result.values()]),copies}
+}
+async function exchangeTasks(s,state,rpc,commit){
+  const local=await taskSnapshot(state.rows),base=state.base||{}
+  const known=state.base!==null&&equal(local.hashes,base)?state.rev||0:-1
+  for(let i=0;i<4;i++){
+    const cloud=await rpc('shiyi_task_read',{known})
+    let rev=cloud.rev
+    if(!Number.isSafeInteger(rev)||rev<(state.rev||0))throw Error('长任务云端版本回退，已停止写入')
+    if(rev===known&&!cloud.payload)return {rev,copies:0}
+    // Separate authenticated domain, same established vault key and compression limits.
+    const transport={binding:s.binding+'/tasks-v1',key:s.key,allowCompression:true}
+    const remote=await taskSnapshot(rev?await crypt(transport,rev,cloud.payload,false):[])
+    const next=await taskMerge(local,remote,base)
+    if(!equal(next.hashes,remote.hashes)){
+      const payload=await crypt(transport,rev+1,[...next.map.values()],true)
+      const ack=await rpc('shiyi_task_put',{expected:rev,payload})
+      if(!ack.ok)continue
+      if(ack.rev!==rev+1)throw Error('长任务版本回执异常')
+      rev=ack.rev
+    }
+    const rows=[...next.map.values()].filter(r=>!r.deleted)
+    const saved=Object.fromEntries(rows.map(r=>[r.id,next.hashes[r.id]]))
+    const changed=!equal(local.hashes,saved)
+    if(!await commit({rev,rows,base:saved}))throw Error('本机长任务有新更改，稍后自动重试')
+    return {rev,changed,copies:next.copies}
+  }
+  throw Error('长任务正在另一台设备写入，稍后重试')
+}
+if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks};return}
 const phone=typeof Handset!=='undefined'
+if(phone)window.validateTaskRow=taskRow
 const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
 const panel=document.createElement('dialog')
 panel.id='cloudPanel'
@@ -203,10 +324,13 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<label class="agree"><input type="checkbox" id="syncConsent">我同意加密同步本机全部本人记忆、历史和后续删除。</label>'+
   '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div></section>'+
   '<section id="syncActive" hidden><p id="syncAccount"></p><p id="syncDetails"></p>'+
+  '<section class="taskOpt"><label class="agree"><input id="syncTasks" type="checkbox">同步长任务</label>'+
+  '<p>本机所有长任务、进度、作答、别名、资料文字和删除会单独加密同步。原文件、关联关系、对话编号和 AI 授权留在本机。各设备分别开启，关闭后云端副本仍保留。</p>'+
+  '<p id="syncTaskInfo" role="status"></p></section>'+
   '<div class="syncButtons"><button id="syncNow">立即同步</button><button id="syncExit">退出登录</button></div>'+
   '<p id="syncCapacity"></p><label class="agree"><input id="syncCompress" type="checkbox">容量不足时允许压缩。请先备份，并确认所有设备均已升级到 0.6.0。首次压缩后旧版无法读写此库。</label>'+
   '<p>退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
-  '<details><summary>同步范围与设置</summary><p>只使用自己信任的 Supabase 项目。连接码由项目 ID、英文冒号和 Publishable key 组成。项目管理员需先运行 supabase/setup.sql。请勿输入管理密钥。</p>'+
+  '<details><summary>同步范围与设置</summary><p>只使用自己信任的 Supabase 项目。连接码由项目 ID、英文冒号和 Publishable key 组成。项目管理员需先运行 supabase/setup.sql，长任务另需运行 supabase/tasks.sql。请勿输入管理密钥。</p>'+
   '<p>仅在拾忆打开时自动同步。本人记忆包括导入的本人摘要，不含 Notion 原文附件、他人记录、AI 密钥或授权。各设备原有的 AI 访问范围仍然有效。</p>'+
   '<p>同条记录冲突时云端版本生效，本机修改留在历史。普通删除优先。主动恢复备份后，云端已删记录会以新编号恢复，同编号有不同内容时备份版本留在历史。</p></details>'
 document.body.append(panel)
@@ -262,6 +386,9 @@ function render(){
   el('Active').hidden=!active.key
   el('Login').hidden=!!active.key
   el('Account').textContent=active.email||''
+  el('Tasks').checked=!!(active.key&&active.taskEnabled)
+  if(!el('Tasks').checked)el('TaskInfo').textContent='仅本机 · 未开启长任务同步'
+  document.dispatchEvent(new CustomEvent('task-sync-status',{detail:el('TaskInfo').textContent}))
   el('Capacity').textContent=active.payloadSize?'云端密文 '+(active.payloadSize/1048576).toFixed(2)+' / 4 MiB'+(active.compressed?' · 已压缩':''):''
   el('Compress').checked=!!(active.allowCompression||active.compressed)
   el('Compress').disabled=!!active.compressed||!globalThis.CompressionStream
@@ -271,7 +398,7 @@ function render(){
   if(active.email)el('Email').value=active.email
 }
 const rpcFor=s=>(name,body)=>request(s,'rest/v1/rpc/'+name,body,true)
-async function sync(){
+async function syncMemories(){
   if(!active.key)return
   if(active.expires<Date.now()+90000)
     await save(tokens(active,await request(active,'auth/v1/token?grant_type=refresh_token',{refresh_token:active.refresh})))
@@ -279,7 +406,6 @@ async function sync(){
     const cloud=await rpcFor(active)('shiyi_read',{known:active.rev})
     if(cloud.rev===active.rev){
       last=Date.now()
-      status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
       return
     }
   }
@@ -302,6 +428,49 @@ async function sync(){
   if(!changed)verified={stamp,generation:active.generation}
   if(changed)await (phone?reloadRows():refresh())
   last=Date.now()
+}
+let checkedTasks
+async function syncTasks(){
+  const rpc=rpcFor(active)
+  if(checkedTasks?.generation===active.generation){
+    const stamp=(await bridge(phone?'Taskstamp':'Stamp')).stamp
+    if(stamp===checkedTasks.stamp){
+      const remote=await rpc('shiyi_task_read',{known:checkedTasks.rev})
+      if(remote.rev===checkedTasks.rev)return checkedTasks.rev
+    }
+  }
+  checkedTasks=undefined
+  const state=await bridge('Tasks')
+  let stamp=state.stamp
+  const result=await exchangeTasks(active,state,rpc,async data=>{
+    const ack=await bridge('Taskcommit',{...data,stamp:state.stamp,generation:active.generation})
+    stamp=ack.stamp
+    return ack.ok
+  })
+  if(stamp!==undefined)checkedTasks={stamp,rev:result.rev,generation:active.generation}
+  if(result.changed){
+    if(phone)await refreshTasks()
+    else await refresh()
+  }
+  if(result.copies)el('TaskInfo').dataset.copies=' · 已保留离线副本'
+  return result.rev
+}
+async function sync(){
+  if(!active.key)return
+  if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 正在连接'
+  try{await syncMemories()}catch(error){
+    if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 请检查账号和普通记忆同步状态'
+    throw error
+  }
+  if(active.taskEnabled){
+    try{
+      const rev=await syncTasks()
+      el('TaskInfo').textContent='长任务已同步 · 版本 '+rev+(el('TaskInfo').dataset.copies||'')
+    }catch(error){
+      el('TaskInfo').textContent='长任务待同步 · '+(error instanceof TypeError?'连接失败':error.message)
+      throw Error('普通记忆已同步。'+el('TaskInfo').textContent)
+    }
+  }
   status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
 }
 async function login(register){
@@ -335,6 +504,7 @@ async function logout(){
 async function perform(fn){
   if(busy)return
   busy=true
+  el('Tasks').disabled=true
   panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=true)
   try{
     const work=async()=>{
@@ -349,7 +519,7 @@ async function perform(fn){
     const offline=e instanceof TypeError||e.name==='AbortError'
     status(offline?(active.key?'连接失败，本机数据保留。联网后将自动重试。':'连接失败，请检查网络和项目连接码。'):e.message,!!active.key)
   }finally{
-    busy=false;render()
+    busy=false;el('Tasks').disabled=false;render()
     panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=false)
   }
 }
@@ -359,6 +529,16 @@ panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('C
 el('SignIn').onclick=()=>perform(()=>login(false))
 el('SignUp').onclick=()=>perform(()=>login(true))
 el('Now').onclick=()=>perform(sync)
+el('Tasks').onchange=()=>{
+  const on=el('Tasks').checked
+  perform(async()=>{
+    if(!active.key)return
+    await save({...active,taskEnabled:on})
+    checkedTasks=undefined
+    el('TaskInfo').dataset.copies=''
+    await sync()
+  })
+}
 el('Compress').onchange=()=>perform(async()=>{
   if(!active.key||active.compressed)return
   await save({...active,allowCompression:el('Compress').checked})

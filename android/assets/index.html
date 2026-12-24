@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><title>拾忆</title></head><body>
+<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><script src="tasks.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><title>拾忆</title></head><body>
 <header><span class="logo">◈</span><strong>拾忆</strong><small id="status">保存在手机</small></header>
 <main id="library">
 <div class="sky"><div class="sun"></div><i></i><i></i><i></i>
@@ -10,17 +10,22 @@
 <div class="line"><input type="search" id="query" placeholder="输入主题或线索"><button id="search">查找</button></div>
 <div id="filters"></div><button id="history" hidden>查看历史</button>
 <div id="rows"></div></main>
+<main id="tasks" hidden><div id="taskScreen"></div><p id="taskStatus">仅本机 · 可在连接中开启长任务同步</p></main>
+<dialog id="taskDetail"></dialog>
+<dialog id="taskEdit"><form id="taskForm"><div class="line"><h2 id="taskFormTitle">记录进度</h2><button type="button" class="close">关闭</button></div><div id="taskFields"></div>
+<button id="taskSave" type="submit" class="primary">保存</button></form></dialog>
 <main id="connections" hidden><h2>连接</h2>
 <article><h3>账号与同步</h3><p>与电脑同步本人的记忆，换机可取回。</p><button id="cloudOpen">账号与同步</button></article>
 <article><h3>局域网直连电脑</h3><p>在同一可信 Wi-Fi 下，打开电脑版「连接手机」，扫码或粘贴配对码。电脑保持运行，手机端只显示授权的有效本人记录。</p>
 <textarea id="pair" placeholder="在这里粘贴配对码" rows="2"></textarea>
 <div class="line"><button id="scan">扫码</button><button id="pairBtn" class="primary">连接电脑</button></div><button id="disconnect" hidden>断开电脑</button></article>
 <article><h3>手机备份与恢复</h3>
-<p>换机前请将加密副本另存到网盘或外部设备。仅包含手机库，恢复时会关闭记录的共享权限。密码遗失后无法找回。</p>
+<p>换机前请将加密副本另存到网盘或外部设备。普通记忆和长任务分开备份。普通记忆恢复时会关闭共享权限。长任务恢复为暂停副本，不替换现有任务。密码遗失后无法找回。</p>
 <label>备份密码<input id="vaultPassword" type="password" autocomplete="off" maxlength="256" placeholder="至少 10 个字符"></label>
 <label>导出时重复密码<input id="vaultRepeat" type="password" autocomplete="off" maxlength="256"></label>
 <div class="line"><button id="exportVault" class="primary">导出加密副本</button><button id="importVault">从文件恢复</button></div>
-<p>本机自动保留上一次修改前的版本，卸载或清除数据会丢失。恢复前请先停止本机 MCP。</p>
+<div class="line"><button id="exportTasks">导出长任务</button><button id="importTasks">恢复长任务</button></div>
+<p>普通记忆自动保留上一次修改前的版本，卸载或清除数据会丢失。恢复前请先停止本机 MCP。</p>
 <button id="previousVault">查看上一个版本</button></article>
 <article><h3>dsh-Go · 本机 MCP</h3><p>在 dsh-Go 本地引擎添加 Streamable HTTP 服务器。手机库仅分享逐条勾选的内容。电脑库会分享本次配对授权的所有本人记忆。切换库前先停止连接。</p>
 <select id="scope"><option value="local">手机库 · 已勾选的记忆</option><option value="pc">电脑库 · 本次配对范围</option></select>
@@ -30,7 +35,7 @@
 <button id="stop">停止并撤销</button></div>
 <p>请保持拾忆在后台运行。系统结束进程或重新启动后，需要更新地址和令牌。</p></article>
 <article><h3>ChatGPT 与模型 API</h3><p>打开一条记忆，点「交给 AI」。你可以分享给 ChatGPT，或用自己的 API 密钥发给 GPT 或 DeepSeek。每次只发送你预览的这一条和问题。密钥不写入记忆库。</p></article>
-<article><h3>关于拾忆 · 0.6.1</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
+<article><h3>关于拾忆 · 0.7.0 预览版 4</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -233,7 +238,7 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 </pre></details></article></main>
-<nav><button data-tab="local" class="active">手机记忆</button><button data-tab="pc">电脑记忆</button><button data-tab="settings">连接</button></nav>
+<nav><button data-tab="local" class="active">手机记忆</button><button data-tab="tasks">长任务</button><button data-tab="pc">电脑记忆</button><button data-tab="settings">连接</button></nav>
 <dialog id="edit"><div class="line"><h2 id="editTitle"></h2><button class="close">关闭</button></div>
 <label>主题<input id="topic" maxlength="150"></label>
 <label>内容<textarea id="text" rows="6" maxlength="8000"></textarea></label>

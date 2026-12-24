@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import backup, index, topics
+from . import backup, index, topics, task_cloud
 from .store import Problem, now
 
 
@@ -103,6 +103,16 @@ def dispatch(lib, verb, path, body):
                 raise Problem(409, "账号状态已变更，请刷新页面")
             backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
             return {"ok":True}
+        if (verb,path) in (("GET","/cloud/tasks"),("POST","/cloud/taskcommit")):
+            active=session(lib)
+            if not active.get("key") or not active.get("taskEnabled") or (
+                    verb=="POST" and active.get("generation")!=body.get("generation")):
+                raise Problem(409,"长任务同步未开启或账号状态已变更")
+            with lib.connection(write=verb=="POST") as db:
+                if verb=="GET":
+                    db.execute("BEGIN")
+                    return task_cloud.read(db)
+                return task_cloud.commit(db,body)
         if verb == "GET" and path == "/cloud/stamp":
             with lib.connection() as db:
                 return {"stamp":db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]}
