@@ -3,12 +3,10 @@ from collections import defaultdict
 from datetime import date
 from hashlib import sha256
 import json
-import unicodedata
-
-from . import index
+from . import index, task_labels
+from .task_labels import FACETS, normalized
 from .store import Problem, string
 
-FACETS = ("knowledge", "ability", "method", "family")
 DIFFICULTY = {"提示后完成", "仍有疑问"}
 INACTIVE = {"archive":"手动归档", "resolved":"已解决"}
 
@@ -17,26 +15,48 @@ def initialize(db):
     # Derived local index only. Restores and old preview databases rebuild it from source.
     db.execute("""CREATE TABLE IF NOT EXISTS project_groups(
                   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, group_id TEXT NOT NULL)""")
+    # Preview 2 writes project_groups positionally. Keep its three-column layout.
+    db.execute("""CREATE TABLE IF NOT EXISTS project_label_keys(
+                  id TEXT PRIMARY KEY,task_id TEXT NOT NULL,knowledge TEXT NOT NULL,
+                  ability TEXT NOT NULL,method TEXT NOT NULL,family TEXT NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS remove_label_keys AFTER DELETE ON project_entries
+                  BEGIN DELETE FROM project_label_keys WHERE id=OLD.id; END""")
+    for name in FACETS:
+        db.execute(f"CREATE INDEX IF NOT EXISTS by_label_{name} ON project_label_keys(task_id,{name},id)")
+    db.execute("CREATE TABLE IF NOT EXISTS project_label_revision(signature TEXT PRIMARY KEY)")
+    signature=sha256(json.dumps(task_labels.DEFAULTS,sort_keys=True).encode()).hexdigest()
+    if not db.execute("SELECT 1 FROM project_label_revision WHERE signature=?",(signature,)).fetchone():
+        db.execute("DELETE FROM project_label_keys")
+        db.execute("DELETE FROM project_label_revision")
+        db.execute("INSERT INTO project_label_revision VALUES (?)",(signature,))
     db.execute("CREATE INDEX IF NOT EXISTS by_family ON project_groups(task_id,group_id,id)")
     db.execute("""CREATE TRIGGER IF NOT EXISTS remove_group AFTER DELETE ON project_entries
                   BEGIN DELETE FROM project_groups WHERE id=OLD.id; END""")
-    for row in db.execute("""SELECT e.* FROM project_entries e
-            LEFT JOIN project_groups g ON g.id=e.id WHERE e.kind='attempt' AND g.id IS NULL"""):
-        project(db,row)
+    missing=db.execute("""SELECT DISTINCT e.task_id FROM project_entries e
+            LEFT JOIN project_groups g ON g.id=e.id LEFT JOIN project_label_keys k ON k.id=e.id
+            WHERE e.kind='attempt' AND (g.id IS NULL OR k.id IS NULL)""").fetchall()
+    for row in missing:
+        rebuild(db,row["task_id"])
 
 
-def normalized(label):
-    return unicodedata.normalize("NFC", " ".join(label.split()))
+def rebuild(db,task):
+    mapping=task_labels.load(db,task)
+    for row in db.execute("""SELECT id,task_id,title,body,knowledge,ability,method,family
+                          FROM project_entries WHERE task_id=? AND kind='attempt'""",(task,)):
+        project(db,row,mapping)
 
 
-def project(db,row):
+def project(db,row,mapping=None):
     # Without an explicit family, the same title alone is never a reason to hide a problem.
-    identity=[normalized(row[key]) for key in FACETS]
+    mapping=mapping or task_labels.load(db,row["task_id"])
+    labels=[task_labels.resolve(mapping,key,row[key]) for key in FACETS]
+    identity=labels.copy()
     if not row["family"]:
         identity.extend((row["title"], row["body"]))
     group=sha256(json.dumps(identity,ensure_ascii=False).encode("utf8")).hexdigest()
-    db.execute("INSERT OR REPLACE INTO project_groups VALUES (?,?,?)",
-               (row["id"],row["task_id"],group))
+    db.execute("INSERT OR REPLACE INTO project_groups VALUES (?,?,?)",(row["id"],row["task_id"],group))
+    db.execute("INSERT OR REPLACE INTO project_label_keys VALUES (?,?,?,?,?,?)",
+               (row["id"],row["task_id"],*labels))
 
 
 def cutoff(today):
@@ -136,7 +156,7 @@ def histories(db,task,today,groups=None):
 
 
 def fetch_attempt(db,task,ident):
-    r=db.execute("""SELECT id,title,body,approach,gap,stage,occurred_on,knowledge,ability,method,family
+    r=db.execute("""SELECT id,version,title,body,approach,gap,stage,occurred_on,knowledge,ability,method,family
                     FROM project_entries WHERE id=? AND task_id=? AND kind='attempt'""",(ident,task)).fetchone()
     return dict(r)
 
@@ -150,22 +170,102 @@ def latest(db,task,today):
     return [dict(fetch_attempt(db,task,head["id"]),practice=stats,selection_reason=reason)]
 
 
+def suggestions(db,task,today,field,hint="",knowledge=""):
+    """A short list of reusable names, never example text or private rule lists."""
+    if field not in FACETS or any(not isinstance(v,str) or len(v)>120 for v in (hint,knowledge)):
+        raise Problem(400,"请选择标签类型，线索最多 120 字")
+    mapping=task_labels.load(db,task)
+    args=dict(task=task,today=today.isoformat(),old=cutoff(today),
+              hint=normalized(hint),key=task_labels.resolve(mapping,field,hint),
+              knowledge=task_labels.resolve(mapping,"knowledge",knowledge))
+    return [r[0] for r in db.execute(f"""
+        SELECT k.{field} FROM project_groups g JOIN project_entries e ON e.id=g.id AND e.task_id=g.task_id
+        JOIN project_label_keys k ON k.id=e.id AND k.task_id=e.task_id
+        WHERE g.task_id=:task AND e.kind='attempt' AND e.occurred_on<=:today
+        AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=:old))
+        AND k.{field}!='' AND (:knowledge='' OR k.knowledge=:knowledge)
+        AND (:hint='' OR k.{field}=:key OR instr(k.{field},:hint)>0 OR instr(e.{field},:hint)>0)
+        GROUP BY k.{field} ORDER BY k.{field}=:key DESC,count(DISTINCT g.group_id) DESC,
+        max(e.occurred_on) DESC,k.{field} LIMIT 6""",args)]
+
+
+def method_examples(db,task,today,labels,knowledge=""):
+    """One intact, short approach per suggested method. Do not send bodies or long fragments."""
+    if not labels:
+        return []
+    key=task_labels.resolve(task_labels.load(db,task),"knowledge",knowledge)
+    params=[task,today.isoformat(),cutoff(today),key,key,*labels]
+    slots=",".join("?" for _ in labels)
+    rows=db.execute(f"""
+        WITH ranked AS (
+            SELECT k.method,e.approach,row_number() OVER (
+                PARTITION BY k.method ORDER BY e.occurred_on DESC,e.updated_at DESC,e.id) AS n
+            FROM project_label_keys k JOIN project_entries e ON e.id=k.id AND k.task_id=e.task_id
+            WHERE k.task_id=? AND e.kind='attempt' AND e.occurred_on<=?
+            AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=?))
+            AND (?='' OR k.knowledge=?) AND k.method IN ({slots})
+            AND e.stage!='看过答案' AND length(e.approach) BETWEEN 1 AND 48)
+        SELECT method,approach FROM ranked WHERE n=1""",params)
+    found=dict(rows)
+    return [[label,found[label]] for label in labels if label in found]
+
+
 def search(db,task,today,query,match,facets):
     args=dict(task=task,today=today.isoformat(),old=cutoff(today),match=match)
     conditions=""
-    if facets:
-        db.create_function("task_label",1,normalized,deterministic=True)
-        for field,value in facets.items():  # validated field names from filters()
-            conditions+=f" AND task_label(e.{field})=:filter_{field}"
-            args["filter_"+field]=value
+    mapping=task_labels.load(db,task)
+    for field,value in facets.items():  # validated field names from filters()
+        conditions+=f" AND k.{field}=:filter_{field}"
+        args["filter_"+field]=task_labels.resolve(mapping,field,value)
+    selected=by_label(db,task,today,query,mapping,conditions,args)
+    if selected or not match:
+        return selected
+    return by_text(db,task,today,query,conditions,args)
+
+
+def by_label(db,task,today,query,mapping,conditions,args):
+    # Full-label matches have their own indexes, independent of the spelling or
+    # tokenizer. Apply permissions, visibility and all filters before limiting.
+    lookups=[]
+    for field in FACETS:
+        args[field]=task_labels.resolve(mapping,field,query)
+        lookups.append(f"SELECT id FROM project_label_keys WHERE task_id=:task AND {field}=:{field}")
+    eligible=""" FROM project_entries e JOIN project_groups g ON g.id=e.id AND g.task_id=e.task_id
+            JOIN project_label_keys k ON k.id=e.id AND k.task_id=e.task_id
+            WHERE e.task_id=:task AND e.kind='attempt' AND e.occurred_on<=:today
+            AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=:old))"""
+    groups=[r[0] for r in db.execute("SELECT g.group_id"+eligible+conditions+
+        " AND e.id IN ("+" UNION ".join(lookups)+") GROUP BY g.group_id "
+        "ORDER BY max(e.occurred_on) DESC,g.group_id LIMIT 160",args)]
+    if groups:
+        def priority(item):
+            head,stats,_=item
+            return (head["occurred_on"]>=args["old"],"difficulty_on" in stats,
+                    head["occurred_on"],head["updated_at"],head["id"])
+        selected=[]
+        for head,stats,reason in sorted(histories(db,task,today,groups),key=priority,reverse=True)[:2]:
+            row=fetch_attempt(db,task,head["id"])
+            row["excerpt"]=row.pop("body").split("\f",1)[0][:800]
+            row["part"]="1.1"
+            matches=[k for k in FACETS if row[k] and task_labels.resolve(mapping,k,row[k])==args[k]]
+            if not any(normalized(row[k])==normalized(query) for k in matches):
+                row["matched_alias"]=query[:120]
+                reason="同义标签命中 · "+reason
+            selected.append(dict(row,practice=stats,selection_reason=reason))
+        return selected
+    return []
+
+
+def by_text(db,task,today,query,conditions,args):
     # Exclude private/old/retired candidates before allocating the search budget.
     source="""FROM project_search f JOIN project_entries e ON e.id=f.entry
             JOIN project_groups g ON g.id=e.id AND g.task_id=e.task_id
+            JOIN project_label_keys k ON k.id=e.id AND k.task_id=e.task_id
             WHERE project_search MATCH :match AND e.task_id=:task AND e.kind='attempt'
             AND e.occurred_on<=:today AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=:old))
             """+conditions
     rank="bm25(project_search,0,0,0,4,1) AS distance"
-    fields="""SELECT g.group_id,e.id,e.title,e.knowledge,e.ability,e.method,e.family,e.gap,
+    fields="""SELECT g.group_id,e.id,e.version,e.title,e.knowledge,e.ability,e.method,e.family,e.gap,
                      e.approach,f.part,f.excerpt,"""+rank+" "
     hits=db.execute(fields+source+" ORDER BY distance,e.occurred_on DESC,f.rowid LIMIT 160",args).fetchall()
     summaries=None
@@ -184,9 +284,11 @@ def search(db,task,today,query,match,facets):
         hits=db.execute(fields+source+selected+" ORDER BY f.rowid",{**args,**ids})
     keys=index.terms(query)
     raw=query.casefold()
+    literal=task_labels.needs_literal(query)
     def strength(text):
         overlap=len(index.terms(text) & keys)
-        return (2 if raw in text.casefold() else 1 if overlap>=min(2,len(keys)) else 0,overlap)
+        partial=not literal and overlap>=min(2,len(keys))
+        return (2 if raw in text.casefold() else int(partial),overlap)
     best={}
     groups=set()
     for hit in hits:

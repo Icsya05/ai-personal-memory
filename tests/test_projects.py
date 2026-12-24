@@ -36,6 +36,76 @@ class Projects(unittest.TestCase):
     def find(self,q="",run=None,client=None):
         return projects.recall(self.lib,client or self.writer,run or self.run,q)
 
+    def test_resume_specific_attempt_without_losing_progress_or_ordinary_memory(self):
+        target=self.add(self.a,"attempt",title="先前练习",knowledge="方向导数",method="定义法",
+                        body="先代入方向向量",gap="方向未单位化",stage="仍有疑问")
+        self.add(self.a,"attempt",title="另一个练习",knowledge="定积分",body="拆区间")
+        self.add(self.a,"progress",title="近期进展",body="刚完成积分训练")
+        self.add(self.a,"material",title="方向导数讲义",source="教材",body="需要单位向量")
+        self.lib.dispatch("POST","/memories",dict(topic="方向导数",text="曾在课堂上接触方向导数",
+            kind="experience",subject="self",occurred_on=DAY,readers=self.access))
+        result=projects.open_task(self.lib,self.writer,self.a,entry_id=target["id"],entry_version=1)
+        self.assertEqual(result["focus"]["id"],target["id"])
+        self.assertEqual([r["id"] for r in result["attempts"]],[target["id"]])
+        self.assertIn("方向未单位化",str(result["attempts"]))
+        self.assertEqual(result["progress"]["title"],"近期进展")
+        self.assertIn("需要单位向量",str(result["materials"]))
+        self.assertIn("曾在课堂",str(result["supplement"]))
+        self.assertNotIn("另一个练习",str(result))
+
+    def test_resume_attempt_brings_relevant_book_alias_page_not_other_task(self):
+        target=self.add(self.a,"attempt",title="误差分析",knowledge="数列极限",method="夹挤定理",
+                        body="想利用两个界",gap="找不到上界",stage="仍有疑问")
+        self.add(self.b,"material",title="另一比赛",source="私有",body="不能看到夹逼定理")
+        self.add(self.a,"material",title="分析教材",source="第二章",
+                 body="章节简介\f"+"甲"*480+"夹逼定理可以从上下两个方向给出界。")
+        for result in (self.find("夹挤定理"),
+                       projects.open_task(self.lib,self.writer,self.a,entry_id=target["id"])):
+            book,=result["materials"]
+            self.assertEqual(book["part"],"2.1")
+            self.assertIn("夹逼定理",book["excerpt"])
+            self.assertEqual(book["matched_term"],"夹逼定理")
+            self.assertNotIn("不能看到",str(result))
+            self.assertLessEqual(len(result["attempts"]),2)
+
+    def test_material_alias_lookup_does_not_expand_related_words(self):
+        self.add(self.a,"material",title="章节",source="教材",body="二叉树与折半查找")
+        self.assertIn("折半查找",str(self.find("二分搜索")["materials"]))
+        self.assertFalse(self.find("二分求根法")["materials"])
+        self.assertFalse(self.find("查找错误原因")["materials"])
+        self.add(self.a,"material",title="教材",source="第三章",body="C# 基础")
+        self.assertFalse(self.find("C++")["materials"])
+
+    def test_resume_page_rechecks_version_access_and_part(self):
+        item=self.add(self.a,"material",title="讲义",body="封面"+"\f"+"甲"*790+"本节重点",source="原书")
+        args=dict(entry_id=item["id"],entry_version=1,part="2.2")
+        hit=projects.open_task(self.lib,self.reader,self.a,**args)
+        self.assertEqual(hit["focus"]["part"],"2.2")
+        self.assertIn("本节重点",str(hit["materials"]))
+        self.assertNotIn("封面",str(hit))
+        with self.assertRaises(Problem):
+            projects.open_task(self.lib,self.reader,self.b,**args)
+        for bad in ("2.3","1.0","bad"):
+            with self.assertRaises(Problem):
+                projects.open_task(self.lib,self.reader,self.a,**dict(args,part=bad))
+        self.call("PATCH","/entry",task_id=self.a,id=item["id"],version=1,kind="material",
+                  title="改版",body="新版讲义",occurred_on=DAY)
+        with self.assertRaises(Problem):
+            projects.open_task(self.lib,self.reader,self.a,**args)
+        self.call("PATCH","",id=self.a,title="竞赛",goal="阶段目标",readers=[],version=1)
+        with self.assertRaises(Problem):
+            projects.open_task(self.lib,self.reader,self.a,entry_id=item["id"])
+        with self.assertRaises(Problem):
+            projects.read_material(self.lib,self.reader,hit["run_id"],item["id"],"1.1")
+
+    def test_resume_does_not_revive_archived_or_removed_attempt(self):
+        item=self.add(self.a,"attempt",title="旧题",body="原文",review="archive")
+        with self.assertRaises(Problem):
+            projects.open_task(self.lib,self.writer,self.a,entry_id=item["id"])
+        self.call("DELETE","/entry",task_id=self.a,id=item["id"],version=1)
+        with self.assertRaises(Problem):
+            projects.open_task(self.lib,self.writer,self.a,entry_id=item["id"])
+
     def test_isolated_task_context(self):
         self.add(self.b,"material",title="考纲",body="闭区间不能串到另一任务")
         self.add(self.a,"progress",title="第一轮",body="复习到第三节")

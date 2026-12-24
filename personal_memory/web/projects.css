@@ -36,6 +36,9 @@
 .taskFields label,.tShares{display:grid;gap:7px;font-size:13px}
 .taskFields textarea,.taskFields input:not([type=checkbox]),.taskFields select,.tSearch input{width:100%;display:block;border-radius:9px;background:#fafaff;padding:9px 12px;border:1px solid #dddff0;color:#282842}
 .taskFields textarea{height:92px;resize:vertical}
+.taskNames{border:1px solid #e3e3f1;border-radius:12px;padding:12px 14px;background:#fafaff}
+.taskNames summary{cursor:pointer;color:#474577;font-size:13px;font-weight:600}
+.taskNames label{margin:12px 0 6px}.taskNames small{display:block;line-height:1.6}
 .taskFields select[size]{height:175px}
 .taskFields option{padding:4px}
 .taskFields textarea[name=body],.taskFields textarea[readonly]{height:176px}
@@ -48,6 +51,9 @@
 .tEvidence span{overflow-wrap:anywhere}
 .tDimensions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .tChips{margin-top:13px}
+.taskLine .tResume{height:30px;color:#4e43b6;background:#f4f3ff;border:1px solid #dfdcfc;font-size:12px}
+.taskLine .tResume:hover{background:#eae8ff;border-color:#aaa1f7}
+.tResumeTarget{border-left:3px solid #7769ef;padding:9px 12px;background:#f5f5ff;color:#433d95;overflow-wrap:anywhere}
 .tChips button{display:block;overflow:hidden;text-overflow:ellipsis;max-width:100%;height:29px;font-size:12px;background:#f3f5fc;color:#494674;border:0}
 @media(max-width:700px){
 .taskHero{padding:24px;display:grid;background:linear-gradient(138deg,#29245c,#675cf2)}
