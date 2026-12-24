@@ -99,8 +99,14 @@ def test(tmp, browser, engine):
             page.route("https://*.supabase.co/**",handler)
         mobile.route("https://app.shiyi.invalid/**",asset)
         mobile.expose_function("dispatchNative",handset)
-        mobile.add_init_script("""window.Handset={send:(id,op,body)=>
-            dispatchNative(op,body).then(s=>receive(id,s,false))}""")
+        mobile.add_init_script("""let pieces='';
+          window.Handset={send:(id,op,body)=>dispatchNative(op,body).then(s=>{
+            for(let i=0;i<s.length;i+=12000)receivePart(id,s.slice(i,i+12000),i+12000>=s.length)
+          }),sendPiece:(id,op,data,first,last)=>{
+            if(first)pieces='';
+            pieces+=data;
+            if(last){window.largeTransfer=true;Handset.send(id,op,pieces)}
+          }}""")
         pc.goto(server.link)
         mobile.goto("https://app.shiyi.invalid/index.html")
         pc.get_by_role("button",name="新建记忆",exact=True).first.click()
@@ -171,7 +177,13 @@ def test(tmp, browser, engine):
         assert vault["rev"]==6 and not errors,errors
         task=pc.evaluate("""() => api('/projects','POST',{title:'虚构数学竞赛',goal:'先检查适用条件',target_on:'2027-05-01'})""")
         pc.evaluate("""id=>api('/projects/entry','POST',{task_id:id,title:'参考讲义',kind:'material',
-             body:'封面\\f夹逼定理与估计误差',source:'虚构教材',occurred_on:'2026-01-01'})""",task["id"])
+             body:'封面'+'附录🌱'.repeat(15000)+'\\f夹逼定理与估计误差',edition:'第三版',valid_until:'2099-05-01',source:'虚构教材',occurred_on:'2026-01-01'})""",task["id"])
+        pc.evaluate("""async id=>{
+            const add=record=>api('/projects/entry','POST',{task_id:id,occurred_on:'2026-01-01',...record})
+            await add({title:'完成初赛真题',kind:'milestone',milestone_state:'active',due_on:'2027-01-01',body:'独立做一整套'})
+            await add({title:'夹逼法练习',kind:'attempt',ability:'检查条件',knowledge:'极限',stage:'提示后完成',gap:'漏了正性',body:'看提示后检查'})
+            await add({title:'变式练习',kind:'attempt',ability:'检查条件',knowledge:'极限',stage:'独立完成',body:'能自己检查',occurred_on:'2026-01-03'})
+        }""",task["id"])
         pull(pc)
         assert tasks["rev"]==0
         for page in (pc,mobile):
@@ -183,11 +195,17 @@ def test(tmp, browser, engine):
         mobile.click('[data-tab="tasks"]')
         mobile.locator("#taskScreen .row").first.click()
         expect(mobile.locator(".taskSky")).to_contain_text("2027-05-01")
-        mobile.fill("#taskScreen input[type=search]","夹逼")
+        assert mobile.evaluate("window.largeTransfer")
+        expect(mobile.locator(".taskPoint")).to_contain_text("完成初赛真题")
+        mobile.locator(".taskChanges summary").click()
+        expect(mobile.locator(".taskChanges")).to_contain_text("独立完成 1 天")
+        mobile.locator(".taskChanges summary").click()
+        mobile.fill("#taskScreen input[type=search]","估计误差")
         mobile.locator(".taskItems .row").first.click()
         expect(mobile.locator("#taskDetail")).to_contain_text("第 2 / 2 页")
         mobile.locator("#taskDetail").get_by_text("交给 AI").click()
         assert "第 2 页" in mobile.input_value("#context") and "封面" not in mobile.input_value("#context")
+        assert "第三版" in mobile.input_value("#context")
         mobile.click("#ai .close")
         mobile.locator("#taskDetail").get_by_text("关闭").click()
         mobile.get_by_role("button",name="＋ 进度",exact=True).click()
@@ -199,7 +217,9 @@ def test(tmp, browser, engine):
         assert mobile.evaluate("document.documentElement.scrollWidth<=innerWidth")
         if len(sys.argv)>2:
             mobile.locator("#message").wait_for(state="hidden")
-            mobile.screenshot(path=sys.argv[2],full_page=True)
+            mobile.set_viewport_size(dict(width=390,height=950))
+            mobile.evaluate("window.scrollTo(0,0)")
+            mobile.screenshot(path=sys.argv[2])
         for _ in range(70):
             if tasks["rev"]>=2:break
             mobile.wait_for_timeout(100)
@@ -207,15 +227,18 @@ def test(tmp, browser, engine):
         pull(pc)
         state=pc.evaluate("""id=>api('/projects/view','POST',{task_id:id})""",task["id"])
         assert state["progress"] and state["progress"]["next_step"]=="接着复习边界判断",(state,pc.locator("#syncTaskInfo").text_content(),errors)
-        assert len(state["entries"])==2 and not errors,errors
+        assert sorted(e["kind"] for e in state["entries"])==["attempt","attempt","material","milestone","progress"]
+        assert state["ability_changes"][0]["independent_days"]==1 and not errors,errors
         mobile.click('[data-tab="settings"]')
         pull(mobile)
         assert tasks["rev"]==2
         handset("backupTasks","{}")
         handset("restoreTasks","{}")
         recovered=json.loads(handset("cloudTasks","{}"))["rows"]
-        assert len(recovered)==6 and sum(r.get("status")=="paused" for r in recovered)==1
-        assert len({r["id"] for r in recovered})==6
+        assert len(recovered)==12 and sum(r.get("status")=="paused" for r in recovered)==1
+        assert len({r["id"] for r in recovered})==12
+        assert sum(r.get("milestone_state")=="active" for r in recovered)==2
+        assert sum(r.get("edition")=="第三版" for r in recovered)==2
         print("PASS separate opt-in, desktop PDF -> mobile page and AI preview, mobile next step -> desktop, idle")
         pc.evaluate("""() => api('/memories','POST',{
           text:'虚构目标',topic:'摄影',subject:'self',kind:'goal',occurred_on:'2025-01-01',fact_key:'profile.target'

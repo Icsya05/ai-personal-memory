@@ -9,13 +9,14 @@ from uuid import uuid4
 from . import index, practice, task_labels
 from .store import Problem, string, choice, day, now
 
+EXTRA_FIELDS = ("milestone_state","due_on","edition","valid_until")
 TABLES = {
     "projects": "id,title,goal,status,version,updated_at,label_rules,target_on",
     "project_entries": ("id,task_id,app,source_id,kind,title,body,source,approach,gap,stage,"
-                        "occurred_on,ref_id,version,updated_at,knowledge,ability,method,family,review,next_step"),
+                        "occurred_on,ref_id,version,updated_at,knowledge,ability,method,family,review,next_step,"+",".join(EXTRA_FIELDS)),
 }
 STAGES = ("独立完成","提示后完成","仍有疑问","看过答案","过程记录")
-KINDS = ("progress","attempt","material","link")
+KINDS = ("progress","attempt","material","milestone","link")
 LIMIT = 1_500_000
 ROUTING = """写任何记忆前先判断需不需要保存。优先排除不应保存的内容，再判断归属。
 skip 表示不要写。用户拒绝记录、临时要求、别人的喜好、提问猜测都必须跳过，不能当偏好。
@@ -51,7 +52,7 @@ def initialize(db):
         knowledge TEXT NOT NULL,ability TEXT NOT NULL,method TEXT NOT NULL,family TEXT NOT NULL,
         review TEXT NOT NULL, UNIQUE(task_id,app,source_id), UNIQUE(task_id,ref_id))""")
     columns={r["name"] for r in db.execute("PRAGMA table_info(project_entries)")}
-    for name in ("knowledge","ability","method","family","review","next_step"):
+    for name in ("knowledge","ability","method","family","review","next_step")+EXTRA_FIELDS:
         if name not in columns:
             default="normal" if name=="review" else ""
             db.execute(f"ALTER TABLE project_entries ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
@@ -101,6 +102,20 @@ def content(data):
         raise Problem(400,"关联只需原记忆编号，请勿复制正文")
     out=dict(kind=kind,occurred_on=day(data,"occurred_on"),ref_id=None,
              title="",body="",source="",stage="",gap="",approach="",knowledge="",ability="",method="",family="",review="normal")
+    out.update(dict.fromkeys(EXTRA_FIELDS,""))
+    if kind=="milestone":
+        out["milestone_state"]=choice(data,"milestone_state",("planned","active","done"),"planned")
+        if data.get("due_on"):
+            out["due_on"]=day(data,"due_on")
+    elif data.get("milestone_state") or data.get("due_on"):
+        raise Problem(400,"阶段状态和计划完成日期仅用于里程碑")
+    if kind=="material":
+        if data.get("edition"):
+            out["edition"]=string(data,"edition",80)
+        if data.get("valid_until"):
+            out["valid_until"]=day(data,"valid_until")
+    elif data.get("edition") or data.get("valid_until"):
+        raise Problem(400,"资料版本和有效期仅用于资料")
     out["next_step"]=""
     if data.get("next_step"):
         if kind!="progress":
@@ -162,7 +177,7 @@ def project(db,row):
         return
     if row["kind"]=="attempt":
         practice.project(db,row)
-    heading=tokens(" ".join(row[k] for k in ("title","knowledge","ability","method","family","next_step")))
+    heading=tokens(" ".join(row[k] for k in ("title","knowledge","ability","method","family","next_step","edition")))
     for page,body in enumerate(row["body"].split("\f"),1):
         for start in range(0,len(body),700):
             chunk=body[start:start+800]
@@ -196,9 +211,9 @@ def listing(db,client=OWNER):
 def resume_at(db,client,header,entry,version,part):
     """A copied reference carries no authority. Resolve it against the current task and entry."""
     today=date.today()
-    row=db.execute("""SELECT id,version,title,kind,source,occurred_on,review,knowledge,method,body
+    row=db.execute("""SELECT id,version,title,kind,source,edition,valid_until,occurred_on,review,knowledge,method,body
                     FROM project_entries WHERE id=? AND task_id=? AND kind IN ('material','attempt')
-                    AND occurred_on<=?""",(entry,header["id"],today.isoformat())).fetchone()
+                    AND occurred_on<=? AND (valid_until='' OR valid_until>=?)""",(entry,header["id"],today.isoformat(),today.isoformat())).fetchone()
     if not row or (row["kind"]=="attempt" and practice.excluded(row,today)):
         raise Problem(404,"接续条目不可用，请重新选择任务内的题目或资料")
     if version is not None and (type(version) is not int or row["version"]!=version):
@@ -220,7 +235,7 @@ def resume_at(db,client,header,entry,version,part):
         result["materials"]=(matches+[r for r in result["materials"] if r["id"] not in known])[:2]
     result["focus"]=dict(id=entry,kind=row["kind"],version=row["version"],part=section["part"])
     if row["kind"]=="material":
-        item={k:row[k] for k in ("id","title","source","occurred_on")}
+        item={k:row[k] for k in ("id","title","source","occurred_on","edition","valid_until")}
         item.update(dict(section))
         result["materials"]=[item]
     else:
@@ -344,7 +359,7 @@ def compact(result,query):
     result["task"]=shorten(result["task"])
     if result["progress"]:
         result["progress"]=shorten(result["progress"])
-    for group in ("attempts","materials","history"):
+    for group in ("attempts","materials","history","milestones"):
         result[group]=[shorten(r) for r in result[group]]
     def identity(title):
         match=re.match(r"第\s*(\d+)\s*题",title)
@@ -407,9 +422,10 @@ def read_material(lib,client,run,entry,part):
     with lib.connection() as db:
         db.execute("BEGIN")
         header=resolve(db,client,run)
-        row=db.execute("""SELECT id,title,body,source,occurred_on,kind,approach,gap,stage FROM project_entries
-            WHERE id=? AND task_id=? AND kind IN ('material','attempt','progress') AND occurred_on<=?""",
-            (entry,header["id"],date.today().isoformat())).fetchone()
+        row=db.execute("""SELECT id,title,body,source,occurred_on,kind,approach,gap,stage,edition,valid_until,milestone_state,due_on FROM project_entries
+            WHERE id=? AND task_id=? AND kind IN ('material','attempt','progress','milestone') AND occurred_on<=?
+            AND (valid_until='' OR valid_until>=?)""",
+            (entry,header["id"],date.today().isoformat(),date.today().isoformat())).fetchone()
         if not row:
             raise Problem(404,"未找到该任务的资料")
         pages=row["body"].split("\f")
@@ -420,6 +436,7 @@ def read_material(lib,client,run,entry,part):
         result=dict(id=row["id"],title=row["title"],kind=row["kind"],source=row["source"],
                     occurred_on=row["occurred_on"],part=part,excerpt=text[start:start+2800],
                     next_part=nxt,pages=len(pages))
+        result.update({k:row[k] for k in EXTRA_FIELDS if row[k]})
         if row["kind"]=="attempt":
             result.update(stage=row["stage"],approach=row["approach"],gap=row["gap"])
         return result
@@ -457,6 +474,9 @@ def context(db,client,header,query,facets=None):
     today=date.today().isoformat()
     result=dict(task=header,progress=None,attempts=[],materials=[],history=[],
                 linked=linked(db,client,ident,query))
+    result["milestones"]=[dict(r) for r in db.execute("""SELECT id,title,milestone_state,due_on
+        FROM project_entries WHERE task_id=? AND kind='milestone' AND occurred_on<=? AND milestone_state!='done'
+        ORDER BY milestone_state='active' DESC,due_on='',due_on,updated_at DESC,id LIMIT 2""",(ident,today))]
     row=db.execute("""SELECT id,title,body,occurred_on,next_step FROM project_entries
         WHERE task_id=? AND kind='progress' AND occurred_on<=?
         ORDER BY occurred_on DESC,updated_at DESC LIMIT 1""",(ident,today)).fetchone()
@@ -464,12 +484,17 @@ def context(db,client,header,query,facets=None):
         result["progress"]=dict(row)
     if not query:
         result["attempts"]=practice.latest(db,ident,date.fromisoformat(today))
-        result["materials"]=[dict(r) for r in db.execute("""SELECT id,title,source,occurred_on FROM project_entries
-            WHERE task_id=? AND kind='material' AND occurred_on<=? ORDER BY updated_at DESC LIMIT 4""",(ident,today))]
+        result["ability_changes"]=practice.changes(db,ident,date.fromisoformat(today))
+        result["materials"]=[dict(r) for r in db.execute("""SELECT id,title,source,occurred_on,edition,valid_until FROM project_entries
+            WHERE task_id=? AND kind='material' AND occurred_on<=? AND (valid_until='' OR valid_until>=?)
+            ORDER BY occurred_on DESC,updated_at DESC LIMIT 4""",(ident,today,today))]
         return result
     match=fts_match(ident,[query])
     result["attempts"]=practice.search(db,ident,date.fromisoformat(today),query,match,facets)
+    result["ability_changes"]=practice.changes(db,ident,date.fromisoformat(today),query,result["attempts"],facets)
     result["materials"]=passages(db,ident,today,query,"material")
+    if client["role"]=="owner":
+        result["milestone_hits"]=passages(db,ident,today,query,"milestone")
     result["history"]=passages(db,ident,today,query,"progress",row["id"] if row else None)
     return result
 
@@ -493,14 +518,14 @@ def passages(db,ident,today,query,kind,exclude=None):
     keys=index.terms(query)
     literal=task_labels.needs_literal(query)
     ranked={}
-    for hit in db.execute("""SELECT e.id,e.version,e.title,e.source,e.occurred_on,e.next_step,f.part,f.excerpt
+    for hit in db.execute("""SELECT e.id,e.version,e.title,e.source,e.occurred_on,e.next_step,e.edition,e.valid_until,e.milestone_state,e.due_on,f.part,f.excerpt
             FROM project_search f JOIN project_entries e ON e.id=f.entry
-            WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today
+            WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today AND (e.valid_until='' OR e.valid_until>=:today)
             ORDER BY bm25(project_search,0,0,0,4,1),e.occurred_on DESC,f.rowid LIMIT 80""",
             dict(match=match,task=ident,kind=kind,today=today)):
         if hit["id"]==exclude:
             continue
-        title,excerpt=(hit["title"]+" "+hit["next_step"]).casefold(),hit["excerpt"].casefold()
+        title,excerpt=(hit["title"]+" "+hit["next_step"]+" "+hit["edition"]).casefold(),hit["excerpt"].casefold()
         term=next((name for name in names if name.casefold() in excerpt),None)
         score=4 if term==query else 3
         if not term:
@@ -515,7 +540,7 @@ def passages(db,ident,today,query,kind,exclude=None):
             if term and term!=query:
                 item["matched_term"]=term
             ranked[hit["id"]]=(score,item)
-    count=2 if kind=="material" else 1
+    count=2 if kind=="material" else 4 if kind=="milestone" else 1
     return [v for _,v in sorted(ranked.values(),key=lambda pair:-pair[0])[:count]]
 
 
@@ -529,7 +554,7 @@ def inspect_task(lib,ident,query,facets=None):
         if not query:
             result["entries"]=[dict(r) for r in db.execute("""
                 SELECT e.id,kind,title,substr(body,1,220) AS preview,source,approach,gap,stage,
-                occurred_on,updated_at,version,app,next_step,e.knowledge,e.ability,e.method,e.family,review,g.group_id
+                occurred_on,updated_at,version,app,next_step,milestone_state,due_on,edition,valid_until,e.knowledge,e.ability,e.method,e.family,review,g.group_id
                 FROM project_entries e LEFT JOIN project_groups g ON e.id=g.id
                 WHERE e.task_id=? AND kind!='link' ORDER BY occurred_on DESC,updated_at DESC""",(ident,))]
             practice.annotate(result["entries"],date.today())
@@ -585,7 +610,7 @@ def guard_write(text,kind):
     text=text.strip()
     if re.match(r"^(?:请问|你(?:认为|觉得|猜)|(?:你)?(?:能不能|可以|能否|能|可否)(?:帮我|告诉我|解释|讲解|教我)).*[?？]$",text):
         raise Problem(400,"单纯的提问不写入，请跳过")
-    if kind in ("attempt","progress","exercise","skill") and re.match(
+    if kind in ("attempt","progress","milestone","exercise","skill") and re.match(
             r"^(?!我).{0,12}(?:演讲|播客|访谈|采访|文章|博客|攻略|书中|教材|公告|手册).{0,12}"
             r"(?:写道|写着|提到|建议|指出|介绍|说|规定)",text):
         raise Problem(400,"原文可能在引用外部经历。核对叙述人和来源，不要把他人的经历当作本人表现。",code="review_source")

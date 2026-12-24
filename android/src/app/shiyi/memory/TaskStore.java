@@ -56,7 +56,7 @@ final class TaskStore {
             JSONObject row=rows.getJSONObject(i);
             if(row.has("task_id")){
                 String parent=ids.get(row.getString("task_id"));
-                if(parent==null||!row.getString("kind").matches("material|attempt|progress")||
+                if(parent==null||!row.getString("kind").matches("material|attempt|progress|milestone")||
                     row.getString("body").trim().isEmpty())throw new IOException("任务记录无效");
                 row.put("task_id",parent).put("id",uuid());
             }else{

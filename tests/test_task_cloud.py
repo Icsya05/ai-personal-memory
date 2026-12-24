@@ -32,6 +32,81 @@ class TaskCloud(TestCase):
     def send(self,lib,data):
         return lib.dispatch("POST","/cloud/taskcommit",dict(data,generation="one",rev=1,base={}))
 
+    def test_old_restore_requires_full_task_read(self):
+        with self.new.connection() as db:
+            old=backup.validate(self.new,backup.snapshot(db))[0]
+        state=self.read(self.pc)
+        self.send(self.pc,state)
+        with self.pc.connection(write=True) as db:
+            backup.apply_snapshot(self.pc,db,old)
+        after=self.read(self.pc)
+        self.assertGreater(after["stamp"],state["stamp"])
+        self.assertEqual(after["rev"],1)
+        self.assertIsNone(after["base"])
+        self.assertFalse(after["rows"])
+
+    def test_milestones_and_dated_sources_survive_restore_and_sync(self):
+        from datetime import date
+        today=date.today().isoformat()
+        def add(key,kind,**details):
+            return projects.record(self.pc,self.client,self.run,
+                dict(kind=kind,source_id=key,title=key,occurred_on=today,body="区间连续性",**details))["id"]
+        first=add("预赛","milestone",milestone_state="active",due_on="2028-01-01")
+        add("一轮","milestone",milestone_state="done")
+        old=add("往届","material",source="旧大纲",valid_until="2021-12-31")
+        new=add("本届","material",source="大纲",edition="当期",valid_until=today)
+        ctx=projects.open_task(self.pc,self.client,self.task["id"])
+        self.assertEqual([m["id"] for m in ctx["milestones"]],[first])
+        self.assertIsNone(ctx["progress"])
+        self.assertEqual([m["id"] for m in ctx["materials"]],[new])
+        self.assertEqual(projects.recall(self.pc,self.client,self.run,"区间连续性")["materials"][0]["edition"],"当期")
+        self.assertEqual(projects.read_material(self.pc,self.client,self.run,new,"1.1")["valid_until"],today)
+        with self.assertRaises(Problem):
+            projects.open_task(self.pc,self.client,self.task["id"],old)
+        with self.assertRaises(Problem):
+            projects.read_material(self.pc,self.client,self.run,old,"1.1")
+        for key,kind,detail in [("错","milestone",dict(edition="一")),("错","material",dict(due_on=today)),
+                ("错","attempt",dict(valid_until=today)),("错","material",dict(valid_until="2026-02-29")),
+                ("错","milestone",dict(milestone_state="unknown"))]:
+            with self.assertRaises(Problem):
+                add(key,kind,**detail)
+        self.send(self.new,dict(self.read(self.new),rows=self.read(self.pc)["rows"]))
+        with self.new.connection(write=True) as db:
+            clear=backup.snapshot(db)
+            restored=backup.validate(self.new,clear)[0]
+            self.assertEqual(restored["format"],5)
+            backup.apply_snapshot(self.new,db,restored)
+            self.assertEqual(clear,backup.snapshot(db))
+        view=projects.inspect_task(self.new,self.task["id"],"")
+        self.assertIn(old,[e["id"] for e in view["entries"]])
+        self.assertEqual(view["milestones"][0]["due_on"],"2028-01-01")
+
+    def test_ability_timeline_requires_independent_evidence_and_same_scope(self):
+        from datetime import date,timedelta
+        def log(day,stage,knowledge="极限",gap="",review="normal"):
+            return self.pc.dispatch("POST","/projects/entry",dict(task_id=self.task["id"],kind="attempt",stage=stage,
+                title="验证条件",body="过程",ability="识别前提",knowledge=knowledge,review=review,gap=gap,
+                occurred_on=(date.today()+timedelta(days=day)).isoformat()))
+        def timeline():
+            return projects.open_task(self.pc,self.client,self.task["id"])["ability_changes"][0]
+        first=log(-4,"提示后完成",gap="漏了正性")
+        log(-4,"独立完成")
+        log(-3,"看过答案")
+        log(-3,"独立完成","积分")
+        log(-3,"独立完成",review="archive")
+        log(1,"独立完成")
+        self.assertEqual(timeline()["independent_days"],0)
+        self.assertEqual(timeline()["evidence_id"],first["id"])
+        log(-2,"独立完成")
+        log(-2,"独立完成")
+        self.assertEqual(timeline()["independent_days"],1)
+        last=log(-1,"独立完成")
+        self.assertEqual(timeline()["latest_id"],last["id"])
+        self.assertEqual(timeline()["independent_days"],2)
+        self.assertFalse(projects.recall(self.pc,self.client,self.run,"摄影")["ability_changes"])
+        log(0,"仍有疑问")
+        self.assertEqual(timeline()["independent_days"],0)
+
     def test_optional_date_is_shared_not_a_reminder(self):
         changed=self.pc.dispatch("PATCH","/projects",dict(self.task,target_on="2027-05-01"))
         with self.assertRaises(Problem):

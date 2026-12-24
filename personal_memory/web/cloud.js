@@ -196,7 +196,7 @@ function taskRow(row){
   if(row.deleted===true)return {id:row.id,deleted:true}
   const fields=header?{title:100,goal:2000,status:12,label_rules:4000,target_on:10}:
     {task_id:13,kind:12,title:180,body:row.kind==='material'?1500000:8000,occurred_on:10,
-     source:1000,next_step:320,stage:20,approach:2000,gap:2000,review:12,knowledge:120,ability:120,method:120,family:120}
+     source:1000,next_step:320,edition:80,valid_until:10,due_on:10,milestone_state:12,stage:20,approach:2000,gap:2000,review:12,knowledge:120,ability:120,method:120,family:120}
   const out={id:row.id}
   for(const [field,max] of Object.entries({...fields,updated_at:64})){
     const val=row[field]??''
@@ -205,13 +205,23 @@ function taskRow(row){
   }
   if(!out.title?.trim()||!out.updated_at||!Number.isFinite(Date.parse(out.updated_at)))throw Error('任务缺少名称或时间')
   if(header){
-    if(out.target_on&&(!/^\d{4}-\d\d-\d\d$/.test(out.target_on)||!Number.isFinite(Date.parse(out.target_on))||
+    if(out.target_on&&(out.target_on.startsWith('0000')||!/^\d{4}-\d\d-\d\d$/.test(out.target_on)||!Number.isFinite(Date.parse(out.target_on))||
        new Date(out.target_on).toISOString().slice(0,10)!==out.target_on))throw Error('目标日期无效')
     if(!out.goal?.trim()||!['active','paused','done'].includes(out.status))throw Error('任务缺少目标或状态有误')
   }else{
-    if(!headerId.test(out.task_id)||!['attempt','progress','material'].includes(out.kind)||!out.body?.trim()||
+    if(!headerId.test(out.task_id)||!['attempt','progress','material','milestone'].includes(out.kind)||!out.body?.trim()||
        !/^\d{4}-\d\d-\d\d$/.test(out.occurred_on)||!Number.isFinite(Date.parse(out.occurred_on))||
        new Date(out.occurred_on).toISOString().slice(0,10)!==out.occurred_on)throw Error('任务条目格式无效')
+    for(const d of [out.valid_until,out.due_on,out.occurred_on]){
+      if(d&&(!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d)||d.startsWith('0000')||
+             !Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))throw Error('记录日期无效')
+    }
+    if(out.kind==='milestone'){
+      if(!['active','planned','done'].includes(out.milestone_state))throw Error('里程碑状态无效')
+    }else if(out.due_on||out.milestone_state)throw Error('仅里程碑可填写阶段属性')
+    if(out.kind!=='progress'&&out.next_step)throw Error('下次起点仅用于进度')
+    if(out.kind!=='material'&&(out.edition||out.valid_until||out.source))throw Error('仅资料可填写版本、有效期和出处')
+    if(out.kind==='material'&&out.body.split('\f').length>1000)throw Error('资料请分成不超过 1000 页的章节')
     if(out.kind==='attempt'){
       if(!['独立完成','提示后完成','仍有疑问','看过答案','过程记录'].includes(out.stage)||
          !['normal','keep','resolved','archive'].includes(out.review))throw Error('尝试阶段或归档状态无效')
@@ -235,7 +245,7 @@ async function taskMerge(local,remote,base){
   const result=new Map(remote.map),forks=new Map()
   function retain(side,row){
     const parent=row.task_id||row.id
-    forks.set(parent,{side,parent})
+    forks.set((side===local?'local/':'remote/')+parent,{side,parent})
   }
   for(const id of new Set([...local.map.keys(),...Object.keys(base)])){
     const here=local.map.get(id), there=remote.map.get(id)
@@ -273,7 +283,7 @@ async function taskMerge(local,remote,base){
 }
 async function exchangeTasks(s,state,rpc,commit){
   const local=await taskSnapshot(state.rows),base=state.base||{}
-  const known=equal(local.hashes,base)?state.rev||0:-1
+  const known=state.base!==null&&equal(local.hashes,base)?state.rev||0:-1
   for(let i=0;i<4;i++){
     const cloud=await rpc('shiyi_task_read',{known})
     let rev=cloud.rev
@@ -300,6 +310,7 @@ async function exchangeTasks(s,state,rpc,commit){
 }
 if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks};return}
 const phone=typeof Handset!=='undefined'
+if(phone)window.validateTaskRow=taskRow
 const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
 const panel=document.createElement('dialog')
 panel.id='cloudPanel'
@@ -446,7 +457,11 @@ async function syncTasks(){
 }
 async function sync(){
   if(!active.key)return
-  await syncMemories()
+  if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 正在连接'
+  try{await syncMemories()}catch(error){
+    if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 请检查账号和普通记忆同步状态'
+    throw error
+  }
   if(active.taskEnabled){
     try{
       const rev=await syncTasks()

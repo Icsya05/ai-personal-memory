@@ -17,7 +17,7 @@ def read(db):
     headers=[dict(r) for r in db.execute("""SELECT id,title,goal,status,updated_at,label_rules,target_on
                                           FROM projects WHERE user_id='local'""")]
     entries=[dict(r) for r in db.execute("""SELECT id,task_id,kind,title,body,source,approach,gap,stage,
-            occurred_on,updated_at,knowledge,ability,method,family,review,next_step FROM project_entries
+            occurred_on,updated_at,knowledge,ability,method,family,review,next_step,milestone_state,due_on,edition,valid_until FROM project_entries
             WHERE user_id='local' AND kind!='link'""")]
     return dict(stamp=stamp,rev=rev,base=json.loads(base),rows=headers+entries)
 
@@ -33,7 +33,7 @@ def parse(rows):
         stamp=string(r,"updated_at",64)
         if re.fullmatch("T[0-9A-F]{12}",key) and key not in headers:
             headers[key]=dict(projects.fields(r),id=key,updated_at=stamp)
-        elif re.fullmatch("[0-9a-f]{32}",key) and key not in entries and r.get("kind") in ("attempt","progress","material"):
+        elif re.fullmatch("[0-9a-f]{32}",key) and key not in entries and r.get("kind") in ("attempt","progress","material","milestone"):
             entries[key]=dict(projects.content(r),id=key,updated_at=stamp,task_id=string(r,"task_id",13))
         else:
             raise Problem(400,"长任务编号或类型无效")

@@ -90,11 +90,31 @@ public class MainActivity extends Activity {
         return engine.run(op,in);
     }
     public final class Bridge {
+        private StringBuilder incoming;
+        private int pendingId;
+        private String pendingOp;
+        // Each WebView call sequence runs synchronously, before the next JS event.
+        @JavascriptInterface public synchronized void sendPiece(int id,String op,String data,boolean first,boolean last){
+            if(first){pendingId=id;pendingOp=op;incoming=new StringBuilder();}
+            if(incoming==null||pendingId!=id||!op.equals(pendingOp)||incoming.length()+data.length()>16*1024*1024){
+                incoming=null;
+                js("receive("+id+",'数据过大或传输中断，请分批操作',true)");
+                return;
+            }
+            incoming.append(data);
+            if(last){String body=incoming.toString();incoming=null;send(id,op,body);}
+        }
         @JavascriptInterface public void send(int id,String op,String json){
             pool.execute(()->{
                 try{
                     JSONObject response=dispatch(op,new JSONObject(json));
-                    js("receive("+id+","+JSONObject.quote(response.toString())+",false)");
+                    String result=response.toString();
+                    for(int start=0;start<result.length();){
+                        int end=Math.min(result.length(),start+48000);
+                        if(end<result.length()&&Character.isHighSurrogate(result.charAt(end-1)))end--;
+                        js("receivePart("+id+","+JSONObject.quote(result.substring(start,end))+","+(end==result.length())+")");
+                        start=end;
+                    }
                 }catch(Exception e){
                     String msg=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().matches("^[\\u4e00-\\u9fa5].{0,90}$")?e.getMessage():"操作失败，请检查连接、权限、日期和模型配置";
                     js("receive("+id+","+JSONObject.quote(msg)+",true)");

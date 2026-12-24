@@ -10,11 +10,25 @@ function notify(s){
 }
 function run(action,args={}){
   return new Promise((ok,no)=>{
-    const id=++serial;waiting.set(id,{ok,no,action});Handset.send(id,action,JSON.stringify(args));
+    const id=++serial,body=JSON.stringify(args);waiting.set(id,{ok,no,action});
+    try{
+      if(body.length<=48000||!Handset.sendPiece)Handset.send(id,action,body);
+      else for(let at=0;at<body.length;){
+        let end=Math.min(at+48000,body.length);
+        if(end<body.length&&/[\uD800-\uDBFF]/.test(body[end-1]))end--;
+        Handset.sendPiece(id,action,body.slice(at,end),at===0,end===body.length);at=end;
+      }
+    }catch(e){waiting.delete(id);no(e)}
   });
 }
+function receivePart(id,s,last){
+  const p=waiting.get(id);if(!p)return;
+  if(!p.parts)p.parts=[];
+  p.parts.push(s);
+  if(last)receive(id,p.parts.join(''),false);
+}
 function receive(id,s,error){
-  const p=waiting.get(id);waiting.delete(id);
+  const p=waiting.get(id);if(!p)return;waiting.delete(id);
   if(!error&&['save','delete'].includes(p.action))dispatchEvent(new Event('shiyi-write'));
   if(error)p.no(Error(s));else p.ok(JSON.parse(s));
 }

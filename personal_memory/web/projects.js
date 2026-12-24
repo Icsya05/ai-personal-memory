@@ -1,5 +1,6 @@
 /* A task selection belongs to this page. An assistant opens its own independent run. */
-const taskArea=$('#projects'), taskTypes={progress:'进度',attempt:'关键尝试',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
+const taskArea=$('#projects'), taskTypes={milestone:'里程碑',progress:'进度',attempt:'关键尝试',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
+const milestones={planned:'待开始',active:'进行中',done:'已完成'};
 const taskStatus={active:'进行中',paused:'已暂停',done:'已完成'};
 let taskCloudStatus='可在「账号与同步」单独开启长任务同步';
 document.addEventListener('task-sync-status',event=>{
@@ -82,7 +83,10 @@ function taskEntry(kind,row){
     const file=node('input');file.type='file';file.accept='.md,.txt,.pdf';
     const input=node('label','导入文件或在下方粘贴原文');input.append(file);
     items.push(input,node('small','文字版 PDF、TXT、Markdown，最多 12 MiB。保存提取的文字，原文件请自行留存。'),
-      tInput('出处、版本或链接','source',row?.source,'text',1000,false));
+      tInput('出处或链接','source',row?.source,'text',1000,false),
+      tBox('tDimensions',tInput('资料版本（可选）','edition',row?.edition,'text',80,false),
+        tInput('有效至（含当天）','valid_until',row?.valid_until,'date',10,false)),
+      node('small','过期后仍可在资料列表查看，AI 不再引用。'));
     file.onchange=async()=>{
       const doc=file.files[0];if(!doc)return;
       const f=file.form,ok=f.querySelector('.primary');ok.disabled=file.disabled=true;
@@ -100,7 +104,10 @@ function taskEntry(kind,row){
       }catch(err){report(err)}finally{file.disabled=ok.disabled=false}
     };
   }
-  items.push(tInput(({material:'资料正文',progress:'进展、卡点与下次起点',attempt:'问题与实际作答'})[kind],
+  if(kind==='milestone')items.push(tBox('tDimensions',
+    tSelect('阶段状态','milestone_state',milestones,row?.milestone_state||'planned'),
+    tInput('计划完成日期（可选）','due_on',row?.due_on,'date',10,false)));
+  items.push(tInput(({milestone:'完成标准或说明',material:'资料正文',progress:'进展、卡点与下次起点',attempt:'问题与实际作答'})[kind],
     'body',row?.body,'area',kind==='material'?1500000:8000));
   if(kind==='attempt'){
     const states=['过程记录','独立完成','提示后完成','仍有疑问','看过答案'];
@@ -118,14 +125,14 @@ function taskEntry(kind,row){
   if(kind==='progress')items.push(tInput('下次从这里继续（可选）','next_step',row?.next_step,'area',320,false));
   items.push(tInput('记录日期','occurred_on',row?.occurred_on||today(),'date'));
   if(row){
-    const category=tSelect('分类','newKind',{progress:'进度',attempt:'关键尝试',material:'资料'},kind);
+    const category=tSelect('分类','newKind',{milestone:'里程碑',progress:'进度',attempt:'关键尝试',material:'资料'},kind);
     items.unshift(category);
     category.lastChild.onchange=()=>{
       const next=category.lastChild.value;
       if(next===kind)return;
       const f=category.closest('form');
       const fields=Object.fromEntries(new FormData(f));
-      const details=[fields.next_step,fields.source,fields.approach,fields.gap,fields.stage,fields.knowledge,fields.ability,fields.method,fields.family].filter(Boolean);
+      const details=[milestones[fields.milestone_state],fields.due_on,fields.edition,fields.valid_until,fields.next_step,fields.source,fields.approach,fields.gap,fields.stage,fields.knowledge,fields.ability,fields.method,fields.family].filter(Boolean);
       const body=[fields.body,...details].join('\n');
       if(next!=='material'&&body.length>8000){
         category.lastChild.value=kind;toast('正文超过 8000 字，请先拆分再改分类');return;
@@ -192,6 +199,10 @@ function taskCard(t){
 function taskRow(r,task){
   const linked=!!r.link_id,kind=linked?'link':r.kind;
   const row=tBox('taskRow'),meta=tBox('taskLine',node('span',taskTypes[kind],'tBadge'),node('small',r.occurred_on));
+  const expired=r.valid_until&&r.valid_until<today();
+  if(r.edition)meta.append(node('small','版本 · '+r.edition));
+  if(r.valid_until)meta.append(node('small',(expired?'已过期 · ':'有效至 ')+r.valid_until,expired?'tExpired':''));
+  if(r.milestone_state)meta.append(node('small',milestones[r.milestone_state]+(r.due_on?' · 计划 '+r.due_on:'')));
   if(r.stage)meta.append(node('small',r.stage));
   if(r.archive_reason)meta.append(node('small',r.archive_reason));
   if(r.review==='keep')meta.append(node('small','长期保留'));
@@ -203,7 +214,7 @@ function taskRow(r,task){
     }else {
       const requested=taskId;
       const saved=await api('/projects/read','POST',{id:r.id,task_id:requested});
-      if(taskId===requested&&view==='projects')taskEntry(kind,saved);
+      if(taskId===requested&&view==='projects')taskEntry(saved.kind,saved);
     }
   };
   const b=tButton('',e=>submit(e.currentTarget,editRow),'tText');
@@ -217,7 +228,7 @@ function taskRow(r,task){
   if(linked)meta.append(node('span','','spacer'),tButton('取消关联',e=>submit(e.currentTarget,async()=>{
     await api('/projects/entry','DELETE',{task_id:taskId,id:r.link_id,version:r.link_version});await refresh();
   })));
-  if(['attempt','material'].includes(kind)&&!r.archive_reason&&r.occurred_on<=today()&&r.version){
+  if(['attempt','material'].includes(kind)&&!expired&&!r.archive_reason&&r.occurred_on<=today()&&r.version){
     const action=kind==='attempt'?'从这题接续':r.part?'从这段接续':'从资料接续';
     meta.append(node('span','','spacer'),tButton(action,()=>taskPrompt(task,r),'tResume'));
   }
@@ -241,6 +252,32 @@ function taskRow(r,task){
     if(chips.childElementCount)row.append(chips);
   }
   return row;
+}
+function taskHighlights(result){
+  const box=tBox('tHighlights');
+  const jump=async(id)=>{
+    const requested=taskId;
+    const r=await api('/projects/read','POST',{task_id:requested,id});
+    if(requested===taskId&&view==='projects')taskEntry(r.kind,r);
+  };
+  const link=(label,id)=>tButton(label,e=>submit(e.currentTarget,()=>jump(id)));
+  if(result.milestones.length){
+    const section=tBox('tPanel',node('strong','阶段目标'));
+    for(const m of result.milestones)section.append(link(
+      milestones[m.milestone_state]+' · '+m.title+(m.due_on?'　'+m.due_on:''),m.id));
+    box.append(section);
+  }
+  if(result.ability_changes.length){
+    const section=tBox('tPanel',node('strong','能力变化'),node('small','按知识点和能力查看最近的卡点与后续作答'));
+    for(const a of result.ability_changes){
+      const line=tBox('tTrail',node('b',[a.knowledge,a.ability].filter(Boolean).join(' · ')),
+        node('span',a.state),link(a.difficulty_on+'　'+(a.gap||'当时的卡点'),a.evidence_id));
+      if(a.latest_id)line.append(link(a.last_independent+'　卡点后独立完成 '+a.independent_days+' 天',a.latest_id));
+      section.append(line);
+    }
+    box.append(section);
+  }
+  return box;
 }
 function taskPrompt(t,r=null){
   const d=node('dialog','','taskDialog');
@@ -289,7 +326,7 @@ async function renderProjects(){
     if(progress?.next_step)latest.append(node('p','下次从这里继续 · '+progress.next_step,'tResumeTarget'));
     const actions=tBox('taskLine',tButton('＋ 记录进度',()=>taskEntry('progress'),'primary'),
       tButton('记一次尝试',()=>taskEntry('attempt')),tButton('导入资料',()=>taskEntry('material')),
-      tButton('关联记忆',()=>taskLink(result.linked)));
+      tButton('加里程碑',()=>taskEntry('milestone')),tButton('关联记忆',()=>taskLink(result.linked)));
     const input=node('input');input.type='search';input.placeholder='搜知识点或做法 · 任务优先，同时查普通记忆';
     input.value=taskTerm;input.maxLength=500;
     const search=()=>{taskTerm=input.value.trim();if(!taskTerm)taskFacets={};taskTab=Object.keys(taskFacets).length?'attempt':'all';renderProjects()};
@@ -308,7 +345,7 @@ async function renderProjects(){
     let entries=result.entries;
     if(taskTerm){
       entries=[];
-      for(const [key,kind] of [['attempts','attempt'],['materials','material'],['history','progress']])
+      for(const [key,kind] of [['attempts','attempt'],['materials','material'],['history','progress'],['milestone_hits','milestone']])
         entries.push(...result[key].map(r=>({...r,kind})));
       if(progress&&[progress.title,progress.body].some(x=>x.toLowerCase().includes(taskTerm.toLowerCase())))
         entries.unshift({...progress,kind:'progress'});
@@ -323,7 +360,7 @@ async function renderProjects(){
       tabs.append(tButton(v+' '+count,()=>{taskTab=k;renderProjects()},taskTab===k?'chosen':''));
     }
     const rows=taskTab==='archive'?archive:all.filter(x=>taskTab==='all'||x.kind===taskTab);
-    taskArea.replaceChildren(top,hero,latest,actions,searchBar,tabs,
+    taskArea.replaceChildren(top,hero,latest,actions,taskHighlights(result),searchBar,tabs,
       node('small',taskCloudStatus,'taskCloudStatus'),
       ...rows.map(r=>taskRow(r,t)));
     if(taskTab==='archive')taskArea.insertBefore(node('small','这些题默认不交给 AI。可打开原文，改为长期保留或自行删除。'),taskArea.querySelector('.taskRow'));

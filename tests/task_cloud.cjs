@@ -31,6 +31,9 @@ async function test(){
   await use(a)
   await go(phone)
   assert.equal(phone.rows.length,2)
+  const restored={rows:[],base:null,rev:pc.rev}
+  await go(restored)
+  assert.deepEqual(restored.rows,pc.rows,'restoring a pre-task backup must download unchanged cloud revision')
   phone.rows.push(item('b','离线补记'))
   pc.rows.push(item('c'))
   await go(pc);await go(phone);await go(pc)
@@ -59,6 +62,16 @@ async function test(){
   assert.ok(pc.rows.some(x=>x.body==='断网时记下的新进度'))
   await go(phone)
   assert.ok(!phone.rows.some(x=>x.task_id===task.id))
+  // A pair of edits and opposite deletions must preserve both variants.
+  const left={rows:[{...task,id:'T111111111111'},...['e','f'].map(n=>({...item(n),task_id:'T111111111111'}))]}
+  await go(left)
+  const right=structuredClone(left)
+  left.rows=left.rows.filter(r=>r.id!==item('e').id)
+  right.rows=right.rows.filter(r=>r.id!==item('f').id)
+  left.rows.find(r=>r.id===item('f').id).body='修改甲'
+  right.rows.find(r=>r.id===item('e').id).body='修改乙'
+  await go(left);await go(right);await go(left)
+  for(const body of ['修改甲','修改乙'])assert.ok(left.rows.some(r=>r.body===body),body)
   await sql.close()
   console.log('OK task SQL isolation, CAS, offline merges, protected conflicts, deletion, wrong key and rollback')
 }

@@ -60,3 +60,13 @@
 .tHeading{max-width:100%}.taskHero button{justify-self:start}.taskLine{gap:6px}
 .taskLine button{padding:0 10px}.taskRow{padding:16px}
 }
+
+.tHighlights{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr));gap:14px}
+.tHighlights:empty{display:none}
+.tPanel{min-width:0;padding:17px 19px;border:1px solid #e1e0f7;border-radius:18px;background:linear-gradient(135deg,#fff,#f6f6ff);display:grid;gap:8px;align-content:start}
+.tPanel small{color:#67618b;font-size:12px}
+.tTrail{border-top:1px solid #e5e4fa;padding-top:10px;font-size:13px;overflow-wrap:anywhere}
+.tTrail span{display:inline-block;margin:0 6px;color:#5c558a}
+.tPanel button{display:block;text-align:left;text-wrap:wrap;overflow-wrap:anywhere;height:auto;padding:6px 0;font-size:13px;color:#4c409c;border:0;background:transparent}
+.tPanel button:hover{text-decoration:underline}
+.taskRow .tExpired{color:#974c23}

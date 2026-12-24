@@ -111,6 +111,45 @@ def summarize(rows,today):
     return representative,stats,reason
 
 
+def changes(db,task,today,query="",attempts=(),facets=None):
+    """Recent evidence in a single topic and ability. Never infer a permanent skill."""
+    mapping=task_labels.load(db,task)
+    related={(task_labels.resolve(mapping,"ability",r.get("ability","")),
+              task_labels.resolve(mapping,"knowledge",r.get("knowledge",""))) for r in attempts}
+    grouped=defaultdict(list)
+    for r in db.execute("""SELECT e.id,e.ability,e.knowledge,e.stage,e.gap,e.occurred_on,
+                           k.ability AS skill,k.knowledge AS topic
+        FROM project_label_keys k JOIN project_entries e ON e.id=k.id
+        WHERE k.task_id=? AND k.ability!='' AND e.occurred_on<=?
+          AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=?))
+        ORDER BY e.occurred_on DESC,e.updated_at DESC,e.id""",(task,today.isoformat(),cutoff(today))):
+        key=r["skill"],r["topic"]
+        if query and key not in related and not any(
+                task_labels.resolve(mapping,k,query)==r[col] for k,col in (("ability","skill"),("knowledge","topic"))):
+            continue
+        if facets and any(facets.get(k) and task_labels.resolve(mapping,k,facets[k])!=r[col]
+                          for k,col in (("ability","skill"),("knowledge","topic"))):
+            continue
+        grouped[key].append(r)
+    out=[]
+    for rows in grouped.values():
+        last=next((r for r in rows if r["stage"] in DIFFICULTY or r["gap"]),None)
+        if not last:
+            continue
+        wins=[r for r in rows if r["stage"]=="独立完成" and r["occurred_on"]>last["occurred_on"]]
+        days=len({r["occurred_on"] for r in wins})
+        state="卡点待复查" if not days else "已独立完成一次" if days==1 else "多日独立完成"
+        if wins and (today-date.fromisoformat(wins[0]["occurred_on"])).days>90:
+            state="独立记录已超过 90 天"
+        item=dict(ability=last["ability"],knowledge=last["knowledge"],difficulty_on=last["occurred_on"],
+                  evidence_id=last["id"],gap=last["gap"][:80],independent_days=days,state=state)
+        if wins:
+            item.update(last_independent=wins[0]["occurred_on"],latest_id=wins[0]["id"])
+        out.append(item)
+    out.sort(key=lambda item:item.get("last_independent",item["difficulty_on"]),reverse=True)
+    return out[:2 if query else 3]
+
+
 def annotate(entries,today):
     """The owner can inspect every row and reverse all exclusions."""
     groups=defaultdict(list)
