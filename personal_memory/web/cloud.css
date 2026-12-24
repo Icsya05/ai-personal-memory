@@ -15,3 +15,7 @@
 #cloudPanel .syncButtons button:first-child{background:#146c54;color:white}
 #cloudPanel button:disabled{opacity:.6}
 #cloudPanel details{margin-top:15px;border-top:1px solid #d9e4df;cursor:pointer}
+#cloudPanel .taskOpt{padding:12px 14px;border-radius:14px;background:#f4f3ff;border:1px solid #dedbfb;margin:12px 0}
+#cloudPanel .taskOpt .agree{font-weight:650;font-size:15px;color:#4739aa;margin:0}
+#cloudPanel .taskOpt p{font-size:12px;line-height:1.6;margin:6px 0}
+#cloudPanel #syncTaskInfo{font-weight:600;color:#433c96;margin-bottom:0}

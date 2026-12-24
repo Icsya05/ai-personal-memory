@@ -1,0 +1,123 @@
+package app.shiyi.memory;
+
+import java.io.IOException;
+import java.util.*;
+import java.nio.charset.StandardCharsets;
+import org.json.*;
+
+/** The local edit and cloud commit both compare the stamp before replacing a file. */
+final class TaskStore {
+    interface Disk { byte[] load() throws Exception; void save(byte[] bytes) throws Exception; }
+    private final Disk disk;
+    TaskStore(Disk disk){this.disk=disk;}
+    private JSONObject read() throws Exception {
+        byte[] bytes=disk.load();
+        if(bytes==null)return Engine.obj("stamp","initial","base",new JSONObject(),"rev",0,"rows",new JSONArray());
+        JSONObject current=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
+        current.getJSONArray("rows");
+        current.getJSONObject("base");
+        current.getString("stamp");
+        return current;
+    }
+    synchronized byte[] exportArchive(char[] password)throws Exception{
+        JSONArray rows=read().getJSONArray("rows");
+        if(rows.length()==0)throw new IOException("还没有长任务");
+        byte[] clear=Engine.obj("taskArchive",1,"rows",rows).toString().getBytes(StandardCharsets.UTF_8);
+        try{return Archive.pack(clear,password);}finally{Arrays.fill(clear,(byte)0);}
+    }
+    static final class Preview{
+        final String stamp;
+        final JSONArray rows;
+        final int count;
+        Preview(String stamp,JSONArray rows,int count){this.stamp=stamp;this.rows=rows;this.count=count;}
+    }
+    static String uuid(){return UUID.randomUUID().toString().replace("-","");}
+    synchronized Preview preview(byte[] archive,char[] password)throws Exception{
+        byte[] clear=Archive.unpack(archive,password);
+        JSONObject data;
+        try{data=new JSONObject(new String(clear,StandardCharsets.UTF_8));}
+        finally{Arrays.fill(clear,(byte)0);}
+        if(data.optInt("taskArchive")!=1)throw new IOException("请选择手机长任务备份");
+        JSONArray rows=data.getJSONArray("rows");
+        Map<String,String> ids=new HashMap<>();
+        Set<String> seen=new HashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            String id=row.getString("id"),title=row.getString("title");
+            if(!seen.add(id)||title.trim().isEmpty()||!row.has("updated_at"))
+                throw new IOException("任务备份格式有误");
+            if(!row.has("task_id")){
+                if(!id.matches("T[A-F0-9]{12}")||row.getString("goal").trim().isEmpty())throw new IOException("任务信息无效");
+                ids.put(id,"T"+uuid().substring(0,12).toUpperCase(Locale.ROOT));
+            }
+        }
+        if(ids.isEmpty())throw new IOException("没有可恢复的长任务");
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(row.has("task_id")){
+                String parent=ids.get(row.getString("task_id"));
+                if(parent==null||!row.getString("kind").matches("material|attempt|progress")||
+                    row.getString("body").trim().isEmpty())throw new IOException("任务记录无效");
+                row.put("task_id",parent).put("id",uuid());
+            }else{
+                String title=row.getString("title");
+                int end=title.offsetByCodePoints(0,Math.min(90,title.codePointCount(0,title.length())));
+                row.put("id",ids.get(row.getString("id"))).put("status","paused")
+                    .put("title","恢复 · "+title.substring(0,end));
+            }
+        }
+        return new Preview(read().getString("stamp"),rows,ids.size());
+    }
+    synchronized void restore(Preview preview)throws Exception{
+        JSONObject current=read();
+        if(!preview.stamp.equals(current.getString("stamp")))throw new IOException("任务库已改变，请重新预览");
+        JSONArray rows=current.getJSONArray("rows");
+        for(int i=0;i<preview.rows.length();i++)rows.put(preview.rows.getJSONObject(i));
+        write(current);
+    }
+    synchronized JSONObject run(String op,JSONObject in)throws Exception{
+        JSONObject current=read();
+        if(op.equals("cloudTasks"))return current;
+        if(op.equals("cloudTaskstamp"))return Engine.obj("stamp",current.getString("stamp"));
+        if(!current.getString("stamp").equals(in.getString("stamp")))return Engine.obj("ok",false);
+        if(op.equals("cloudTaskcommit")){
+            if(in.getLong("rev")<current.getLong("rev"))throw new IOException("长任务版本已变化");
+            current.put("rows",in.getJSONArray("rows")).put("base",in.getJSONObject("base")).put("rev",in.getLong("rev"));
+        }else if(op.equals("taskRemove")){
+            JSONArray rows=current.getJSONArray("rows"),keep=new JSONArray();
+            String id=in.getString("id");
+            if(!id.matches("T[A-F0-9]{12}|[0-9a-f]{32}"))throw new IOException("编号无效");
+            for(int i=0;i<rows.length();i++){
+                JSONObject item=rows.getJSONObject(i);
+                if(!id.equals(item.getString("id"))&&!id.equals(item.optString("task_id")))keep.put(item);
+            }
+            current.put("rows",keep);
+        }else if(op.equals("taskSave")){
+            JSONObject item=in.getJSONObject("item");
+            JSONArray all=current.getJSONArray("rows");
+            String id=item.getString("id"),parent=item.optString("task_id");
+            boolean allowed=parent.isEmpty();
+            int at=-1;
+            for(int i=0;i<all.length();i++){
+                JSONObject old=all.getJSONObject(i);
+                if(old.getString("id").equals(parent)&&old.optString("status").equals("active"))allowed=true;
+                if(old.getString("id").equals(id)){
+                    if(!old.optString("task_id").equals(parent)||!old.optString("kind").equals(item.optString("kind")))
+                        throw new IOException("任务条目已变更");
+                    at=i;
+                }
+            }
+            if(!allowed)throw new IOException("任务已暂停、完成或移除");
+            if(at<0)all.put(item);else all.put(at,item);
+        }else throw new IOException("无效操作");
+        return write(current);
+    }
+    private JSONObject write(JSONObject current)throws Exception{
+        String stamp=UUID.randomUUID().toString();
+        current.put("stamp",stamp);
+        byte[] data=current.toString().getBytes(StandardCharsets.UTF_8);
+        if(data.length>12*1024*1024)throw new IOException("任务文件过大，原数据保留");
+        disk.save(data);
+        return Engine.obj("ok",true,"stamp",stamp);
+    }
+}

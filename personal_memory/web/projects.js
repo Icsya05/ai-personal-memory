@@ -1,6 +1,12 @@
 /* A task selection belongs to this page. An assistant opens its own independent run. */
 const taskArea=$('#projects'), taskTypes={progress:'进度',attempt:'关键尝试',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
 const taskStatus={active:'进行中',paused:'已暂停',done:'已完成'};
+let taskCloudStatus='可在「账号与同步」单独开启长任务同步';
+document.addEventListener('task-sync-status',event=>{
+  taskCloudStatus=event.detail;
+  const label=taskArea.querySelector('.taskCloudStatus');
+  if(label)label.textContent=taskCloudStatus;
+});
 let taskId='', taskTab='all', taskTerm='', taskTurn=0, taskFacets={};
 const facetLabels={knowledge:'知识点',ability:'能力',method:'方法',family:'同型题'};
 $('#taskNav').onclick=()=>chooseTask('');
@@ -59,6 +65,7 @@ function taskEditor(t){
   tDialog(t?'任务设置':'新建长任务',[
     tInput('任务名称','title',t?.title,'text',100),
     tInput('目标与约束','goal',t?.goal,'area',2000),
+    tInput('目标日期（可选）','target_on',t?.target_on,'date',10,false),
     tSelect('状态','status',taskStatus,t?.status||'active'),names,shares
   ],async(body,f)=>{
     body.readers=new FormData(f).getAll('readers');
@@ -108,6 +115,7 @@ function taskEntry(kind,row){
       tInput('我当时怎么做的','approach',row?.approach,'area',2000,false),
       tInput('暴露的问题','gap',row?.gap,'area',2000,false));
   }
+  if(kind==='progress')items.push(tInput('下次从这里继续（可选）','next_step',row?.next_step,'area',320,false));
   items.push(tInput('记录日期','occurred_on',row?.occurred_on||today(),'date'));
   if(row){
     const category=tSelect('分类','newKind',{progress:'进度',attempt:'关键尝试',material:'资料'},kind);
@@ -117,7 +125,7 @@ function taskEntry(kind,row){
       if(next===kind)return;
       const f=category.closest('form');
       const fields=Object.fromEntries(new FormData(f));
-      const details=[fields.source,fields.approach,fields.gap,fields.stage,fields.knowledge,fields.ability,fields.method,fields.family].filter(Boolean);
+      const details=[fields.next_step,fields.source,fields.approach,fields.gap,fields.stage,fields.knowledge,fields.ability,fields.method,fields.family].filter(Boolean);
       const body=[fields.body,...details].join('\n');
       if(next!=='material'&&body.length>8000){
         category.lastChild.value=kind;toast('正文超过 8000 字，请先拆分再改分类');return;
@@ -179,7 +187,7 @@ function taskBanner(title,subtitle,tag,action){
 function taskCard(t){
   const card=tButton('',()=>chooseTask(t.id),'tCard');
   card.append(tBox('taskLine',node('span',taskStatus[t.status],'tBadge'),node('small',t.id)),
-    node('strong',t.title),node('p',t.goal),node('small',t.total+' 条内容　进入任务 →'));return card;
+    node('strong',t.title),node('p',t.goal),node('small',(t.target_on?t.target_on+' · ':'')+t.total+' 条内容　进入任务 →'));return card;
 }
 function taskRow(r,task){
   const linked=!!r.link_id,kind=linked?'link':r.kind;
@@ -200,6 +208,7 @@ function taskRow(r,task){
   };
   const b=tButton('',e=>submit(e.currentTarget,editRow),'tText');
   b.append(node('strong',r.title||r.topic),node('p',r.excerpt||r.preview||r.body||r.text));
+  if(r.next_step)b.append(node('p','下次继续　'+r.next_step,'tGap'));
   if(r.approach)b.append(node('p','当时的做法　'+r.approach));
   if(r.gap)b.append(node('p','暴露的问题　'+r.gap,'tGap'));
   if(r.reason)b.append(node('small',r.reason));
@@ -258,8 +267,8 @@ async function renderProjects(){
   if(!taskId){
     taskArea.replaceChildren(taskBanner('长任务','把目标、关键尝试和参考资料放在一起，让下一次对话接得上。','PROJECTS   /   任务空间',
       tButton('＋ 新建长任务',()=>taskEditor())),
-      tBox('taskLine',node('h2','我的任务'),node('small',tasks.length+' 个 · 本机保存，包含在电脑加密备份中')),
-      tBox('taskGrid',...tasks.map(taskCard)));
+      tBox('taskLine',node('h2','我的任务'),node('small',tasks.length+' 个 · 已纳入电脑备份')),
+      node('small',taskCloudStatus,'taskCloudStatus'),tBox('taskGrid',...tasks.map(taskCard)));
     if(!tasks.length)taskArea.append(tBox('taskIntro',...[
       ['01','设定目标','备赛、做项目或学一门语言，都可以有独立的记录。'],
       ['02','带上资料','导入教材和经验帖，关联以前的关键经历。'],
@@ -273,10 +282,11 @@ async function renderProjects(){
     const t=result.task;
     const top=tBox('taskLine',tButton('← 全部长任务',()=>chooseTask('')),node('span','','spacer'),
       tButton('任务设置',()=>taskEditor(t)),tButton('连接对话',()=>taskPrompt(t),'primary'));
-    const hero=taskBanner(t.title,t.goal,taskStatus[t.status]+'    /    '+t.id);
+    const hero=taskBanner(t.title,t.goal,taskStatus[t.status]+'    /    '+t.id+(t.target_on?'    /    目标日期 '+t.target_on:''));
     const progress=result.progress;
     const latest=tBox('tLatest',node('small','当前进度'+(progress?'  ·  '+progress.occurred_on:'')),
       node('strong',progress?.title||'还没有进度记录'),node('p',progress?.body||'记下做到哪一步，下次好接着继续。'));
+    if(progress?.next_step)latest.append(node('p','下次从这里继续 · '+progress.next_step,'tResumeTarget'));
     const actions=tBox('taskLine',tButton('＋ 记录进度',()=>taskEntry('progress'),'primary'),
       tButton('记一次尝试',()=>taskEntry('attempt')),tButton('导入资料',()=>taskEntry('material')),
       tButton('关联记忆',()=>taskLink(result.linked)));
@@ -314,7 +324,7 @@ async function renderProjects(){
     }
     const rows=taskTab==='archive'?archive:all.filter(x=>taskTab==='all'||x.kind===taskTab);
     taskArea.replaceChildren(top,hero,latest,actions,searchBar,tabs,
-      node('small','仅本机 · 加密备份包含任务及资料文字，暂不参与手机云同步。'),
+      node('small',taskCloudStatus,'taskCloudStatus'),
       ...rows.map(r=>taskRow(r,t)));
     if(taskTab==='archive')taskArea.insertBefore(node('small','这些题默认不交给 AI。可打开原文，改为长期保留或自行删除。'),taskArea.querySelector('.taskRow'));
     if(!rows.length)taskArea.append(node('p',taskTerm?'任务和普通库均未查到证据，请尝试更短的关键词。':'这里还没有记录。','tEmpty'));

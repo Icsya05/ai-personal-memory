@@ -65,6 +65,7 @@ class Library(Store):
                 WHEN NEW.deleted=1 OR NEW.subject!='self'
                 BEGIN DELETE FROM restore_pending WHERE id=NEW.id; END""")
             projects.initialize(db)
+            cloud.task_cloud.initialize(db)
             for table in backup.TABLES:
                 for op in ("INSERT","UPDATE","DELETE"):
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS vault_{table}_{op} AFTER {op} ON {table}
@@ -283,7 +284,7 @@ def serve(path):
                 if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + key).encode()):
                     raise Problem(401, "请重新打开记忆库")
                 size = int(self.headers.get("Content-Length", 0))
-                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session") else 65536
+                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session","/cloud/taskcommit") else 65536
                 if self.path in ("/projects/entry","/projects/extract"):
                     maximum = 17*1024*1024
                 if not 0 <= size <= maximum or self.headers.get("Transfer-Encoding"):

@@ -10,9 +10,9 @@ from . import index, practice, task_labels
 from .store import Problem, string, choice, day, now
 
 TABLES = {
-    "projects": "id,title,goal,status,version,updated_at,label_rules",
+    "projects": "id,title,goal,status,version,updated_at,label_rules,target_on",
     "project_entries": ("id,task_id,app,source_id,kind,title,body,source,approach,gap,stage,"
-                        "occurred_on,ref_id,version,updated_at,knowledge,ability,method,family,review"),
+                        "occurred_on,ref_id,version,updated_at,knowledge,ability,method,family,review,next_step"),
 }
 STAGES = ("独立完成","提示后完成","仍有疑问","看过答案","过程记录")
 KINDS = ("progress","attempt","material","link")
@@ -51,12 +51,14 @@ def initialize(db):
         knowledge TEXT NOT NULL,ability TEXT NOT NULL,method TEXT NOT NULL,family TEXT NOT NULL,
         review TEXT NOT NULL, UNIQUE(task_id,app,source_id), UNIQUE(task_id,ref_id))""")
     columns={r["name"] for r in db.execute("PRAGMA table_info(project_entries)")}
-    for name in ("knowledge","ability","method","family","review"):
+    for name in ("knowledge","ability","method","family","review","next_step"):
         if name not in columns:
             default="normal" if name=="review" else ""
             db.execute(f"ALTER TABLE project_entries ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
     if not any(r["name"]=="label_rules" for r in db.execute("PRAGMA table_info(projects)")):
         db.execute("ALTER TABLE projects ADD COLUMN label_rules TEXT NOT NULL DEFAULT ''")
+    if not any(r["name"]=="target_on" for r in db.execute("PRAGMA table_info(projects)")):
+        db.execute("ALTER TABLE projects ADD COLUMN target_on TEXT NOT NULL DEFAULT ''")
     practice.initialize(db)
     db.execute("""CREATE INDEX IF NOT EXISTS project_dates
                   ON project_entries(task_id,kind,occurred_on DESC,updated_at DESC)""")
@@ -83,6 +85,7 @@ def fields(data):
     labels=data.get("label_rules","")
     task_labels.rules(labels)
     return dict(title=string(data,"title",100),goal=string(data,"goal",2000),label_rules=labels.strip(),
+                target_on=day(data,"target_on") if data.get("target_on") else "",
                 status=choice(data,"status",("active","paused","done"),"active"))
 
 
@@ -98,6 +101,11 @@ def content(data):
         raise Problem(400,"关联只需原记忆编号，请勿复制正文")
     out=dict(kind=kind,occurred_on=day(data,"occurred_on"),ref_id=None,
              title="",body="",source="",stage="",gap="",approach="",knowledge="",ability="",method="",family="",review="normal")
+    out["next_step"]=""
+    if data.get("next_step"):
+        if kind!="progress":
+            raise Problem(400,"下次起点仅用于进度记录")
+        out["next_step"]=string(data,"next_step",320)
     if kind=="link":
         out["ref_id"]=string(data,"ref_id",64)
         return out
@@ -154,7 +162,7 @@ def project(db,row):
         return
     if row["kind"]=="attempt":
         practice.project(db,row)
-    heading=tokens(" ".join(row[k] for k in ("title","knowledge","ability","method","family")))
+    heading=tokens(" ".join(row[k] for k in ("title","knowledge","ability","method","family","next_step")))
     for page,body in enumerate(row["body"].split("\f"),1):
         for start in range(0,len(body),700):
             chunk=body[start:start+800]
@@ -178,7 +186,7 @@ def task(db,ident,client=OWNER):
 
 
 def listing(db,client=OWNER):
-    return [dict(r) for r in db.execute("""SELECT p.id,title,goal,status,p.version,p.updated_at,
+    return [dict(r) for r in db.execute("""SELECT p.id,title,goal,status,target_on,p.version,p.updated_at,
         (SELECT count(*) FROM project_entries e WHERE e.task_id=p.id) AS total
         FROM projects p WHERE ? OR EXISTS(
             SELECT 1 FROM project_access a WHERE a.task_id=p.id AND a.app=?)
@@ -449,7 +457,7 @@ def context(db,client,header,query,facets=None):
     today=date.today().isoformat()
     result=dict(task=header,progress=None,attempts=[],materials=[],history=[],
                 linked=linked(db,client,ident,query))
-    row=db.execute("""SELECT id,title,body,occurred_on FROM project_entries
+    row=db.execute("""SELECT id,title,body,occurred_on,next_step FROM project_entries
         WHERE task_id=? AND kind='progress' AND occurred_on<=?
         ORDER BY occurred_on DESC,updated_at DESC LIMIT 1""",(ident,today)).fetchone()
     if row:
@@ -485,14 +493,14 @@ def passages(db,ident,today,query,kind,exclude=None):
     keys=index.terms(query)
     literal=task_labels.needs_literal(query)
     ranked={}
-    for hit in db.execute("""SELECT e.id,e.version,e.title,e.source,e.occurred_on,f.part,f.excerpt
+    for hit in db.execute("""SELECT e.id,e.version,e.title,e.source,e.occurred_on,e.next_step,f.part,f.excerpt
             FROM project_search f JOIN project_entries e ON e.id=f.entry
             WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today
             ORDER BY bm25(project_search,0,0,0,4,1),e.occurred_on DESC,f.rowid LIMIT 80""",
             dict(match=match,task=ident,kind=kind,today=today)):
         if hit["id"]==exclude:
             continue
-        title,excerpt=hit["title"].casefold(),hit["excerpt"].casefold()
+        title,excerpt=(hit["title"]+" "+hit["next_step"]).casefold(),hit["excerpt"].casefold()
         term=next((name for name in names if name.casefold() in excerpt),None)
         score=4 if term==query else 3
         if not term:
@@ -521,7 +529,7 @@ def inspect_task(lib,ident,query,facets=None):
         if not query:
             result["entries"]=[dict(r) for r in db.execute("""
                 SELECT e.id,kind,title,substr(body,1,220) AS preview,source,approach,gap,stage,
-                occurred_on,updated_at,version,app,e.knowledge,e.ability,e.method,e.family,review,g.group_id
+                occurred_on,updated_at,version,app,next_step,e.knowledge,e.ability,e.method,e.family,review,g.group_id
                 FROM project_entries e LEFT JOIN project_groups g ON e.id=g.id
                 WHERE e.task_id=? AND kind!='link' ORDER BY occurred_on DESC,updated_at DESC""",(ident,))]
             practice.annotate(result["entries"],date.today())
@@ -628,6 +636,8 @@ def validate_submission(data):
         return
     text=data.get("body","")
     guard_write(text,kind)
+    if data.get("next_step"):
+        guard_write(string(data,"next_step",320),kind)
     if kind=="attempt":
         try:
             guard_stage(text,data.get("stage"))
@@ -756,11 +766,13 @@ def manage(db,verb,data):
         raise Problem(400,"请选择有效的 AI 连接")
     if verb=="PATCH" and "label_rules" not in data:
         data=dict(data,label_rules=old["label_rules"])
+    if verb=="PATCH" and "target_on" not in data:
+        data=dict(data,target_on=old["target_on"])
     row=dict(fields(data),id=ident,version=version,updated_at=now())
-    db.execute("""INSERT INTO projects(id,title,goal,status,version,updated_at,label_rules)
-        VALUES (:id,:title,:goal,:status,:version,:updated_at,:label_rules)
+    db.execute("""INSERT INTO projects(id,title,goal,status,version,updated_at,label_rules,target_on)
+        VALUES (:id,:title,:goal,:status,:version,:updated_at,:label_rules,:target_on)
         ON CONFLICT(id) DO UPDATE SET title=:title,goal=:goal,status=:status,
-        version=:version,updated_at=:updated_at,label_rules=:label_rules""",row)
+        version=:version,updated_at=:updated_at,label_rules=:label_rules,target_on=:target_on""",row)
     if verb=="PATCH" and old["label_rules"]!=row["label_rules"]:
         practice.rebuild(db,ident)
     db.execute("DELETE FROM project_access WHERE task_id=?",(ident,))
