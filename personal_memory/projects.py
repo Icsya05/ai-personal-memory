@@ -2,6 +2,7 @@
 import base64
 import io
 import re
+from itertools import zip_longest
 from datetime import date
 from uuid import uuid4
 
@@ -184,18 +185,68 @@ def listing(db,client=OWNER):
         ORDER BY p.status='active' DESC,p.updated_at DESC""",(client["role"]=="owner",client["app"]))]
 
 
-def open_task(lib,client,ident):
+def resume_at(db,client,header,entry,version,part):
+    """A copied reference carries no authority. Resolve it against the current task and entry."""
+    today=date.today()
+    row=db.execute("""SELECT id,version,title,kind,source,occurred_on,review,knowledge,method,body
+                    FROM project_entries WHERE id=? AND task_id=? AND kind IN ('material','attempt')
+                    AND occurred_on<=?""",(entry,header["id"],today.isoformat())).fetchone()
+    if not row or (row["kind"]=="attempt" and practice.excluded(row,today)):
+        raise Problem(404,"接续条目不可用，请重新选择任务内的题目或资料")
+    if version is not None and (type(version) is not int or row["version"]!=version):
+        raise Problem(409,"接续条目已修改，请从最新记录重新连接")
+    # Resolve by primary key, not a scan of the unindexed FTS entry column.
+    pages=row["body"].split("\f")
+    if part is None:
+        part=next((f"{i}.1" for i,p in enumerate(pages,1) if p.strip()),"1.1")
+    page,start=page_offset(part)
+    if page>len(pages) or start>=len(pages[page-1]):
+        raise Problem(404,"接续段落不存在，请重新选择")
+    section=dict(part=part,excerpt=pages[page-1][start:start+800])
+    cue=row["knowledge"] or row["method"] or row["title"]
+    result=context(db,client,header,cue)
+    if row["kind"]=="attempt" and row["method"] and row["method"]!=cue:
+        # Specific methods can locate the right chapter even when the topic is broad.
+        matches=passages(db,header["id"],today.isoformat(),row["method"],"material")
+        known={r["id"] for r in matches}
+        result["materials"]=(matches+[r for r in result["materials"] if r["id"] not in known])[:2]
+    result["focus"]=dict(id=entry,kind=row["kind"],version=row["version"],part=section["part"])
+    if row["kind"]=="material":
+        item={k:row[k] for k in ("id","title","source","occurred_on")}
+        item.update(dict(section))
+        result["materials"]=[item]
+    else:
+        item=practice.fetch_attempt(db,header["id"],entry)
+        item.pop("body")
+        item.update(dict(section))
+        group=db.execute("SELECT group_id FROM project_groups WHERE id=? AND task_id=?",
+                         (entry,header["id"])).fetchone()
+        if group:
+            for head,stats,reason in practice.histories(db,header["id"],today,[group[0]]):
+                if head["id"]==entry:
+                    item.update(practice=stats,selection_reason=reason)
+        result["attempts"]=[item]
+    return result,cue
+
+
+def open_task(lib,client,ident,entry_id=None,entry_version=None,part=None):
+    if (entry_id is not None and not ident) or (entry_id is None and (entry_version is not None or part is not None)):
+        raise Problem(400,"从具体条目接续时需要任务编号和条目编号")
     with lib.connection(write=bool(ident)) as db:
         if not ident:
             return {"tasks":listing(db,client)}
         header=task(db,ident,client)
+        if entry_id is None:
+            result,cue=context(db,client,header,""),header["title"]
+        else:
+            result,cue=resume_at(db,client,header,entry_id,entry_version,part)
         run="R"+uuid4().hex
         db.execute("INSERT INTO project_runs VALUES (?,?,?,?)",(run,ident,client["app"],now()))
         db.execute("""DELETE FROM project_runs WHERE rowid IN (
             SELECT rowid FROM project_runs WHERE app=? ORDER BY rowid DESC LIMIT -1 OFFSET 500)""",
             (client["app"],))
-        result=dict(run_id=run,**context(db,client,header,""))
-    return supplement(lib,client,result,header["title"],"general")
+        result["run_id"]=run
+    return supplement(lib,client,result,cue,"general")
 
 
 def resolve(db,client,run):
@@ -278,7 +329,9 @@ def compact(result,query):
                            ("source",100),("title",90),("topic",90),("method",90),("family",70),
                            ("knowledge",70),("ability",70),("goal",320)):
             if row.get(field):
-                row[field]=snippet(row[field],keys,size)
+                term=row.get("matched_term",query).casefold()
+                words={term} if field=="excerpt" and term and term in row[field].casefold() else keys
+                row[field]=snippet(row[field],words,size)
         return {k:v for k,v in row.items() if v not in (None,"")}
     result["task"]=shorten(result["task"])
     if result["progress"]:
@@ -321,14 +374,28 @@ def suggestions(lib,client,run,field,hint="",knowledge=""):
     with lib.connection() as db:
         db.execute("BEGIN")
         task_id=resolve(db,client,run)["id"]
-        return dict(field=field,labels=practice.suggestions(db,task_id,date.today(),field,hint,knowledge))
+        today=date.today()
+        labels=practice.suggestions(db,task_id,today,field,hint,knowledge)
+        result=dict(field=field,labels=labels)
+        if field=="method":
+            result["guidance"]=task_labels.METHOD_GUIDE
+            examples=practice.method_examples(db,task_id,today,labels,knowledge)
+            if examples:
+                result["examples"]=examples
+        return result
+
+
+def page_offset(part):
+    if not isinstance(part,str) or not re.fullmatch(r"[1-9][0-9]{0,3}\.[1-9][0-9]{0,3}",part):
+        raise Problem(400,"段落编号示例 2.1")
+    page,section=map(int,part.split("."))
+    return page,(section-1)*700
 
 
 def read_material(lib,client,run,entry,part):
     """A hit is a citation pointer. The caller may read adjacent text without a dump."""
-    if not isinstance(part,str) or not re.fullmatch(r"[1-9][0-9]{0,3}\.[1-9][0-9]{0,3}",part):
-        raise Problem(400,"段落编号示例 2.1")
-    page,section=map(int,part.split("."))
+    page,start=page_offset(part)
+    section=start//700+1
     with lib.connection() as db:
         db.execute("BEGIN")
         header=resolve(db,client,run)
@@ -338,7 +405,6 @@ def read_material(lib,client,run,entry,part):
         if not row:
             raise Problem(404,"未找到该任务的资料")
         pages=row["body"].split("\f")
-        start=(section-1)*700
         if page>len(pages) or start>=max(1,len(pages[page-1])):
             raise Problem(404,"该段落不存在")
         text=pages[page-1]
@@ -393,33 +459,56 @@ def context(db,client,header,query,facets=None):
         result["materials"]=[dict(r) for r in db.execute("""SELECT id,title,source,occurred_on FROM project_entries
             WHERE task_id=? AND kind='material' AND occurred_on<=? ORDER BY updated_at DESC LIMIT 4""",(ident,today))]
         return result
-    keys=sorted(index.terms(query))[:64]
-    # Only tokenizer output enters the FTS expression. Restrict by both index and source task.
-    match=('task:"'+ident+'" AND {heading words}:('+" OR ".join('"'+k+'"' for k in keys)+')') if keys else None
+    match=fts_match(ident,[query])
     result["attempts"]=practice.search(db,ident,date.fromisoformat(today),query,match,facets)
-    if not match:
-        return result
-    literal=task_labels.needs_literal(query)
-    for kind,bucket in (("material","materials"),("progress","history")):
-        seen=set()
-        for hit in db.execute("""SELECT e.id,e.title,e.source,e.approach,e.gap,e.stage,e.occurred_on,
-                    e.knowledge,e.ability,e.method,e.family,
-                    f.part,f.excerpt FROM project_search f JOIN project_entries e ON e.id=f.entry
-                WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today
-                ORDER BY bm25(project_search,0,0,0,4,1),e.occurred_on DESC,f.rowid LIMIT 80""",
-                dict(match=match,task=ident,kind=kind,today=today)):
-            text=" ".join(hit[k] for k in ("title","excerpt","approach","gap","knowledge","ability","method","family"))
-            if query.casefold() not in text.casefold() and (literal or len(index.terms(text).intersection(keys))<min(2,len(keys))):
-                continue
-            if hit["id"] in seen:
-                continue
-            if kind=="progress" and result["progress"] and hit["id"]==result["progress"]["id"]:
-                continue
-            seen.add(hit["id"])
-            result[bucket].append(dict(hit))
-            if len(seen)>=(1 if kind=="progress" else 2):
-                break
+    result["materials"]=passages(db,ident,today,query,"material")
+    result["history"]=passages(db,ident,today,query,"progress",row["id"] if row else None)
     return result
+
+
+def fts_match(task_id,terms):
+    # Only tokenizer output enters the expression. Round-robin across long aliases.
+    parts=[sorted(index.terms(t)) for t in terms]
+    keys=list(dict.fromkeys(k for group in zip_longest(*parts) for k in group if k))[:64]
+    if not keys:
+        return None
+    return 'task:"'+task_id+'" AND {heading words}:('+" OR ".join('"'+k+'"' for k in keys)+')'
+
+
+def passages(db,ident,today,query,kind,exclude=None):
+    names=[query]
+    if kind=="material":
+        names.extend(task_labels.equivalent_terms(task_labels.load(db,ident),query))
+    match=fts_match(ident,names)
+    if not match:
+        return []
+    keys=index.terms(query)
+    literal=task_labels.needs_literal(query)
+    ranked={}
+    for hit in db.execute("""SELECT e.id,e.version,e.title,e.source,e.occurred_on,f.part,f.excerpt
+            FROM project_search f JOIN project_entries e ON e.id=f.entry
+            WHERE project_search MATCH :match AND e.task_id=:task AND e.kind=:kind AND e.occurred_on<=:today
+            ORDER BY bm25(project_search,0,0,0,4,1),e.occurred_on DESC,f.rowid LIMIT 80""",
+            dict(match=match,task=ident,kind=kind,today=today)):
+        if hit["id"]==exclude:
+            continue
+        title,excerpt=hit["title"].casefold(),hit["excerpt"].casefold()
+        term=next((name for name in names if name.casefold() in excerpt),None)
+        score=4 if term==query else 3
+        if not term:
+            term=next((name for name in names if name.casefold() in title),None)
+            score=2 if term==query else 1
+        if not term:
+            if literal or len(keys & index.terms(title+" "+excerpt))<min(2,len(keys)):
+                continue
+            score=0
+        if hit["id"] not in ranked or ranked[hit["id"]][0]<score:
+            item=dict(hit)
+            if term and term!=query:
+                item["matched_term"]=term
+            ranked[hit["id"]]=(score,item)
+    count=2 if kind=="material" else 1
+    return [v for _,v in sorted(ranked.values(),key=lambda pair:-pair[0])[:count]]
 
 
 def inspect_task(lib,ident,query,facets=None):
@@ -542,6 +631,13 @@ def validate_submission(data):
     if kind=="attempt":
         try:
             guard_stage(text,data.get("stage"))
+            if data.get("stage")=="看过答案" and data.get("method"):
+                raise Problem(400,"只看过答案时请将本人实际使用的方法留空，保留原话和真实阶段")
+            if data.get("method") and re.search(
+                    r"(?:^|[。！？])我?(?:还没(?:有)?(?:试过?|动手|做过?)|"
+                    r"(?:计划|准备|打算)(?:明天|下周|以后|下次|过几天)(?:试试?|尝试|动手)(?:这个方法|一下)?)"
+                    r"[。！]?$",text.strip()):
+                raise Problem(400,"原文末尾说尚未尝试或计划再做，请核对本人实际行动。只有计划时不要记录为已使用的方法")
         except Problem as err:
             raise Problem(400,str(err),code="review_stage") from err
 

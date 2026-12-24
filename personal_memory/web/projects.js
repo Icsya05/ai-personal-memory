@@ -181,7 +181,7 @@ function taskCard(t){
   card.append(tBox('taskLine',node('span',taskStatus[t.status],'tBadge'),node('small',t.id)),
     node('strong',t.title),node('p',t.goal),node('small',t.total+' 条内容　进入任务 →'));return card;
 }
-function taskRow(r){
+function taskRow(r,task){
   const linked=!!r.link_id,kind=linked?'link':r.kind;
   const row=tBox('taskRow'),meta=tBox('taskLine',node('span',taskTypes[kind],'tBadge'),node('small',r.occurred_on));
   if(r.stage)meta.append(node('small',r.stage));
@@ -204,9 +204,14 @@ function taskRow(r){
   if(r.gap)b.append(node('p','暴露的问题　'+r.gap,'tGap'));
   if(r.reason)b.append(node('small',r.reason));
   if(r.source)b.append(node('small',r.source));
+  if(r.matched_term)b.append(node('small','资料中使用的名称 · '+r.matched_term));
   if(linked)meta.append(node('span','','spacer'),tButton('取消关联',e=>submit(e.currentTarget,async()=>{
     await api('/projects/entry','DELETE',{task_id:taskId,id:r.link_id,version:r.link_version});await refresh();
   })));
+  if(['attempt','material'].includes(kind)&&!r.archive_reason&&r.occurred_on<=today()&&r.version){
+    const action=kind==='attempt'?'从这题接续':r.part?'从这段接续':'从资料接续';
+    meta.append(node('span','','spacer'),tButton(action,()=>taskPrompt(task,r),'tResume'));
+  }
   row.append(meta,b);
   if(kind==='attempt'){
     if(r.practice){
@@ -228,16 +233,20 @@ function taskRow(r){
   }
   return row;
 }
-function taskPrompt(t){
+function taskPrompt(t,r=null){
   const d=node('dialog','','taskDialog');
   const input=node('textarea');
-  input.value='请在本次对话调用拾忆 task_open，task_id 为 '+t.id+'。后续只在本对话沿用返回的 run_id。先看目标、上次进度和我的实际尝试，具体问题用 task_recall 先看任务证据，再结合 supplement 里的普通记忆，讲解时用 purpose=explain，引用材料注明来源。只有明确证据才用 task_add 更新任务。不要把你的解答算成我的独立成果，也不要将任务内容自动写进个人画像。';
+  const args={task_id:t.id};
+  if(r)Object.assign(args,{entry_id:r.id,entry_version:r.version,part:r.part||undefined});
+  const focus=r?'请从 focus 指向的'+(r.kind==='attempt'?'这道题和当时的卡点':'这份资料的指定段落，必要时调用 task_read 核对原文')+'继续。如果条目失效，请告诉我，别换成其他记录。':'';
+  input.value='请在本次对话调用拾忆 task_open，参数为 '+JSON.stringify(args)+'。'+focus+'后续只在本对话沿用返回的 run_id。先看目标、上次进度和我的实际尝试，具体问题用 task_recall 先看任务证据，再结合 supplement 里的普通记忆，讲解时用 purpose=explain，引用材料注明来源。只有明确证据才用 task_add 更新任务。不要把你的解答算成我的独立成果，也不要将任务内容自动写进个人画像。';
   input.readOnly=true;
   const copy=tButton('复制指令',async()=>{
     try{await navigator.clipboard.writeText(input.value);d.close();toast('已复制，可发给已授权的 AI')}
     catch{input.select();toast('请按 Ctrl C 复制')}
   },'primary');
-  d.append(tBox('taskFields',node('h2','在对话中接续任务'),node('p',t.readers.length?
+  const target=r?node('strong',r.title+(r.part?' · 第 '+r.part.split('.')[0]+' 页 · 段 '+r.part.split('.')[1]:''),'tResumeTarget'):node('strong',t.title,'tResumeTarget');
+  d.append(tBox('taskFields',node('h2','在对话中接续任务'),target,node('p',t.readers.length?
     '把这段话发给已授权且已加载新版拾忆工具的 AI。每个新对话发一次，切换任务时重新打开。':
     '请先在任务设置中勾选允许访问的 AI 连接，再将以下指令发到对应的对话。'),input,
     tBox('taskLine',tButton('关闭',()=>d.close()),copy)));
@@ -306,7 +315,7 @@ async function renderProjects(){
     const rows=taskTab==='archive'?archive:all.filter(x=>taskTab==='all'||x.kind===taskTab);
     taskArea.replaceChildren(top,hero,latest,actions,searchBar,tabs,
       node('small','仅本机 · 加密备份包含任务及资料文字，暂不参与手机云同步。'),
-      ...rows.map(taskRow));
+      ...rows.map(r=>taskRow(r,t)));
     if(taskTab==='archive')taskArea.insertBefore(node('small','这些题默认不交给 AI。可打开原文，改为长期保留或自行删除。'),taskArea.querySelector('.taskRow'));
     if(!rows.length)taskArea.append(node('p',taskTerm?'任务和普通库均未查到证据，请尝试更短的关键词。':'这里还没有记录。','tEmpty'));
   }catch(e){if(turn===taskTurn){taskArea.replaceChildren(tButton('返回长任务',()=>chooseTask('')));report(e)}}

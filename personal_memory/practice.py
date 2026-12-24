@@ -156,7 +156,7 @@ def histories(db,task,today,groups=None):
 
 
 def fetch_attempt(db,task,ident):
-    r=db.execute("""SELECT id,title,body,approach,gap,stage,occurred_on,knowledge,ability,method,family
+    r=db.execute("""SELECT id,version,title,body,approach,gap,stage,occurred_on,knowledge,ability,method,family
                     FROM project_entries WHERE id=? AND task_id=? AND kind='attempt'""",(ident,task)).fetchone()
     return dict(r)
 
@@ -187,6 +187,27 @@ def suggestions(db,task,today,field,hint="",knowledge=""):
         AND (:hint='' OR k.{field}=:key OR instr(k.{field},:hint)>0 OR instr(e.{field},:hint)>0)
         GROUP BY k.{field} ORDER BY k.{field}=:key DESC,count(DISTINCT g.group_id) DESC,
         max(e.occurred_on) DESC,k.{field} LIMIT 6""",args)]
+
+
+def method_examples(db,task,today,labels,knowledge=""):
+    """One intact, short approach per suggested method. Do not send bodies or long fragments."""
+    if not labels:
+        return []
+    key=task_labels.resolve(task_labels.load(db,task),"knowledge",knowledge)
+    params=[task,today.isoformat(),cutoff(today),key,key,*labels]
+    slots=",".join("?" for _ in labels)
+    rows=db.execute(f"""
+        WITH ranked AS (
+            SELECT k.method,e.approach,row_number() OVER (
+                PARTITION BY k.method ORDER BY e.occurred_on DESC,e.updated_at DESC,e.id) AS n
+            FROM project_label_keys k JOIN project_entries e ON e.id=k.id AND k.task_id=e.task_id
+            WHERE k.task_id=? AND e.kind='attempt' AND e.occurred_on<=?
+            AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=?))
+            AND (?='' OR k.knowledge=?) AND k.method IN ({slots})
+            AND e.stage!='看过答案' AND length(e.approach) BETWEEN 1 AND 48)
+        SELECT method,approach FROM ranked WHERE n=1""",params)
+    found=dict(rows)
+    return [[label,found[label]] for label in labels if label in found]
 
 
 def search(db,task,today,query,match,facets):
@@ -244,7 +265,7 @@ def by_text(db,task,today,query,conditions,args):
             AND e.occurred_on<=:today AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=:old))
             """+conditions
     rank="bm25(project_search,0,0,0,4,1) AS distance"
-    fields="""SELECT g.group_id,e.id,e.title,e.knowledge,e.ability,e.method,e.family,e.gap,
+    fields="""SELECT g.group_id,e.id,e.version,e.title,e.knowledge,e.ability,e.method,e.family,e.gap,
                      e.approach,f.part,f.excerpt,"""+rank+" "
     hits=db.execute(fields+source+" ORDER BY distance,e.occurred_on DESC,f.rowid LIMIT 160",args).fetchall()
     summaries=None

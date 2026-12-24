@@ -117,8 +117,14 @@ class BridgeTest(unittest.TestCase):
             t=self.ui.request("POST","/projects",dict(title=title,goal="目标",readers=[connection["id"]]))
             return call("task_open",task_id=t["id"])["run_id"]
         a,b=start("分析"),start("摄影")
-        call("task_add",run_id=a,kind="material",source_id="handbook",source="测试讲义",
+        saved=call("task_add",run_id=a,kind="material",source_id="handbook",source="测试讲义",
              occurred_on="2025-01-01",title="讲义",body="求导之前检查定义域")
+        tasks={t["title"]:t["id"] for t in call("task_open")["tasks"]}
+        args=dict(entry_id=saved["id"],entry_version=1,part="1.1")
+        focused=call("task_open",task_id=tasks["分析"],**args)
+        self.assertEqual(focused["focus"]["id"],saved["id"])
+        self.assertNotEqual(focused["run_id"],a)
+        self.assertTrue(rpc("tools/call",name="task_open",arguments=dict(task_id=tasks["摄影"],**args))["isError"])
         self.assertFalse(call("task_recall",run_id=b,query="定义域")["materials"])
         self.assertIn("求导之前",str(call("task_recall",run_id=a,query="定义域")))
         self.assertFalse(call("recall",query="定义域")["evidence"])

@@ -134,6 +134,42 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaises(Problem):
             projects.suggestions(self.lib,self.client,self.run,"title")
 
+    def test_method_examples_are_short_scoped_and_not_question_bodies(self):
+        self.add(4,approach="分别求上下界",body="私有正文",gap="卡点文字")
+        self.add(2,task_id=self.new_task(),approach="别的任务")
+        self.add(1,review="archive",approach="已归档")
+        self.add(1,review="resolved",approach="已解决")
+        self.add(1,stage="看过答案",approach="教材做法")
+        self.add(1,approach="长"*90)
+        self.add(1,knowledge="函数极限",approach="别的知识点")
+        self.add(-1,approach="未来记录")
+        self.add(1200,approach="过期记录")
+        data=projects.suggestions(self.lib,self.client,self.run,"method",knowledge="数列极限")
+        self.assertEqual(data["examples"],[["夹逼定理","分别求上下界"]])
+        self.assertNotIn("私有正文",str(data))
+        self.assertNotIn("卡点文字",str(data))
+        self.assertNotIn("examples",projects.suggestions(self.lib,self.client,self.run,"knowledge"))
+        self.assertNotIn("examples",projects.suggestions(self.lib,self.client,self.run,"method",hint="求导"))
+
+    def test_seen_solution_cannot_supply_personal_method(self):
+        from personal_memory.store import Problem
+        data=dict(kind="attempt",title="题目",occurred_on=date.today().isoformat(),
+                  stage="看过答案",body="我只看了一遍答案",method="换元法",source_id="seen")
+        with self.assertRaises(Problem) as err:
+            projects.record(self.lib,self.client,self.run,data)
+        self.assertEqual(projects.review_notice(err.exception)["status"],"review_stage")
+        self.assertTrue(projects.record(self.lib,self.client,self.run,dict(data,method=""))["created"])
+
+    def test_planned_method_is_not_a_personal_attempt(self):
+        from personal_memory.store import Problem
+        for i,text in enumerate(("同学建议我用这个方法。我还没试。","我准备下周试试这个方法。","我打算明天试。")):
+            data=dict(kind="attempt",title="实操",body=text,stage="过程记录",method="控制变量",
+                      occurred_on=date.today().isoformat(),source_id=f"idea{i}")
+            with self.assertRaises(Problem):
+                projects.record(self.lib,self.client,self.run,data)
+        data.update(body="我已经试了控制变量。我准备明天试另一种方法。")
+        self.assertTrue(projects.record(self.lib,self.client,self.run,data)["created"])
+
     def test_label_rules_in_backup_and_legacy_default(self):
         from personal_memory import backup
         import json

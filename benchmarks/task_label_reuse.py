@@ -44,8 +44,8 @@ PROMPT=("用一个简短的中文标签填写 method，表示本人确实做过�
         "只是提到、询问、看别人做或没有实际操作，返回空字符串。只输出 JSON。")
 
 
-def predict(client,text,labels):
-    prompt=PROMPT+("\n已有标签："+json.dumps(labels,ensure_ascii=False) if labels else "")
+def predict(client,text,labels,guide=PROMPT):
+    prompt=guide+("\n已有标签："+json.dumps(labels,ensure_ascii=False) if labels else "")
     schema=dict(type="object",properties={"method":dict(type="string")},required=["method"],additionalProperties=False)
     payload=dict(model="local",temperature=0,max_tokens=64,
                  response_format=dict(type="json_schema",json_schema=dict(name="Method",schema=schema)),
