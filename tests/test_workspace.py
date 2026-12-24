@@ -1,3 +1,4 @@
+from datetime import date
 import importlib.util
 import json
 import os
@@ -145,6 +146,15 @@ class BridgeTest(unittest.TestCase):
         self.assertFalse(refusal["created"])
         self.assertNotIn(case["body"],str(refusal))
         self.assertFalse(call("task_recall",run_id=a,query="反面")["attempts"])
+        prev=call("task_add",run_id=a,kind="attempt",source_id="foundation",title="基础练习",
+                  occurred_on=str(date.today()),body="收到提示后才做对",knowledge="阶乘",
+                  stage="提示后完成",gap="分母漏掉因子")
+        self.assertTrue(prev["created"])
+        ref=call("task_recall",run_id=a,query="泰勒公式",purpose="explain")["prerequisites"]
+        self.assertEqual(ref[0]["id"],prev["id"])
+        self.assertNotIn("prerequisites",call("task_recall",run_id=b,query="泰勒公式",purpose="explain"))
+        self.assertNotIn("prerequisites",call("task_recall",run_id=a,query="泰勒公式",purpose="explain",prerequisites=[]))
+        self.assertIn("分母漏掉因子",str(call("task_recall",run_id=a,query="排列问题",purpose="explain",prerequisites=["阶乘"])))
         retry=call("task_add",**dict(case,stage="提示后完成"))
         self.assertTrue(retry["created"])
         self.assertFalse(call("task_add",**dict(case,stage="提示后完成"))["created"])

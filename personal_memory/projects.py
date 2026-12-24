@@ -6,7 +6,7 @@ from itertools import zip_longest
 from datetime import date
 from uuid import uuid4
 
-from . import index, practice, task_labels, teaching
+from . import index, practice, task_labels, teaching, prerequisites as foundations
 from .store import Problem, string, choice, day, now
 
 EXTRA_FIELDS = ("milestone_state","due_on","edition","valid_until")
@@ -393,7 +393,9 @@ def compact(result,query):
     return result
 
 
-def recall(lib,client,run,query,purpose="general",method=None,facets=None,stuck=False):
+def recall(lib,client,run,query,purpose="general",method=None,facets=None,stuck=False,prerequisites=None):
+    if prerequisites is not None and purpose!="explain":
+        raise Problem(400,"前置知识仅用于讲解检索")
     if type(stuck) is not bool:
         raise Problem(400,"卡住状态需为布尔值")
     query=focus(query)
@@ -404,6 +406,8 @@ def recall(lib,client,run,query,purpose="general",method=None,facets=None,stuck=
         header=resolve(db,client,run)
         result=dict(run_id=run,**context(db,client,header,query,facets,explain=purpose=="explain"))
         if purpose=="explain" and client["role"]!="owner":
+            target=practice.filters(facets).get("knowledge") or query
+            foundations.collect(db,client,header["id"],target,prerequisites,date.today(),result)
             known={r["id"] for r in result["linked"]}
             result["linked"].extend(r for r in teaching.linked_basics(db,client,header["id"]) if r["id"] not in known)
     return supplement(lib,client,result,query,purpose,method,stuck=stuck)

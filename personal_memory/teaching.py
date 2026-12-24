@@ -3,7 +3,7 @@ from datetime import date
 import json
 import re
 
-from . import index, practice
+from . import index, practice, prerequisites
 
 EXPLAIN_LIMIT=1200
 OPEN_LIMIT=1500
@@ -158,13 +158,27 @@ def packet(result,query,stuck=False,opening=False):
         rows=[r for r in result["attempts"] if not administrative(r,query)]
         if rows:
             attempt(rows[0])
+        bases=result.get("prerequisites",[])
         docs=[r for r in result["materials"] if not administrative(r,query)]
+        # Positive evidence alone must not crowd out the current source.
+        if docs and bases and not bases[0].get("gap") and bases[0]["stage"]=="独立完成":
+            source(docs[0])
+            docs=[]
+        if bases:
+            out["prerequisites"]=[]
+            first=bases[0]
+            # No excerpts, historical solutions or per-subject profile dump.
+            if not offer("prerequisites",prerequisites.describe(first)):
+                offer("prerequisites",pick(first,dict(knowledge=38,source=0,id=0,stage=0,occurred_on=0,
+                                                     independent_days=0,last_independent=0)))
+            if not out["prerequisites"]:
+                del out["prerequisites"]
         if docs:
             source(docs[0])
 
     # Prefer one current skill and the user's own teaching preference, not every profile field.
     candidates=[(k,r) for k in ("linked","supplement") for r in result[k]]
-    seen=set()
+    seen={r["id"] for r in result.get("prerequisites",[])}
     def ordinary(kind):
         ranked=candidates
         if kind in ("exercise","experience") and stuck:
@@ -203,6 +217,8 @@ def packet(result,query,stuck=False,opening=False):
     ordinary("skill")
     if not opening:
         ordinary("preference")
+        if len(bases)>1 and out.get("prerequisites") and (bases[1].get("gap") or bases[1]["stage"] in practice.DIFFICULTY):
+            offer("prerequisites",prerequisites.describe(bases[1]))
         for change in result["ability_changes"]:
             row=out["attempts"][0] if out["attempts"] else {}
             if change["evidence_id"]==row.get("id") and not change.get("latest_id"):
