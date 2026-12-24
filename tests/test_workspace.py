@@ -135,6 +135,9 @@ class BridgeTest(unittest.TestCase):
         self.assertFalse(call("task_recall",run_id=a,query="函数",practice_method="求导")["attempts"])
         self.assertEqual(1,len(call("task_recall",run_id=a,query="函数",practice_method="换元法",
                                    ability="降次")["attempts"]))
+        concise=call("task_recall",run_id=a,query="函数",purpose="explain",stuck=False)
+        self.assertEqual(concise["attempts"][0]["stage"],"过程记录")
+        self.assertLessEqual(len(json.dumps(concise,ensure_ascii=False,separators=(",",":"))),1200)
         case=dict(run_id=a,kind="attempt",source_id="second",occurred_on="2026-01-02",
                   title="练习",body="教练让我从反面想，我照做以后完成了证明。",stage="独立完成")
         refusal=call("task_add",**case)
