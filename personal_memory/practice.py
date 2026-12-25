@@ -117,16 +117,30 @@ def changes(db,task,today,query="",attempts=(),facets=None):
     related={(task_labels.resolve(mapping,"ability",r.get("ability","")),
               task_labels.resolve(mapping,"knowledge",r.get("knowledge",""))) for r in attempts}
     grouped=defaultdict(list)
-    for r in db.execute("""SELECT e.id,e.ability,e.knowledge,e.stage,e.gap,e.occurred_on,
+    args=dict(task=task,today=today.isoformat(),old=cutoff(today))
+    source="project_label_keys k"
+    where="k.task_id=:task AND "
+    if query:
+        # Limit history lookup to exact cue labels and the matching attempt groups.
+        # Use the two existing label indexes rather than reading every skill in a large task.
+        args.update(skill=task_labels.resolve(mapping,"ability",query),
+                    topic=task_labels.resolve(mapping,"knowledge",query))
+        lookups=["SELECT id FROM project_label_keys WHERE task_id=:task AND ability=:skill",
+                 "SELECT id FROM project_label_keys WHERE task_id=:task AND knowledge=:topic"]
+        for i,(skill,topic) in enumerate(sorted(related)):
+            if not skill or skill==args["skill"] or topic==args["topic"]:
+                continue
+            args[f"s{i}"],args[f"t{i}"]=skill,topic
+            lookups.append(f"SELECT id FROM project_label_keys WHERE task_id=:task AND ability=:s{i} AND knowledge=:t{i}")
+        source="("+" UNION ".join(lookups)+") matches CROSS JOIN project_label_keys k ON k.id=matches.id"
+        where=""
+    for r in db.execute(f"""SELECT e.id,e.ability,e.knowledge,e.stage,e.gap,e.occurred_on,
                            k.ability AS skill,k.knowledge AS topic
-        FROM project_label_keys k JOIN project_entries e ON e.id=k.id
-        WHERE k.task_id=? AND k.ability!='' AND e.occurred_on<=?
-          AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=?))
-        ORDER BY e.occurred_on DESC,e.updated_at DESC,e.id""",(task,today.isoformat(),cutoff(today))):
+        FROM {source} CROSS JOIN project_entries e ON e.id=k.id
+        WHERE {where}k.ability!='' AND e.occurred_on<=:today
+          AND (e.review='keep' OR (e.review='normal' AND e.occurred_on>=:old))
+        ORDER BY e.occurred_on DESC,e.updated_at DESC,e.id""",args):
         key=r["skill"],r["topic"]
-        if query and key not in related and not any(
-                task_labels.resolve(mapping,k,query)==r[col] for k,col in (("ability","skill"),("knowledge","topic"))):
-            continue
         if facets and any(facets.get(k) and task_labels.resolve(mapping,k,facets[k])!=r[col]
                           for k,col in (("ability","skill"),("knowledge","topic"))):
             continue
