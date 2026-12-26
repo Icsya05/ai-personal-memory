@@ -10,7 +10,7 @@
 
 ### 长任务 · Windows 与 Android 预览
 
-[Windows 预览版 6](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.7.0-preview.6) · [Android 预览版 4](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.7.0-preview.4) · [长任务使用说明、限制和测试结果](docs/long-tasks.md)
+[Windows 预览版 6](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.7.0-preview.6) · [Android 预览版 4](https://github.com/Icsya05/ai-personal-memory/releases/tag/v0.7.0-preview.4) · [长任务使用说明、限制和测试结果](docs/long-tasks.md) · [Windows 预览版 7 候选说明](docs/windows-preview-7.md)
 
 为备赛或项目保存目标、进度、实际尝试和参考资料。对话按任务编号接续，优先查任务内证据，再补充普通记忆。点「从这题接续」或「从这段接续」可以把对话定位到旧题或讲义页段。任务可复用已有标签，识别部分同义名称。代表题可按知识点、考察能力、使用方法和同型题组合筛选，可查看此前卡点和最近独立完成的日期。预览版 4 支持阶段里程碑、资料版本和有效期、能力变化，以及电脑和安卓间的加密同步。请在两端分别开启「同步长任务」。上方稳定版暂不含长任务。
 
