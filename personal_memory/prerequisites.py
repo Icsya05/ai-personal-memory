@@ -1,6 +1,7 @@
 """One-hop candidate relations for explanation. Edges have no user or mastery semantics."""
 from collections import defaultdict
 from datetime import timedelta
+import re
 
 from . import context,index,practice,task_labels
 from .store import Problem
@@ -52,7 +53,7 @@ def evidence(db,client,task,mapping,label,today):
     # Keep the working set small. Only dated attempts count, never a textbook or an inferred skill.
     start=(today-timedelta(days=90)).isoformat()
     end=today.isoformat()
-    for r in db.execute("""SELECT e.id,e.occurred_on,e.stage,k.ability,substr(e.gap,1,64) AS gap
+    for r in db.execute("""SELECT e.id,e.occurred_on,e.stage,k.ability,e.ability AS stored_ability,substr(e.gap,1,64) AS gap
             FROM project_label_keys k CROSS JOIN project_entries e ON k.id=e.id AND e.task_id=k.task_id
             WHERE k.task_id=? AND k.knowledge=? AND e.kind='attempt'
             AND e.review IN ('normal','keep') AND e.occurred_on BETWEEN ? AND ?
@@ -82,24 +83,61 @@ def evidence(db,client,task,mapping,label,today):
             yield dict(id=r["id"],occurred_on=r["occurred_on"],stage=stage[1],gap="",ability="",source="ordinary")
 
 
+def difficulty(row):
+    return bool(row.get("gap") or row["stage"] in practice.DIFFICULTY)
+
+
 def rank(r):
-    concern=bool(r.get("gap") or r["stage"] in practice.DIFFICULTY)
+    concern=difficulty(r)
     return (concern,not r["independent_days"] if concern else r["independent_days"]>=2,
             r["occurred_on"],r["source"]=="task")
 
 
-def summarize(label,rows):
+def summaries(label,rows):
     # E.g. fast arithmetic in a topic should not clear a separate modelling gap.
     groups=defaultdict(list)
     for row in rows:
-        groups[row["ability"]].append(row)
-    return max((timeline(label,records) for records in groups.values()),key=rank,default=None)
+        ability=row["ability"]
+        stored=task_labels.normalized(row.get("stored_ability",ability))
+        # A conflicting alias must not contribute dates to a different condition.
+        separate=stored if mode(stored)!=mode(ability) else None
+        groups[ability,separate].append(row)
+    return [timeline(label,records) for records in groups.values()]
+
+
+# Whole labels only. A bare label does not tell us whether the attempt was timed.
+_MODE=re.compile(r"(不限时|限时)?\s*(口述|口试|口头作答|书面作答|笔试)")
+
+
+def mode(label):
+    match=_MODE.fullmatch(task_labels.normalized(label))
+    if match:
+        timing,name=match.groups()
+        return ("oral" if name in ("口述","口试","口头作答") else "written",timing)
+    return None
+
+
+def condition_peer(first,group):
+    """Only eligible work under a distinct explicit mode can use the spare slot."""
+    original=mode(first.get("ability",""))
+    if not difficulty(first) or not original or original!=mode(first.get("stored_ability","")):
+        return None
+    candidates=[]
+    for row in group:
+        current=mode(row.get("ability",""))
+        if (not current or current!=mode(row.get("stored_ability","")) or current[0]==original[0]
+                or row["id"]==first["id"] or row["occurred_on"]<=first["occurred_on"]
+                or row["stage"]!="独立完成" or difficulty(row)):
+            continue
+        candidates.append(row)
+    candidates.sort(key=lambda r:r["id"])
+    return max(candidates,key=lambda r:(r["occurred_on"],r["source"]=="task"),default=None)
 
 
 def timeline(label,rows):
     """A later independent day is counterevidence, never proof the earlier issue is gone."""
     order=lambda r:(r["occurred_on"],r["source"]=="task",bool(r["gap"]))
-    problem=max((r for r in rows if r["gap"] or r["stage"] in practice.DIFFICULTY),key=order,default=None)
+    problem=max((r for r in rows if difficulty(r)),key=order,default=None)
     wins=[r for r in rows if r["stage"]=="独立完成" and not r["gap"] and
           (not problem or r["occurred_on"]>problem["occurred_on"])]
     days={r["occurred_on"] for r in wins}
@@ -110,6 +148,7 @@ def timeline(label,rows):
               stage=row["stage"],independent_days=len(days))
     if row["ability"]:
         item["ability"]=row["ability"]
+        item["stored_ability"]=row.get("stored_ability","")
     if row["gap"]:
         item["gap"]=row["gap"]
     if row is problem and latest:
@@ -117,21 +156,29 @@ def timeline(label,rows):
     return item
 
 
-def describe(row):
+def describe(row,compact=False):
     """Preserve uncertainty and time order, including contrary evidence, in one short observation."""
     days=row["independent_days"]
-    if row.get("gap") or row["stage"] in practice.DIFFICULTY:
-        concern=("当时" if days else "上次")+row["stage"]
-        if row.get("gap"):
-            concern+="，卡在「"+row["gap"][:46]+("…" if len(row["gap"])>46 else "")+"」"
-        trend="此后未见跨日独立完成记录" if not days else "此后有 1 天独立完成，最近 "+row["last_independent"]
-        observation=concern+"。"+trend
+    if difficulty(row):
+        observation="当时"+row["stage"]
+        if gap:=row.get("gap"):
+            cap=12 if compact else 46
+            observation+="，卡在「"+gap[:cap]+("…" if len(gap)>cap else "")+"」"
+        if days:
+            observation+="。同组此后有 1 天独立完成，最近 "+row["last_independent"]
+        elif not compact:
+            observation+="。同组近 90 天可见记录中，此后未见跨日独立完成"
     else:
-        observation=f"近 90 天内有 {days} 天独立完成的记录"
-    item=dict(knowledge=row["knowledge"],observation=observation,occurred_on=row["occurred_on"],
+        observation="当时独立完成" if compact else f"近 90 天内有 {days} 天独立完成的记录"
+    knowledge=row["knowledge"] if not compact else row["knowledge"][:38]
+    item=dict(knowledge=knowledge,observation=observation,occurred_on=row["occurred_on"],
               source=row["source"],id=row["id"])
-    if row.get("ability"):
-        item["ability"]=row["ability"][:36]
+    ability=row.get("ability")
+    if ability:
+        stored=task_labels.normalized(row.get("stored_ability",""))
+        if stored and (mode(stored) or mode(ability)):
+            ability=stored
+        item["ability"]=ability[:36]
     return item
 
 
@@ -145,10 +192,12 @@ def collect(db,client,task,target,explicit,today,result):
     # A substring match in the main search must not turn a foundation into a current-topic failure.
     result["attempts"]=[r for r in result["attempts"] if not base(r)]
     result["ability_changes"]=[r for r in result["ability_changes"] if not base(r)]
-    options=[]
-    for name in names:
-        rows=list(evidence(db,client,task,mapping,name,today))
-        item=summarize(name,rows)
-        if item:
-            options.append(item)
-    result["prerequisites"]=sorted(options,key=rank,reverse=True)[:2]
+    groups={name:summaries(name,evidence(db,client,task,mapping,name,today)) for name in names}
+    options=[max(group,key=rank) for group in groups.values() if group]
+    selected=sorted(options,key=rank,reverse=True)[:2]
+    if selected and (len(selected)==1 or not difficulty(selected[1])):
+        first=selected[0]
+        peer=condition_peer(first,groups[first["knowledge"]])
+        if peer:
+            selected=[first,dict(peer,condition_peer=True)]
+    result["prerequisites"]=selected
