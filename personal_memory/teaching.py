@@ -160,8 +160,9 @@ def packet(result,query,stuck=False,opening=False):
             attempt(rows[0])
         bases=result.get("prerequisites",[])
         docs=[r for r in result["materials"] if not administrative(r,query)]
-        # Positive evidence alone must not crowd out the current source.
-        if docs and bases and not bases[0].get("gap") and bases[0]["stage"]=="独立完成":
+        # The current source takes priority over an optional condition comparison.
+        paired=len(bases)>1 and bases[1].get("condition_peer")
+        if docs and bases and (paired or not prerequisites.difficulty(bases[0])):
             source(docs[0])
             docs=[]
         if bases:
@@ -169,8 +170,7 @@ def packet(result,query,stuck=False,opening=False):
             first=bases[0]
             # No excerpts, historical solutions or per-subject profile dump.
             if not offer("prerequisites",prerequisites.describe(first)):
-                offer("prerequisites",pick(first,dict(knowledge=38,source=0,id=0,stage=0,occurred_on=0,
-                                                     independent_days=0,last_independent=0)))
+                offer("prerequisites",prerequisites.describe(first,compact=True))
             if not out["prerequisites"]:
                 del out["prerequisites"]
         if docs:
@@ -217,8 +217,16 @@ def packet(result,query,stuck=False,opening=False):
     ordinary("skill")
     if not opening:
         ordinary("preference")
-        if len(bases)>1 and out.get("prerequisites") and (bases[1].get("gap") or bases[1]["stage"] in practice.DIFFICULTY):
-            offer("prerequisites",prerequisites.describe(bases[1]))
+        if len(bases)>1 and out.get("prerequisites"):
+            second=bases[1]
+            if paired:
+                if not offer("prerequisites",prerequisites.describe(second)):
+                    prior=out["prerequisites"]
+                    out["prerequisites"]=[prerequisites.describe(bases[0],compact=True)]
+                    if not offer("prerequisites",prerequisites.describe(second,compact=True)):
+                        out["prerequisites"]=prior
+            elif prerequisites.difficulty(second):
+                offer("prerequisites",prerequisites.describe(second))
         for change in result["ability_changes"]:
             row=out["attempts"][0] if out["attempts"] else {}
             if change["evidence_id"]==row.get("id") and not change.get("latest_id"):
