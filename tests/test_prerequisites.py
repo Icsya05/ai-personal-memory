@@ -272,15 +272,44 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in refs], [old, min(first, second)])
         self.assertEqual(refs[0]["ability"], "笔试")
 
-    def test_alias_equivalence_does_not_invent_distinct_modes(self):
-        self.add("阶乘", 7, "提示后完成", "漏掉因子", ability="限时口试")
-        new = self.add("阶乘", 2, "独立完成", ability="书面作答")
+    def test_cross_mode_alias_cannot_retire_an_oral_difficulty(self):
+        old = self.add("阶乘", 7, "提示后完成", "漏掉因子", ability="限时口试")
         header = projects.inspect_task(self.lib,self.task,"")["task"]
         self.lib.dispatch("PATCH", "/projects", dict(header,label_rules="能力：限时口试、书面作答"))
+        for age in (3, 2):
+            self.add("阶乘", age, "独立完成", ability="书面作答")
+            refs = self.ask()["prerequisites"]
+            self.assertEqual([r["id"] for r in refs], [old])
+            self.assertEqual(refs[0]["ability"], "限时口试")
+            self.assertNotIn(str(date.today()-timedelta(days=age)), refs[0]["observation"])
+            self.assertNotIn("1 天", refs[0]["observation"])
+
+    def test_timing_alias_does_not_merge_unknown_or_untimed_work(self):
+        header = projects.inspect_task(self.lib,self.task,"")["task"]
+        self.lib.dispatch("PATCH", "/projects", dict(header,label_rules="能力：口试、限时口试、不限时口试"))
+        old = self.add("阶乘", 7, "仍有疑问", "漏掉因子", ability="限时口试")
+        self.add("阶乘", 3, "独立完成", ability="口试")
+        self.add("阶乘", 2, "独立完成", ability="不限时口试")
         refs = self.ask()["prerequisites"]
-        self.assertEqual(len(refs), 1)
-        self.assertIn(str(date.today()-timedelta(days=2)), refs[0]["observation"])
-        self.assertNotEqual(refs[0]["id"], new)
+        self.assertEqual([r["id"] for r in refs], [old])
+        self.assertEqual(refs[0]["ability"], "限时口试")
+        self.assertNotIn("1 天", refs[0]["observation"])
+
+    def test_equivalent_alias_retains_same_condition_recheck(self):
+        header = projects.inspect_task(self.lib,self.task,"")["task"]
+        self.lib.dispatch("PATCH", "/projects", dict(header,label_rules="能力：限时口述、限时口试"))
+        old = self.add("阶乘", 7, "仍有疑问", "漏掉因子", ability="限时口试")
+        self.add("阶乘", 3, "独立完成", ability="限时口述")
+        ref = self.ask()["prerequisites"][0]
+        self.assertEqual(ref["id"], old)
+        self.assertEqual(ref["ability"], "限时口试")
+        self.assertIn(str(date.today()-timedelta(days=3)), ref["observation"])
+
+    def test_mode_with_wide_internal_space_keeps_the_whole_label(self):
+        self.add("阶乘", 7, "仍有疑问", "漏掉因子", ability="限时"+" "*38+"口试")
+        self.add("阶乘", 2, "独立完成", ability="笔试")
+        refs = self.ask()["prerequisites"]
+        self.assertEqual([r["ability"] for r in refs], ["限时 口试","笔试"])
 
     def test_budget_fallback_keeps_conditions_when_two_items_do_not_fit(self):
         from personal_memory import teaching
@@ -323,3 +352,39 @@ class PrerequisiteTests(unittest.TestCase):
         old = self.add("阶乘",7,"提示后完成","漏掉因子",ability="口述")
         self.add("阶乘",2,"独立完成",ability="书面作答与检查符号")
         self.assertEqual([r["id"] for r in self.ask()["prerequisites"]],[old])
+
+
+    def test_independent_with_gap_keeps_difficulty_when_pair_is_compacted(self):
+        from personal_memory import teaching
+        result = self.ask()
+        result["task"].update(title="题"*48,goal="目"*25)
+        result["attempts"] = [dict(id="c"*32,knowledge="泰勒公式",stage="仍有疑问",
+            occurred_on="2026-01-12",gap="现"*76,ability="核"*32)]
+        result["materials"] = [dict(id="d"*32,title="讲"*35,part="1.1",excerpt="文"*140,
+            source="书"*42, matched_term="泰勒公式")]
+        result["prerequisites"] = [
+            dict(id="a"*32,knowledge="阶乘",source="task",ability="口述",stage="独立完成",
+                 independent_days=0,gap="漏掉因子"+"旧"*56,occurred_on="2026-01-01"),
+            dict(id="b"*32,knowledge="阶乘",source="task",ability="笔试",stage="独立完成",
+                 independent_days=1,occurred_on="2026-01-10",condition_peer=True)]
+        packet = teaching.packet(result,"泰勒公式")
+        self.assertLessEqual(len(encode(packet)),1200)
+        self.assertEqual(packet["attempts"][0]["id"],"c"*32)
+        self.assertEqual(packet["materials"][0]["id"],"d"*32)
+        refs = packet["prerequisites"]
+        self.assertEqual([r["id"] for r in refs],["a"*32,"b"*32])
+        self.assertEqual([r["ability"] for r in refs],["口述","笔试"])
+        self.assertEqual([r["source"] for r in refs],["task","task"])
+        self.assertEqual([r["occurred_on"] for r in refs],["2026-01-01","2026-01-10"])
+        self.assertIn("漏掉因子",refs[0]["observation"])
+        self.assertNotIn("旧"*40,refs[0]["observation"])
+
+    def test_mixed_skill_alias_does_not_add_an_independent_day_to_real_written_work(self):
+        header = projects.inspect_task(self.lib,self.task,"")["task"]
+        self.lib.dispatch("PATCH", "/projects", dict(header,label_rules="能力：笔试、笔试与检查符号"))
+        self.add("阶乘",7,"提示后完成","漏掉因子",ability="口述")
+        self.add("阶乘",4,"独立完成",ability="笔试与检查符号")
+        written = self.add("阶乘",2,"独立完成",ability="笔试")
+        refs = self.ask()["prerequisites"]
+        self.assertEqual(refs[1]["id"],written)
+        self.assertIn("1 天",refs[1]["observation"])

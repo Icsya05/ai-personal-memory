@@ -97,7 +97,11 @@ def summaries(label,rows):
     # E.g. fast arithmetic in a topic should not clear a separate modelling gap.
     groups=defaultdict(list)
     for row in rows:
-        groups[row["ability"]].append(row)
+        ability=row["ability"]
+        stored=task_labels.normalized(row.get("stored_ability",ability))
+        # A conflicting alias must not contribute dates to a different condition.
+        separate=stored if mode(stored)!=mode(ability) else None
+        groups[ability,separate].append(row)
     return [timeline(label,records) for records in groups.values()]
 
 
@@ -106,7 +110,7 @@ _MODE=re.compile(r"(不限时|限时)?\s*(口述|口试|口头作答|书面作�
 
 
 def mode(label):
-    match=_MODE.fullmatch(label)
+    match=_MODE.fullmatch(task_labels.normalized(label))
     if match:
         timing,name=match.groups()
         return ("oral" if name in ("口述","口试","口头作答") else "written",timing)
@@ -157,8 +161,9 @@ def describe(row,compact=False):
     days=row["independent_days"]
     if difficulty(row):
         observation="当时"+row["stage"]
-        if row.get("gap") and not compact:
-            observation+="，卡在「"+row["gap"][:46]+("…" if len(row["gap"])>46 else "")+"」"
+        if gap:=row.get("gap"):
+            cap=12 if compact else 46
+            observation+="，卡在「"+gap[:cap]+("…" if len(gap)>cap else "")+"」"
         if days:
             observation+="。同组此后有 1 天独立完成，最近 "+row["last_independent"]
         elif not compact:
@@ -170,8 +175,8 @@ def describe(row,compact=False):
               source=row["source"],id=row["id"])
     ability=row.get("ability")
     if ability:
-        stored=row.get("stored_ability","")
-        if mode(ability) and mode(stored)==mode(ability):
+        stored=task_labels.normalized(row.get("stored_ability",""))
+        if stored and (mode(stored) or mode(ability)):
             ability=stored
         item["ability"]=ability[:36]
     return item
