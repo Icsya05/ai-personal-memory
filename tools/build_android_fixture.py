@@ -1,7 +1,9 @@
 """Build an independently signed Android test APK that cannot replace the normal app."""
 import argparse
+from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -11,6 +13,26 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = "app.shiyi.memory.mcpfixture"
+
+
+def verify(apk, build_tools, expected_signer):
+    aapt = build_tools / ("aapt.exe" if os.name == "nt" else "aapt")
+    manifest = subprocess.check_output([str(aapt), "dump", "xmltree", str(apk),
+                                        "AndroidManifest.xml"], encoding="utf-8")
+    fields = {
+        "package": (r'^\s*A: package="([^"]+)"', FIXTURE),
+        "instrumentation target": (r'^\s*A: android:targetPackage\(0x[\da-f]+\)="([^"]+)"', FIXTURE),
+    }
+    for name, (pattern, expected) in fields.items():
+        if re.findall(pattern, manifest, re.MULTILINE) != [expected]:
+            raise SystemExit(f"Unexpected fixture APK {name}")
+    verification = subprocess.check_output(
+        ["java", "-jar", str(build_tools / "lib/apksigner.jar"), "verify",
+         "--print-certs", str(apk)], encoding="utf-8")
+    signers = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([\da-f]+)$",
+                         verification, re.MULTILINE)
+    if signers != [expected_signer]:
+        raise SystemExit("APK signature does not match the temporary fixture key")
 
 
 def main():
@@ -26,7 +48,8 @@ def main():
         shutil.copyfile(android / "LocalAcceptance.java", android / "src/app/shiyi/memory/LocalAcceptance.java")
         manifest = android / "AndroidManifest.xml"
         contents = manifest.read_text(encoding="utf-8")
-        assert 'package="app.shiyi.memory"' in contents
+        if 'package="app.shiyi.memory"' not in contents:
+            raise SystemExit("Unexpected source manifest package")
         contents = contents.replace('package="app.shiyi.memory"', f'package="{FIXTURE}"', 1)
         for activity in ("MainActivity", "ScanActivity"):
             contents = contents.replace(f'android:name=".{activity}"',
@@ -49,10 +72,17 @@ def main():
                         "-storepass:env", "SHIYI_STORE_PASSWORD", "-alias", "android-fixture",
                         "-keyalg", "RSA", "-keysize", "2048", "-validity", "30",
                         "-dname", "CN=Shiyi Synthetic Test"], env=env, check=True)
+        certificate = subprocess.check_output(
+            ["keytool", "-exportcert", "-keystore", str(keystore), "-storepass:env",
+             "SHIYI_STORE_PASSWORD", "-alias", "android-fixture"], env=env)
+        candidate = work / "candidate.apk"
         subprocess.run([sys.executable, "-X", "utf8", str(tools / "build_android.py"),
                         "--platform", str(args.platform), "--build-tools", str(args.build_tools),
-                        "--zxing", str(args.zxing), "--keystore", str(keystore), "--out", str(args.out)],
+                        "--zxing", str(args.zxing), "--keystore", str(keystore), "--out", str(candidate)],
                        env=env, check=True)
+        verify(candidate, args.build_tools, sha256(certificate).hexdigest())
+        shutil.copyfile(candidate, args.out)
+        print(f"Verified fixture package, instrumentation target and temporary signature: {args.out}")
 
 
 if __name__ == "__main__":

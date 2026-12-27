@@ -552,8 +552,9 @@ final class Engine {
                 int k=v.indexOf(':');if(k<=0)return;
                 headers.put(v.substring(0,k).toLowerCase(Locale.ROOT),v.substring(k+1).trim());
             }
+            if(headers.containsKey("origin")){reply(s,403,"");return;}
             if(!request.startsWith("POST /mcp HTTP/1.")){reply(s,405,"");return;}
-            if(!key.equals(token)||headers.containsKey("origin")||!("Bearer "+key).equals(headers.get("authorization"))){
+            if(!key.equals(token)||!("Bearer "+key).equals(headers.get("authorization"))){
                 reply(s,401,"");return;
             }
             int size=Integer.parseInt(headers.get("content-length"));

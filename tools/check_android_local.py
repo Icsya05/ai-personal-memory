@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 import httpx
@@ -84,9 +85,11 @@ def seed(run):
         ("分桶验收仅本机证据", False, {"occurred_on": current}),
         ("分桶验收已过期证据", True, {"occurred_on": old, "valid_until": old}),
     ):
-        assert run("save", topic=TOPIC, text=text, kind="experience", share=share, **dates)["created"]
+        saved = run("save", topic=TOPIC, text=text, kind="experience", share=share, **dates)
+        assert saved["created"]
     item = run("save", topic=TOPIC, text="分桶验收已删除证据", kind="experience", share=True)
-    assert run("delete", id=item["id"], version=1)["id"] == item["id"]
+    deleted = run("delete", id=item["id"], version=1)
+    assert deleted["id"] == item["id"]
 
 
 def tasks(run):
@@ -95,10 +98,12 @@ def tasks(run):
     original = run("cloudTasks")
     added = run("taskSave", stamp=original["stamp"], item=task)
     assert added["ok"]
-    assert run("taskSave", stamp=original["stamp"], item=entry) == {"ok": False}
+    stale = run("taskSave", stamp=original["stamp"], item=entry)
+    assert stale == {"ok": False}
     added_entry = run("taskSave", stamp=added["stamp"], item=entry)
     assert added_entry["ok"]
-    assert run("taskSave", stamp=added_entry["stamp"], item=entry)["ok"]
+    repeated = run("taskSave", stamp=added_entry["stamp"], item=entry)
+    assert repeated["ok"]
     assert run("cloudTasks")["rows"] == [task, entry]
 
 
@@ -109,41 +114,58 @@ async def exercise(classpath, directory):
     denied = {"jsonrpc": "2.0", "id": 20, "method": "tools/list", "params": {}}
 
     with engine(classpath, directory) as run:
-        assert "error" in run("start", desktop=True, write=True)
+        unpaired = run("start", desktop=True, write=True)
+        assert "error" in unpaired
         seed(run)
         tasks(run)
         reader = run("start", desktop=False, write=False)
         with httpx.Client(trust_env=False, timeout=5) as http:
-            assert (http.post(endpoint(reader), json=denied)).status_code == 401
-            assert (http.post(endpoint(reader), json=denied,
-                                    headers={**authorization(reader), "Origin": "https://fixture.invalid"})).status_code == 401
+            response = http.post(endpoint(reader), json=denied)
+            assert response.status_code == 401
+            for method in ("GET", "POST"):
+                for auth in ({}, authorization(reader)):
+                    response = http.request(method, endpoint(reader), json=denied if method == "POST" else None,
+                                            headers={**auth, "Origin": "https://fixture.invalid"})
+                    assert response.status_code == 403, (method, response.status_code)
             response = http.get(endpoint(reader), headers=authorization(reader))
             assert response.status_code == 405
             assert response.headers.get("allow") == "POST"
         async with mcp_session(reader) as session:
-            assert {tool.name for tool in (await session.list_tools()).tools} == {"recall"}
+            listed = await session.list_tools()
+            assert {tool.name for tool in listed.tools} == {"recall"}
             hits = (await call(session, "recall", query))["evidence"]
             assert [row["text"] for row in hits] == ["分桶验收共享证据"]
+            before = (directory / "notes.json").read_bytes()
             await call(session, "remember", args, error=True)
+            assert (directory / "notes.json").read_bytes() == before
 
         writer = run("start", desktop=False, write=True)
         assert writer["token"] != reader["token"]
         with httpx.Client(trust_env=False, timeout=5) as http:
-            assert (http.post(endpoint(writer), json=denied, headers=authorization(reader))).status_code == 401
+            response = http.post(endpoint(writer), json=denied, headers=authorization(reader))
+            assert response.status_code == 401
         async with mcp_session(writer) as session:
-            assert {tool.name for tool in (await session.list_tools()).tools} == {"recall", "remember"}
+            listed = await session.list_tools()
+            assert {tool.name for tool in listed.tools} == {"recall", "remember"}
+            before = (directory / "notes.json").read_bytes()
             await call(session, "remember", {**args, "subject": "other"}, error=True)
+            assert (directory / "notes.json").read_bytes() == before
             created = await call(session, "remember", args)
             assert created["created"] is True
-            assert await call(session, "remember", args) == {"created": False, "id": created["id"]}
+            before = (directory / "notes.json").read_bytes()
+            repeated = await call(session, "remember", args)
+            assert repeated == {"created": False, "id": created["id"]}
+            assert (directory / "notes.json").read_bytes() == before
             await call(session, "remember", {**args, "text": "分桶验收冲突写入"}, error=True)
             await call(session, "task_open", {}, error=True)
+            assert (directory / "notes.json").read_bytes() == before
 
         async with mcp_session(writer) as session:
             hits = (await call(session, "recall", query))["evidence"]
             assert {row["id"] for row in hits if "重复写证据" in row["text"]} == {created["id"]}
             assert len(hits) == 2 and all("分桶验收任务证据" not in row["text"] for row in hits)
-        assert run("stop") == {"ok": True}
+        stopped = run("stop")
+        assert stopped == {"ok": True}
         with httpx.Client(trust_env=False, timeout=5) as http:
             try:
                 http.post(endpoint(writer), json=denied, headers=authorization(writer))
@@ -158,16 +180,23 @@ async def exercise(classpath, directory):
         again = run("start", desktop=False, write=True)
         assert again["token"] not in {reader["token"], writer["token"]}
         with httpx.Client(trust_env=False, timeout=5) as http:
-            assert (http.post(endpoint(again), json=denied, headers=authorization(writer))).status_code == 401
+            response = http.post(endpoint(again), json=denied, headers=authorization(writer))
+            assert response.status_code == 401
         async with mcp_session(again) as session:
-            assert await call(session, "remember", args) == {"created": False, "id": created["id"]}
+            before = (directory / "notes.json").read_bytes()
+            repeated = await call(session, "remember", args)
+            assert repeated == {"created": False, "id": created["id"]}
+            assert (directory / "notes.json").read_bytes() == before
             hits = (await call(session, "recall", query))["evidence"]
             assert {row["id"] for row in hits if "重复写证据" in row["text"]} == {created["id"]}
-        assert run("taskRemove", id=TASK, stamp=stored["stamp"])["ok"]
+        removed = run("taskRemove", id=TASK, stamp=stored["stamp"])
+        assert removed["ok"]
         assert run("cloudTasks")["rows"] == []
 
 
 def main():
+    if not __debug__:
+        sys.exit("Android acceptance must run without Python -O")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("json_jar", type=lambda value: Path(value).resolve(strict=True))
     args = parser.parse_args()
