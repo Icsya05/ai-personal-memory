@@ -33,7 +33,7 @@ def run(p, folder, url, screenshot=None):
     click("保存")
     click("＋ 记录进度")
     fill("title","第一轮 · 函数与极限")
-    fill("body","完成连续性基础，下一次复习定理条件。")
+    fill("body","进度正文哨兵：完成连续性基础。")
     fill("next_step","先核对定理条件")
     click("保存")
     click("记一次尝试")
@@ -61,7 +61,7 @@ def run(p, folder, url, screenshot=None):
       const old=await api('/projects/read','POST',{task_id:ref.task_id,id:ref.entry_id});
       await api('/projects/entry','PATCH',{...old, body:old.body+'。修订'});
     }""",ref)
-    click("复制指令")
+    click("复制预览")
     p.get_by_text("无法核对任务或记录，请重新打开预览。",exact=True).wait_for()
     assert p.evaluate("window.testCopies.length")==0,"已修改条目仍能从旧预览复制"
     click("关闭")
@@ -70,8 +70,41 @@ def run(p, folder, url, screenshot=None):
     click("从这题接续")
     p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
     prompt=preview.input_value()
+    p.get_by_text("粘贴后对方可见；撤销连接不能收回已发文字。",exact=False).wait_for()
+
+    def hold_copy():
+        held=[]
+        route_pattern="**/projects/handoff"
+        p.route(route_pattern, lambda route:held.append(route), times=1)
+        with p.expect_request(route_pattern):
+            click("复制预览")
+        assert p.get_by_role("button",name="复制预览").is_disabled()
+        assert len(held)==1
+        return held[0]
+
+    delayed=hold_copy()
     preview.fill(prompt+"\n这一轮请先问我一个问题。")
-    click("复制指令")
+    delayed.continue_()
+    p.get_by_text("预览文字已编辑，请确认后重新复制。",exact=True).wait_for()
+    assert p.evaluate("window.testCopies")==[]
+    delayed=hold_copy()
+    click("关闭")
+    with p.expect_response("**/projects/handoff"):
+        delayed.continue_()
+    p.locator(".taskDialog").wait_for(state="detached")
+    click("从这题接续")
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    assert p.evaluate("window.testCopies")==[]
+    click("只复制定位指令")
+    p.locator(".taskDialog").wait_for(state="detached")
+    locator,=p.evaluate("window.testCopies.splice(0)")
+    assert all(text in locator for text in ("task_open","task_recall","task_add",'"entry_version":2'))
+    assert all(text not in locator for text in ("争取一等奖","先核对定理条件","进度正文哨兵","漏掉闭区间","题目 01",
+                                                 "限时口试","提示后完成"))
+    click("从这题接续")
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    preview.fill(prompt+"\n这一轮请先问我一个问题。")
+    click("复制预览")
     p.locator(".taskDialog").wait_for(state="detached")
     assert p.evaluate("window.testCopies")==[prompt+"\n这一轮请先问我一个问题。"]
     click("任务设置")
@@ -127,7 +160,7 @@ def run(p, folder, url, screenshot=None):
     include.click()
     p.get_by_text("已保留手动编辑。要调整附页，请关闭后重新预览。",exact=True).wait_for()
     assert include.is_checked() and preview.input_value()==selected+"\n保留手动修改。"
-    click("复制指令")
+    click("复制预览")
     p.locator(".taskDialog").wait_for(state="detached")
     assert p.evaluate("window.testCopies").pop()==selected+"\n保留手动修改。"
     click("从这段接续")
@@ -139,7 +172,7 @@ def run(p, folder, url, screenshot=None):
       const old=await api('/projects/read','POST',{task_id:ref.task_id,id:ref.entry_id});
       await api('/projects/entry','PATCH',{...old, valid_until:'2020-01-01',occurred_on:'2020-01-01'});
     }""",ref)
-    click("复制指令")
+    click("复制预览")
     p.get_by_text("无法核对任务或记录，请重新打开预览。",exact=True).wait_for()
     assert p.evaluate("window.testCopies.length")==2
     click("关闭")
@@ -180,7 +213,7 @@ def run(p, folder, url, screenshot=None):
     click("删除")
     p.get_by_text("我的任务",exact=True).wait_for()
     assert not errors,errors
-    print("PASS task editor, alias search, label options, stage, PDF page search, handoff with fresh edits, stale copy refusal, selected page and expiry, responsive layout, delete")
+    print("PASS task editor, alias search, label options, stage, PDF page search, handoff notice, locator-only, pending-copy edit/close, stale refusal, selected page and expiry, responsive layout, delete")
 
 
 if __name__=="__main__":

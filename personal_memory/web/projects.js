@@ -292,35 +292,39 @@ function taskPrompt(t,r=null){
   if(r)Object.assign(args,{entry_id:r.id,entry_version:r.version,part:r.part||undefined});
   const preview=options=>api('/projects/handoff','POST',{...args,...options});
   const unverified='无法核对任务或记录，请重新打开预览。';
-  let original,stamp,withPage=false,busy=false,stale=false;
+  let original,locator,stamp,withPage=false,busy=false,stale=false,revision=0;
+  input.oninput=()=>revision++;
   const page=node('input');page.type='checkbox';
   const option=node('label','','tHandoffPage');option.append(page,'附上当前页节选');option.hidden=true;
-  const copy=tButton('复制指令',async()=>{
-    const value=input.value;
+  const setActions=disabled=>{copy.disabled=locate.disabled=page.disabled=disabled};
+  const write=async value=>{
     if(busy||stale||!stamp)return;
     if(!value.trim()||value.length>input.maxLength){status.textContent='请编辑为 1 至 1,200 字符后再复制。';return}
-    busy=true;copy.disabled=page.disabled=true;
+    const before=revision;
+    busy=true;setActions(true);
     try{
-      await preview({stamp,include_page:withPage});
+      await preview({stamp});
     }catch{
       stale=true;
       status.textContent=unverified;
     }
     try{
       if(stale||!d.open)return;
-      if(value!==input.value){status.textContent='预览文字已编辑，请确认后重新复制。';return}
+      if(before!==revision){status.textContent='预览文字已编辑，请确认后重新复制。';return}
       await navigator.clipboard.writeText(value);
-      if(d.open){d.close();toast('已复制，可发给已授权的 AI')}
+      if(d.open){d.close();toast('已复制，请核对将要粘贴的文字')}
     }catch{
       status.textContent='剪贴板不可用，请检查浏览器剪贴板权限后重试。';
     }finally{
-      busy=false;copy.disabled=page.disabled=stale;
+      busy=false;setActions(stale);
     }
-  },'primary');
-  copy.disabled=true;
+  };
+  const copy=tButton('复制预览',()=>write(input.value),'primary');
+  const locate=tButton('只复制定位指令',()=>write(locator));
+  setActions(true);
   input.oncopy=input.oncut=e=>{
     e.preventDefault();
-    if(!stale)status.textContent='请用「复制指令」，复制前会核对记录。';
+    if(!stale)status.textContent='请使用下方复制按钮，复制前会核对记录。';
   };
   page.onchange=async()=>{
     if(input.value!==original){
@@ -329,7 +333,7 @@ function taskPrompt(t,r=null){
       return;
     }
     const include=page.checked;
-    busy=true;copy.disabled=page.disabled=true;
+    busy=true;setActions(true);
     try{
       const next=await preview({stamp,include_page:include});
       if(!d.open)return;
@@ -344,20 +348,21 @@ function taskPrompt(t,r=null){
       stale=true;page.checked=withPage;
       status.textContent=unverified;
     }finally{
-      busy=false;copy.disabled=page.disabled=stale;
+      busy=false;setActions(stale);
     }
   };
   d.append(tBox('taskFields',node('h2','在对话中接续任务'),node('p',t.readers.length?
     '请只发给已加载拾忆工具且获准访问此任务的 AI。':
-    '请先在任务设置中为相应 AI 连接授权，再发送指令。'),input,option,status,
-    tBox('taskLine',tButton('关闭',()=>d.close()),copy)));
+    '请先在任务设置中为相应 AI 连接授权，再发送指令。'),
+    node('p','预览含任务与作答信息，以及你选附的资料文字。粘贴后对方可见；撤销连接不能收回已发文字。只想发送任务和条目的定位，可选「只复制定位指令」。'),
+    input,option,status,tBox('taskLine',tButton('关闭',()=>d.close()),locate,copy)));
   document.body.append(d);d.onclose=()=>{document.body.append($('#toast'));d.remove()};d.showModal();
   preview({}).then(result=>{
     if(!d.open)return;
-    input.value=original=result.text;stamp=result.stamp;
+    input.value=original=result.text;locator=result.locator;stamp=result.stamp;
     option.hidden=!result.page_available;
     status.textContent='可编辑预览，再复制。';
-    input.disabled=copy.disabled=false;
+    input.disabled=false;setActions(false);
   }).catch(()=>{if(d.open)status.textContent=unverified});
 }
 async function renderProjects(){

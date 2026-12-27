@@ -310,11 +310,14 @@ def handoff_preview(lib,data,today):
     if focus:
         reference.update(entry_id=entry,entry_version=version,part=part)
     pointer=json.dumps(reference,ensure_ascii=False,separators=(",",":"))
-    lines=[
+    locator="\n".join((
         "请在本次对话调用拾忆 task_open，参数为 "+pointer+"。",
         "后续仅在本对话使用返回的 run_id。接续条目失效时请告诉我，别换成其他记录。",
-        "按实际作答选起点，讲解用 purpose=explain。我卡住或主动要旧例时，再传 stuck=true。"
-        "注明资料出处，不把你的解答算成我的独立成果或自动写入个人画像。",
+        "遇到具体问题先用 task_recall 查任务证据，讲解用 purpose=explain。我卡住或主动要旧例时，再传 stuck=true。",
+        "注明出处。只有我提供明确证据才用 task_add 更新任务；不要把你的解答算成我的独立成果或写入个人画像。",
+    ))
+    lines=[
+        locator,
         "任务："+handoff_clip(header["title"],80),
         "目标："+handoff_clip(header["goal"],160),
     ]
@@ -339,7 +342,8 @@ def handoff_preview(lib,data,today):
                              +handoff_clip(excerpt,260))
     if include_page and not page_available:
         raise Problem(400,"仅可附上选定资料的当前页节选。")
-    return dict(text=handoff_clip("\n".join(lines),HANDOFF_LIMIT),stamp=current,page_available=page_available)
+    return dict(text=handoff_clip("\n".join(lines),HANDOFF_LIMIT),locator=locator,
+                stamp=current,page_available=page_available)
 
 
 def open_task(lib,client,ident,entry_id=None,entry_version=None,part=None,offset=0):
