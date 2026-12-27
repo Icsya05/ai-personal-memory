@@ -138,7 +138,7 @@ function renderTasks(){
   input.oninput=()=>{taskQuery=input.value;results()}
   panel.append(input,tabs,list);results()
 }
-function buildTaskHandoff(state,taskId,entryId,day,includeRepeat=false){
+function buildTaskHandoff(state,taskId,entryId,day,includeRepeat=false,displayPage=null,includePage=false){
   const live=r=>r.occurred_on&&r.occurred_on<=day&&(!r.valid_until||r.valid_until>=day)&&r.review!=='archive'
   const task=state.rows.find(r=>r.id===taskId&&r.status)
   const rows=state.rows.filter(r=>r.task_id===taskId&&live(r))
@@ -165,7 +165,16 @@ function buildTaskHandoff(state,taskId,entryId,day,includeRepeat=false){
     entry.gap?.trim()&&'当时的卡点：'+compact(entry.gap,230),
     includeRepeat&&repeat&&'独立复测：'+repeat.occurred_on+' · '+condition+' · '+compact(repeat.title,100)
   ]
-  return {text:lines.filter(Boolean).join('\n'),stamp:state.stamp,taskId,entryId,
+  let text=lines.filter(Boolean).join('\n')
+  const pages=entry.kind==='material'?entry.body.split('\f'):[]
+  const pageAvailable=Number.isInteger(displayPage)&&Boolean(pages[displayPage]?.trim())
+  if(includePage){
+    if(!pageAvailable)throw Error('资料页已变化，请重新预览。')
+    const source=entry.source?.trim()?'出处：'+compact(entry.source,140)+'\n':''
+    const header='\n第 '+(displayPage+1)+' 页节选\n'+source
+    text+=header+compact(pages[displayPage],1200-text.length-header.length)
+  }
+  return {text,stamp:state.stamp,taskId,entryId,displayPage,pageAvailable,pageIndex:includePage?displayPage:null,
     progressId:progress?.id||'',repeatId:includeRepeat&&repeat?repeat.id:'',repeatAvailable:Boolean(repeat)}
 }
 function taskDetail(t,r,index){
@@ -185,7 +194,7 @@ function taskDetail(t,r,index){
   const actions=taskBox('line',taskButton('交给 AI',()=>{
     try{
       if(opened!==taskState.stamp)throw Error('任务记录已变化，请重新打开后预览。')
-      const initial=buildTaskHandoff(taskState,t.id,r.id,today())
+      const initial=buildTaskHandoff(taskState,t.id,r.id,today(),false,page)
       showAi(initial.text,initial)
     }catch(e){notify(e.message)}
   },'primary'))

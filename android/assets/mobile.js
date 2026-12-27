@@ -188,19 +188,28 @@ function showAi(context,task=null){
   el('question').value='';el('answer').textContent=''
   el('taskAiRepeat').hidden=!task?.repeatAvailable
   el('includeRepeat').checked=false
+  el('taskAiPage').hidden=!task?.pageAvailable
+  el('includePage').checked=false
   el('ai').showModal()
 }
 press('ask',()=>showAi(editing.topic+'\n'+editing.text))
-el('includeRepeat').onchange=()=>{
-  const box=el('includeRepeat'),previous=taskAiPreview
+function updateTaskPreview(){
+  const previous=taskAiPreview
   try{
     if(!previous||el('context').value!==previous.text)
-      throw Error('预览已编辑。需要切换复测时，请重新打开预览。')
+      throw Error('预览已编辑。需要切换附加内容时，请重新打开预览。')
     if(previous.stamp!==taskState.stamp)throw Error('任务记录已变化，请重新预览。')
-    taskAiPreview=buildTaskHandoff(taskState,previous.taskId,previous.entryId,today(),box.checked)
+    taskAiPreview=buildTaskHandoff(taskState,previous.taskId,previous.entryId,today(),
+      el('includeRepeat').checked,previous.displayPage,el('includePage').checked)
     el('context').value=taskAiPreview.text
-  }catch(e){box.checked=Boolean(previous?.repeatId);notify(e.message)}
+  }catch(e){
+    el('includeRepeat').checked=Boolean(previous?.repeatId)
+    el('includePage').checked=previous?.pageIndex!=null
+    notify(e.message)
+  }
 }
+el('includeRepeat').onchange=updateTaskPreview
+el('includePage').onchange=updateTaskPreview
 el('ai').onclose=()=>{taskAiPreview=null;el('key').value='';el('answer').textContent=''}
 el('provider').onchange=()=>{
   const p=el('provider').value;
@@ -210,11 +219,11 @@ el('provider').onchange=()=>{
 };
 function outgoing(){return el('context').value+'\n\n'+el('question').value}
 function handoffTask(action,params){
-  const {taskId,entryId,progressId,repeatId,stamp}=taskAiPreview
+  const {taskId,entryId,progressId,repeatId,pageIndex,stamp}=taskAiPreview
   const context=el('context').value,question=el('question').value
   if(!context.trim()||(context+(question?'\n\n'+question:'')).length>1200)
     throw Error('任务预览及问题合计最多 1200 字符。')
-  return run('taskHandoff',{...params,action,context,question,taskId,entryId,progressId,repeatId,stamp})
+  return run('taskHandoff',{...params,action,context,question,taskId,entryId,progressId,repeatId,pageIndex,stamp})
 }
 press('copyText',async()=>{
   if(!taskAiPreview){copy(outgoing());return}

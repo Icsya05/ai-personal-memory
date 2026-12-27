@@ -86,6 +86,13 @@ final class TaskStore {
         JSONObject header=handoffRow(rows,task);
         if(header==null||!header.has("status"))throw new IOException(changed);
         JSONObject entry=handoffEntry(rows,input.getString("entryId"),task,day,changed);
+        if(!input.isNull("pageIndex")){
+            if(!"material".equals(entry.optString("kind"))||!(input.opt("pageIndex") instanceof Integer))
+                throw new IOException(changed);
+            int page=input.getInt("pageIndex");
+            String[] pages=entry.optString("body").split("\f",-1);
+            if(page<0||page>=pages.length||pages[page].trim().isEmpty())throw new IOException(changed);
+        }
         String progress=input.optString("progressId"),repeat=input.optString("repeatId");
         if(!progress.isEmpty()&&!"progress".equals(handoffEntry(rows,progress,task,day,changed).optString("kind")))
             throw new IOException(changed);
@@ -94,13 +101,14 @@ final class TaskStore {
             if(!"attempt".equals(entry.optString("kind"))||!"attempt".equals(check.optString("kind"))||
                 !"独立完成".equals(check.optString("stage"))||!check.optString("gap").trim().isEmpty()||
                 check.getString("occurred_on").compareTo(entry.getString("occurred_on"))<=0||
-                entry.optString("ability").trim().isEmpty()||!handoffLabel(entry,"ability").equals(handoffLabel(check,"ability"))||
+                !handoffMode(entry).matches("(?:(?:明确)?(?:限时|不限时) *)?(?:口述(?:作答)?|口试|书面(?:作答)?|笔试)")||
+                !handoffMode(entry).equals(handoffMode(check))||
                 entry.optString("knowledge").trim().isEmpty()||!entry.optString("knowledge").trim().equals(check.optString("knowledge").trim()))
                 throw new IOException(changed);
         }
     }
-    private static String handoffLabel(JSONObject row,String name){
-        return row.optString(name).trim().replaceAll("\\s+"," ");
+    private static String handoffMode(JSONObject row){
+        return row.optString("ability").replaceAll("[\\s\\p{Zs}\\u2028\\u2029\\uFEFF]+"," ").trim();
     }
     private static JSONObject handoffRow(JSONArray rows,String id){
         for(int i=0;i<rows.length();i++){
