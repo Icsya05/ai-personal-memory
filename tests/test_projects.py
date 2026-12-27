@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 from personal_memory.workspace import Library, OWNER
 from personal_memory.store import Problem
 from personal_memory import projects
@@ -75,6 +77,62 @@ class Projects(unittest.TestCase):
         self.assertFalse(self.find("查找错误原因")["materials"])
         self.add(self.a,"material",title="教材",source="第三章",body="C# 基础")
         self.assertFalse(self.find("C++")["materials"])
+
+    def test_handoff_revalidates_boundary_scope_and_same_version_snapshot(self):
+        today=date.today()
+        item=self.call("POST","/entry",task_id=self.a,kind="material",occurred_on=today.isoformat(),
+                       valid_until=today.isoformat(),title="讲义",body="第一页哨兵\f"+"第二页🙂"*180,
+                       source="原书🙂"*160)
+        request=dict(task_id=self.a,task_version=1,entry_id=item["id"],entry_version=1,part="2.1")
+        preview=self.call("POST","/handoff",**request)
+        self.assertTrue(preview["page_available"])
+        self.assertNotIn("第二页",preview["text"])
+        checked=self.call("POST","/handoff",**request,stamp=preview["stamp"],include_page=True)
+        self.assertIn("第 2 页节选 · 出处：原书",checked["text"])
+        self.assertIn("第二页🙂",checked["text"])
+        self.assertNotIn("第一页哨兵",checked["text"])
+        self.assertLessEqual(len(checked["text"].encode("utf-16-le"))//2,1200)
+
+        def rejected(**overrides):
+            with self.assertRaisesRegex(Problem,"重新打开预览"):
+                self.call("POST","/handoff",**dict(request,stamp=preview["stamp"],**overrides))
+
+        rejected(task_id=self.b)
+        rejected(part="1.1")
+        rejected(part="99.1")
+        class Tomorrow(date):
+            @classmethod
+            def today(cls):
+                return today+timedelta(days=1)
+        with patch.object(projects,"date",Tomorrow):
+            rejected()
+        with self.lib.connection(write=True) as db:
+            db.execute("UPDATE project_entries SET body=? WHERE id=?",("第一页哨兵\f同版同步改变",item["id"]))
+        rejected()
+        self.call("DELETE","/entry",task_id=self.a,id=item["id"],version=1)
+        rejected()
+
+    def test_handoff_progress_and_attempt_condition(self):
+        self.call("PATCH","",id=self.a,title="🙂"*100,goal="🙂"*1000,version=1,readers=self.access)
+        self.add(self.a,"progress",title="原计划",body="进度正文哨兵",next_step="下一步"+"🙂"*150)
+        item=self.add(self.a,"attempt",title="练习"+"🙂"*171,body="题目正文哨兵",
+                      approach="完整做法哨兵",method="旧方法哨兵",gap="缺一步"+"🙂"*500,
+                      ability="识别前提",stage="看过答案")
+        request=dict(task_id=self.a,task_version=2,entry_id=item["id"],entry_version=1)
+        preview=self.call("POST","/handoff",**request)
+        for label in ("task_open","下一步","当时作答：看过答案","当时卡点：缺一步","根据我的新作答"):
+            self.assertIn(label,preview["text"])
+        for hidden in ("哨兵","识别前提","独立完成"):
+            self.assertNotIn(hidden,preview["text"])
+        self.assertLessEqual(len(preview["text"].encode("utf-16-le"))//2,1200)
+        self.add(self.a,"progress",title="新计划",body="改进度",next_step="换一个起点")
+        with self.assertRaisesRegex(Problem,"重新打开预览"):
+            self.call("POST","/handoff",**request,stamp=preview["stamp"])
+        updated=self.call("POST","/handoff",**request)
+        self.assertIn("换一个起点",updated["text"])
+        self.call("PATCH","",id=self.a,title="任务已改",goal="改目标",version=2,readers=[])
+        with self.assertRaisesRegex(Problem,"重新打开预览"):
+            self.call("POST","/handoff",**request,stamp=updated["stamp"])
 
     def test_resume_page_rechecks_version_access_and_part(self):
         item=self.add(self.a,"material",title="讲义",body="封面"+"\f"+"甲"*790+"本节重点",source="原书")
