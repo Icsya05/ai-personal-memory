@@ -537,6 +537,7 @@ final class Engine {
         byte[] bytes=data.getBytes(StandardCharsets.UTF_8);
         OutputStream out=s.getOutputStream();
         out.write(("HTTP/1.1 "+status+(status==200?" OK":" Status")+"\r\nContent-Type: application/json\r\nContent-Length: "+bytes.length+
+                   (status==405?"\r\nAllow: POST":"")+
                    "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
         out.write(bytes);out.flush();
     }
@@ -545,13 +546,13 @@ final class Engine {
             s.setSoTimeout(8000);
             InputStream input=new BufferedInputStream(s.getInputStream());
             String request=line(input);
-            if(!request.startsWith("POST /mcp HTTP/1.")){reply(s,405,"");return;}
             Map<String,String> headers=new HashMap<>();
             for(int i=0;i<64;i++){
                 String v=line(input);if(v.isEmpty())break;
                 int k=v.indexOf(':');if(k<=0)return;
                 headers.put(v.substring(0,k).toLowerCase(Locale.ROOT),v.substring(k+1).trim());
             }
+            if(!request.startsWith("POST /mcp HTTP/1.")){reply(s,405,"");return;}
             if(!key.equals(token)||headers.containsKey("origin")||!("Bearer "+key).equals(headers.get("authorization"))){
                 reply(s,401,"");return;
             }

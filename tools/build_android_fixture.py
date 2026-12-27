@@ -1,0 +1,59 @@
+"""Build an independently signed Android test APK that cannot replace the normal app."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = "app.shiyi.memory.mcpfixture"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("platform", "build-tools", "zxing", "out"):
+        parser.add_argument("--" + name, type=lambda value: Path(value).resolve(), required=True)
+    args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="shiyi-fixture-apk-") as directory:
+        work = Path(directory)
+        android = work / "android"
+        shutil.copytree(ROOT / "android", android)
+        shutil.copyfile(android / "LocalAcceptance.java", android / "src/app/shiyi/memory/LocalAcceptance.java")
+        manifest = android / "AndroidManifest.xml"
+        contents = manifest.read_text(encoding="utf-8")
+        assert 'package="app.shiyi.memory"' in contents
+        contents = contents.replace('package="app.shiyi.memory"', f'package="{FIXTURE}"', 1)
+        for activity in ("MainActivity", "ScanActivity"):
+            contents = contents.replace(f'android:name=".{activity}"',
+                                        f'android:name="app.shiyi.memory.{activity}"')
+        contents = contents.replace('android:label="拾忆"', 'android:label="拾忆（合成验收）"')
+        contents = contents.replace("</manifest>",
+            '  <instrumentation android:name="app.shiyi.memory.LocalAcceptance" '
+            f'android:targetPackage="{FIXTURE}"/>\n</manifest>')
+        manifest.write_text(contents, encoding="utf-8")
+        tools = work / "tools"
+        tools.mkdir()
+        shutil.copyfile(ROOT / "tools/build_android.py", tools / "build_android.py")
+        web = work / "personal_memory/web"
+        web.mkdir(parents=True)
+        for name in ("cloud.js", "cloud.css", "methods.json", "transfer.json"):
+            shutil.copyfile(ROOT / "personal_memory/web" / name, web / name)
+        env = {**os.environ, "SHIYI_STORE_PASSWORD": secrets.token_urlsafe(24)}
+        keystore = work / "fixture.p12"
+        subprocess.run(["keytool", "-genkeypair", "-storetype", "PKCS12", "-keystore", str(keystore),
+                        "-storepass:env", "SHIYI_STORE_PASSWORD", "-alias", "android-fixture",
+                        "-keyalg", "RSA", "-keysize", "2048", "-validity", "30",
+                        "-dname", "CN=Shiyi Synthetic Test"], env=env, check=True)
+        subprocess.run([sys.executable, "-X", "utf8", str(tools / "build_android.py"),
+                        "--platform", str(args.platform), "--build-tools", str(args.build_tools),
+                        "--zxing", str(args.zxing), "--keystore", str(keystore), "--out", str(args.out)],
+                       env=env, check=True)
+
+
+if __name__ == "__main__":
+    main()
