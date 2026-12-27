@@ -8,6 +8,7 @@ import android.view.*;
 import android.webkit.*;
 import android.widget.Toast;
 import java.io.*;
+import java.time.LocalDate;
 import java.util.concurrent.*;
 import org.json.*;
 
@@ -69,6 +70,7 @@ public class MainActivity extends Activity {
         return cloudStore.exists()?new JSONObject(new String(cloudStore.read(),"UTF-8")):new JSONObject();
     }
     private JSONObject dispatch(String op,JSONObject in)throws Exception{
+        if(op.equals("taskHandoff"))return taskHandoff(in);
         if(op.equals("cloudSession")){
             JSONObject old=account();
             if(!in.has("binding"))return old;
@@ -88,6 +90,43 @@ public class MainActivity extends Activity {
         if(op.equals("cloudTaskcommit")||op.equals("cloudTasks")||op.equals("cloudTaskstamp")||op.equals("taskSave")||op.equals("taskRemove"))
             return tasks.run(op,in);
         return engine.run(op,in);
+    }
+    private JSONObject taskHandoff(JSONObject in)throws Exception{
+        String action=in.getString("action"),context=in.getString("context"),question=in.optString("question");
+        String value=context+(question.isEmpty()?"":"\\n\\n"+question);
+        if(context.trim().isEmpty()||value.length()>1200)throw new IOException("任务预览及问题合计最多 1200 字符。");
+        if("ask".equals(action)){
+            if(!"gpt".equals(in.optString("provider"))&&!"deep".equals(in.optString("provider")))
+                throw new IOException("请选择模型服务。");
+            tasks.checkHandoff(in,LocalDate.now());
+            return Engine.ask(in);
+        }
+        if(!"copy".equals(action)&&!"share".equals(action))throw new IOException("无效的接续操作。");
+        FutureTask<JSONObject> send=new FutureTask<>(()->{
+            if(isFinishing()||isDestroyed())throw new IOException("页面已关闭，请重新预览。");
+            synchronized(tasks){
+                tasks.checkHandoff(in,LocalDate.now());
+                if("copy".equals(action))copyText(value);else shareText(value);
+            }
+            return Engine.obj("ok",true);
+        });
+        runOnUiThread(send);
+        try{return send.get();}
+        catch(ExecutionException e){
+            if(e.getCause() instanceof IOException)throw (IOException)e.getCause();
+            throw e;
+        }
+    }
+    private void shareText(String value){
+        Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,value);
+        startActivity(Intent.createChooser(send,"选择 ChatGPT 或其他应用"));
+    }
+    private void copyText(String value){
+        ClipData clip=ClipData.newPlainText("拾忆",value);
+        android.os.PersistableBundle extras=new android.os.PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+        clip.getDescription().setExtras(extras);
+        ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);
     }
     public final class Bridge {
         private StringBuilder incoming;
@@ -140,21 +179,8 @@ public class MainActivity extends Activity {
                 catch(Exception e){failure(e);}
             });
         }
-        @JavascriptInterface public void share(String value){
-            runOnUiThread(()->{
-                Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,value);
-                startActivity(Intent.createChooser(send,"选择 ChatGPT 或其他应用"));
-            });
-        }
-        @JavascriptInterface public void copy(String value){
-            runOnUiThread(()->{
-                ClipData clip=ClipData.newPlainText("拾忆",value);
-                android.os.PersistableBundle extras=new android.os.PersistableBundle();
-                extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
-                clip.getDescription().setExtras(extras);
-                ((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);
-            });
-        }
+        @JavascriptInterface public void share(String value){runOnUiThread(()->shareText(value));}
+        @JavascriptInterface public void copy(String value){runOnUiThread(()->copyText(value));}
         @JavascriptInterface public void scan(){
             runOnUiThread(()->{
                 if(checkSelfPermission(android.Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)openScanner();

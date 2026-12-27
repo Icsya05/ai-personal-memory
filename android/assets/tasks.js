@@ -89,16 +89,16 @@ function renderTasks(){
   const goals=rows.filter(r=>r.kind==='milestone'&&r.milestone_state!=='done'&&r.occurred_on<=today())
     .sort((a,b)=>Number(b.milestone_state==='active')-Number(a.milestone_state==='active')||
         (a.due_on||'z').localeCompare(b.due_on||'z')).slice(0,2)
-  for(const m of goals)point.append(taskButton(taskMetadata(m)+'　'+m.title,()=>taskDetail(t,m,progress,-1),'taskJump'))
+  for(const m of goals)point.append(taskButton(taskMetadata(m)+'　'+m.title,()=>taskDetail(t,m,-1),'taskJump'))
   const changes=taskTrends(rows)
   if(changes.length){
     const panelChanges=node('details','','taskChanges')
     panelChanges.append(node('summary','能力变化 · '+changes.length+' 组近期记录'),node('small','按相同知识点和能力标签对照'))
     for(const {last,win,days,stale} of changes){
       panelChanges.append(node('strong',[last.knowledge,last.ability].filter(Boolean).join(' · ')),
-        taskButton(last.occurred_on+'　'+(last.gap||last.stage).slice(0,80),()=>taskDetail(t,last,progress,-1),'taskJump'))
+        taskButton(last.occurred_on+'　'+(last.gap||last.stage).slice(0,80),()=>taskDetail(t,last,-1),'taskJump'))
       if(win)panelChanges.append(taskButton(win.occurred_on+'　独立完成 '+days+' 天'+(stale?' · 已超过 90 天':''),
-        ()=>taskDetail(t,win,progress,-1),'taskJump'))
+        ()=>taskDetail(t,win,-1),'taskJump'))
       else panelChanges.append(node('small','卡点待复查'))
     }
     panel.append(panelChanges)
@@ -122,7 +122,7 @@ function renderTasks(){
       while(offset<limit){
         const r=found[offset++],index=term?r.body.toLowerCase().indexOf(term):-1
         const start=Math.max(0,index-36)
-        const card=taskButton('',()=>taskDetail(t,r,progress,index),'row')
+        const card=taskButton('',()=>taskDetail(t,r,index),'row')
         const badge=r.review==='archive'?'已归档':r.review==='resolved'?'已解决':r.stage||taskNames[r.kind]
         card.append(node('strong',r.title),node('p',(start?'…':'')+r.body.slice(start,start+130)),
           node('span',badge),node('time',r.occurred_on))
@@ -138,7 +138,37 @@ function renderTasks(){
   input.oninput=()=>{taskQuery=input.value;results()}
   panel.append(input,tabs,list);results()
 }
-function taskDetail(t,r,progress,index){
+function buildTaskHandoff(state,taskId,entryId,day,includeRepeat=false){
+  const live=r=>r.occurred_on&&r.occurred_on<=day&&(!r.valid_until||r.valid_until>=day)&&r.review!=='archive'
+  const task=state.rows.find(r=>r.id===taskId&&r.status)
+  const rows=state.rows.filter(r=>r.task_id===taskId&&live(r))
+  const entry=rows.find(r=>r.id===entryId)
+  if(!task||!entry)throw Error('任务记录已变化或过期，请重新预览。')
+  const compact=(value,max)=>String(value||'').trim().slice(0,max).replace(/[\uD800-\uDBFF]$/,'')
+  const mode=r=>{
+    const value=(r.ability||'').trim().replace(/\s+/g,' ')
+    return /^(?:(?:明确)?(?:限时|不限时)\s*)?(?:口述(?:作答)?|口试|书面(?:作答)?|笔试)$/.test(value)?value:''
+  }
+  const order=(a,b)=>b.occurred_on.localeCompare(a.occurred_on)||b.id.localeCompare(a.id)
+  const progress=rows.filter(r=>r.kind==='progress'&&r.next_step?.trim()).sort(order)[0]
+  const condition=entry.kind==='attempt'?mode(entry):''
+  const knowledge=(entry.knowledge||'').trim()
+  const repeat=condition&&knowledge&&rows.filter(r=>r.kind==='attempt'&&r.stage==='独立完成'&&
+    !r.gap?.trim()&&r.occurred_on>entry.occurred_on&&mode(r)===condition&&r.knowledge?.trim()===knowledge).sort(order)[0]
+  const lines=[
+    '任务：'+compact(task.title,100),
+    '目标：'+compact(task.goal,210),
+    progress&&'下次起点：'+compact(progress.next_step,180),
+    taskNames[entry.kind]+'：'+compact(entry.title,180)+' · '+entry.occurred_on,
+    entry.kind==='attempt'&&'作答条件：'+(condition||'未记录明确方式'),
+    taskKinds.includes(entry.stage)&&'作答阶段：'+entry.stage,
+    entry.gap?.trim()&&'当时的卡点：'+compact(entry.gap,230),
+    includeRepeat&&repeat&&'独立复测：'+repeat.occurred_on+' · '+condition+' · '+compact(repeat.title,100)
+  ]
+  return {text:lines.filter(Boolean).join('\n'),stamp:state.stamp,taskId,entryId,
+    progressId:progress?.id||'',repeatId:includeRepeat&&repeat?repeat.id:'',repeatAvailable:Boolean(repeat)}
+}
+function taskDetail(t,r,index){
   const box=el('taskDetail'),opened=taskState.stamp;clear(box)
   const header=taskBox('line',node('h2',r.title),taskButton('关闭',()=>box.close()))
   const body=node('pre'),pageLabel=node('small')
@@ -152,17 +182,12 @@ function taskDetail(t,r,progress,index){
     body.textContent=pages[page]||'本页无可提取文字'
   }
   show()
-  const context=()=>{
-    const cue=progress?.next_step?'\n下次起点：'+progress.next_step:''
-    const position=r.kind==='material'?' · 第 '+(page+1)+' 页':''
-    const start=index>=0&&r.body.slice(0,index).split('\f').length-1===page?Math.max(0,index-r.body.lastIndexOf('\f',index)-1-260):0
-    return ['任务：'+t.title,t.target_on&&'目标日期：'+t.target_on,'目标：'+t.goal.slice(0,240)+cue,taskNames[r.kind]+'：'+r.title+position,
-      (start?'…':'')+pages[page].slice(start,start+1100)+(pages[page].length>start+1100?'…':''),
-      taskMetadata(r),r.source&&'出处：'+r.source.slice(0,160),r.stage&&'完成情况：'+r.stage,r.approach&&'我的做法：'+r.approach.slice(0,200),
-      r.gap&&'当时的困难：'+r.gap.slice(0,200)].filter(Boolean).join('\n')
-  }
   const actions=taskBox('line',taskButton('交给 AI',()=>{
-    el('context').value=context();el('question').value='';el('answer').textContent='';el('ai').showModal()
+    try{
+      if(opened!==taskState.stamp)throw Error('任务记录已变化，请重新打开后预览。')
+      const initial=buildTaskHandoff(taskState,t.id,r.id,today())
+      showAi(initial.text,initial)
+    }catch(e){notify(e.message)}
   },'primary'))
   if(r.valid_until&&r.valid_until<today())actions.replaceChildren(node('small','已过期 · 不交给 AI'))
   if(t.status==='active')actions.append(taskButton('编辑',()=>{box.close();if(opened!==taskState.stamp)return notify('记录已同步，请重新打开后编辑');taskEditor(r.kind,r)}))
