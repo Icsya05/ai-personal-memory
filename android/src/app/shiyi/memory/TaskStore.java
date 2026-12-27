@@ -3,6 +3,8 @@ package app.shiyi.memory;
 import java.io.IOException;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import org.json.*;
 
 /** The local edit and cloud commit both compare the stamp before replacing a file. */
@@ -74,6 +76,57 @@ final class TaskStore {
         JSONArray rows=current.getJSONArray("rows");
         for(int i=0;i<preview.rows.length();i++)rows.put(preview.rows.getJSONObject(i));
         write(current);
+    }
+    synchronized void checkHandoff(JSONObject input,LocalDate day)throws Exception{
+        JSONObject current=read();
+        String task=input.getString("taskId");
+        String changed="任务记录已变化或过期，请重新打开后预览。";
+        if(!current.getString("stamp").equals(input.getString("stamp")))throw new IOException(changed);
+        JSONArray rows=current.getJSONArray("rows");
+        JSONObject header=handoffRow(rows,task);
+        if(header==null||!header.has("status"))throw new IOException(changed);
+        JSONObject entry=handoffEntry(rows,input.getString("entryId"),task,day,changed);
+        if(!input.isNull("pageIndex")){
+            if(!"material".equals(entry.optString("kind"))||!(input.opt("pageIndex") instanceof Integer))
+                throw new IOException(changed);
+            int page=input.getInt("pageIndex");
+            String[] pages=entry.optString("body").split("\f",-1);
+            if(page<0||page>=pages.length||pages[page].trim().isEmpty())throw new IOException(changed);
+        }
+        String progress=input.optString("progressId"),repeat=input.optString("repeatId");
+        if(!progress.isEmpty()&&!"progress".equals(handoffEntry(rows,progress,task,day,changed).optString("kind")))
+            throw new IOException(changed);
+        if(!repeat.isEmpty()){
+            JSONObject check=handoffEntry(rows,repeat,task,day,changed);
+            if(!"attempt".equals(entry.optString("kind"))||!"attempt".equals(check.optString("kind"))||
+                !"独立完成".equals(check.optString("stage"))||!check.optString("gap").trim().isEmpty()||
+                check.getString("occurred_on").compareTo(entry.getString("occurred_on"))<=0||
+                !handoffMode(entry).matches("(?:(?:明确)?(?:限时|不限时) *)?(?:口述(?:作答)?|口试|书面(?:作答)?|笔试)")||
+                !handoffMode(entry).equals(handoffMode(check))||
+                entry.optString("knowledge").trim().isEmpty()||!entry.optString("knowledge").trim().equals(check.optString("knowledge").trim()))
+                throw new IOException(changed);
+        }
+    }
+    private static String handoffMode(JSONObject row){
+        return row.optString("ability").replaceAll("[\\s\\p{Zs}\\u2028\\u2029\\uFEFF]+"," ").trim();
+    }
+    private static JSONObject handoffRow(JSONArray rows,String id){
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row!=null&&id.equals(row.optString("id")))return row;
+        }
+        return null;
+    }
+    private static JSONObject handoffEntry(JSONArray rows,String id,String task,LocalDate day,String changed)throws IOException{
+        JSONObject row=handoffRow(rows,id);
+        if(row==null||!task.equals(row.optString("task_id"))||"archive".equals(row.optString("review")))
+            throw new IOException(changed);
+        try{
+            String expires=row.optString("valid_until");
+            if(LocalDate.parse(row.optString("occurred_on")).isAfter(day)||
+                (!expires.isEmpty()&&LocalDate.parse(expires).isBefore(day)))throw new IOException(changed);
+        }catch(DateTimeParseException error){throw new IOException(changed);}
+        return row;
     }
     synchronized JSONObject run(String op,JSONObject in)throws Exception{
         JSONObject current=read();

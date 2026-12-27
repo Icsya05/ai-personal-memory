@@ -252,6 +252,8 @@
 <div class="line"><button id="delete" class="danger">删除</button><button id="ask">交给 AI</button><button id="save" class="primary">保存</button></div></dialog>
 <dialog id="ai"><div class="line"><h2>交给 AI</h2><button class="close">关闭</button></div>
 <label>即将发送的内容<textarea id="context" rows="4"></textarea></label>
+<label id="taskAiPage" hidden><input id="includePage" type="checkbox">附上当前页节选（可能含答案）</label>
+<label id="taskAiRepeat" hidden><input id="includeRepeat" type="checkbox">附上一条较新的同条件独立复测</label>
 <label>你的问题<textarea id="question" rows="2"></textarea></label>
 <select id="provider"><option value="share">分享给 ChatGPT 或其他应用</option><option value="gpt">OpenAI · GPT API</option><option value="deep">DeepSeek API</option></select>
 <div id="credentials" hidden><label>模型名称<input id="model"></label><label>本次 API 密钥<input id="key" type="password" autocomplete="off"></label><p>将联网发送到所选模型服务商，可能产生独立的 API 费用。</p></div>
