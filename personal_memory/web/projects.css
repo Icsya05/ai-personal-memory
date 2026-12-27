@@ -41,7 +41,8 @@
 .taskNames label{margin:12px 0 6px}.taskNames small{display:block;line-height:1.6}
 .taskFields select[size]{height:175px}
 .taskFields option{padding:4px}
-.taskFields textarea[name=body],.taskFields textarea[readonly]{height:176px}
+.taskFields textarea[name=body],.taskFields textarea[name=handoff]{height:176px}
+.taskFields .tHandoffPage{display:flex;align-items:center}
 .tShares label{display:flex;align-items:center}
 .taskDialog .tDanger{color:#b14a4a}
 .tFilters{flex-basis:100%;gap:7px}

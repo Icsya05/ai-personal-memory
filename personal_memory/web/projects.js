@@ -282,21 +282,83 @@ function taskHighlights(result){
 function taskPrompt(t,r=null){
   const d=node('dialog','','taskDialog');
   const input=node('textarea');
-  const args={task_id:t.id};
+  input.name='handoff';
+  input.setAttribute('aria-label','接续指令预览');
+  input.maxLength=1200;
+  input.disabled=true;
+  const status=node('small','正在生成预览…','tResumeTarget');
+  status.setAttribute('role','status');
+  const args={task_id:t.id,task_version:t.version};
   if(r)Object.assign(args,{entry_id:r.id,entry_version:r.version,part:r.part||undefined});
-  const focus=r?'请从 focus 指向的'+(r.kind==='attempt'?'这道题和当时的卡点':'这份资料的指定段落，必要时调用 task_read 核对原文')+'继续。如果条目失效，请告诉我，别换成其他记录。':'';
-  input.value='请在本次对话调用拾忆 task_open，参数为 '+JSON.stringify(args)+'。'+focus+'后续只在本对话沿用返回的 run_id。先看目标、上次进度和我的实际尝试，具体问题用 task_recall 先看任务证据，再结合 supplement 里的普通记忆，讲解用 purpose=explain，按实际基础选起点、按目标定深度。等我卡住或主动要旧例时再传 stuck=true。引用材料注明来源。只有明确证据才用 task_add 更新任务。不要把你的解答算成我的独立成果，也不要将任务内容自动写进个人画像。';
-  input.readOnly=true;
+  const preview=options=>api('/projects/handoff','POST',{...args,...options});
+  const unverified='无法核对任务或记录，请重新打开预览。';
+  let original,stamp,withPage=false,busy=false,stale=false;
+  const page=node('input');page.type='checkbox';
+  const option=node('label','','tHandoffPage');option.append(page,'附上当前页节选');option.hidden=true;
   const copy=tButton('复制指令',async()=>{
-    try{await navigator.clipboard.writeText(input.value);d.close();toast('已复制，可发给已授权的 AI')}
-    catch{input.select();toast('请按 Ctrl C 复制')}
+    const value=input.value;
+    if(busy||stale||!stamp)return;
+    if(!value.trim()||value.length>input.maxLength){status.textContent='请编辑为 1 至 1,200 字符后再复制。';return}
+    busy=true;copy.disabled=page.disabled=true;
+    try{
+      await preview({stamp,include_page:withPage});
+    }catch{
+      stale=true;
+      status.textContent=unverified;
+    }
+    try{
+      if(stale||!d.open)return;
+      if(value!==input.value){status.textContent='预览文字已编辑，请确认后重新复制。';return}
+      await navigator.clipboard.writeText(value);
+      if(d.open){d.close();toast('已复制，可发给已授权的 AI')}
+    }catch{
+      status.textContent='剪贴板不可用，请检查浏览器剪贴板权限后重试。';
+    }finally{
+      busy=false;copy.disabled=page.disabled=stale;
+    }
   },'primary');
-  const target=r?node('strong',r.title+(r.part?' · 第 '+r.part.split('.')[0]+' 页 · 段 '+r.part.split('.')[1]:''),'tResumeTarget'):node('strong',t.title,'tResumeTarget');
-  d.append(tBox('taskFields',node('h2','在对话中接续任务'),target,node('p',t.readers.length?
-    '把这段话发给已授权且已加载新版拾忆工具的 AI。每个新对话发一次，切换任务时重新打开。':
-    '请先在任务设置中勾选允许访问的 AI 连接，再将以下指令发到对应的对话。'),input,
+  copy.disabled=true;
+  input.oncopy=input.oncut=e=>{
+    e.preventDefault();
+    if(!stale)status.textContent='请用「复制指令」，复制前会核对记录。';
+  };
+  page.onchange=async()=>{
+    if(input.value!==original){
+      page.checked=withPage;
+      status.textContent='已保留手动编辑。要调整附页，请关闭后重新预览。';
+      return;
+    }
+    const include=page.checked;
+    busy=true;copy.disabled=page.disabled=true;
+    try{
+      const next=await preview({stamp,include_page:include});
+      if(!d.open)return;
+      if(input.value!==original){
+        page.checked=withPage;
+        status.textContent='已保留手动编辑。要调整附页，请关闭后重新预览。';
+        return;
+      }
+      withPage=include;input.value=original=next.text;
+      status.textContent=include?'请检查即将复制的页码、节选与出处。':'可编辑预览，再复制。';
+    }catch{
+      stale=true;page.checked=withPage;
+      status.textContent=unverified;
+    }finally{
+      busy=false;copy.disabled=page.disabled=stale;
+    }
+  };
+  d.append(tBox('taskFields',node('h2','在对话中接续任务'),node('p',t.readers.length?
+    '请只发给已加载拾忆工具且获准访问此任务的 AI。':
+    '请先在任务设置中为相应 AI 连接授权，再发送指令。'),input,option,status,
     tBox('taskLine',tButton('关闭',()=>d.close()),copy)));
   document.body.append(d);d.onclose=()=>{document.body.append($('#toast'));d.remove()};d.showModal();
+  preview({}).then(result=>{
+    if(!d.open)return;
+    input.value=original=result.text;stamp=result.stamp;
+    option.hidden=!result.page_available;
+    status.textContent='可编辑预览，再复制。';
+    input.disabled=copy.disabled=false;
+  }).catch(()=>{if(d.open)status.textContent=unverified});
 }
 async function renderProjects(){
   const turn=++taskTurn,tasks=data.projects||[];

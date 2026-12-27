@@ -1,18 +1,26 @@
 """Headless task workspace checks. No real profile or existing database."""
-import sys
+import argparse
+import json
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import sync_playwright
 from personal_memory.workspace import serve
+from tools.check_windows import process
 
 
-def run(p, folder, url):
+def run(p, folder, url, screenshot=None):
     errors=[]
     p.on("pageerror",lambda e: errors.append(str(e)))
     p.on("dialog",lambda d:d.accept())
     p.set_default_timeout(4500)
+    p.add_init_script("""(() => {
+      window.testCopies = [];
+      Object.defineProperty(navigator, 'clipboard', {value: {
+        writeText: async text => window.testCopies.push(text),
+      }});
+    })()""")
     p.goto(url)
     def click(label):
         p.get_by_role("button",name=label,exact=True).first.click()
@@ -26,23 +34,46 @@ def run(p, folder, url):
     click("＋ 记录进度")
     fill("title","第一轮 · 函数与极限")
     fill("body","完成连续性基础，下一次复习定理条件。")
+    fill("next_step","先核对定理条件")
     click("保存")
     click("记一次尝试")
     fill("title","题目 01 · 中值定理")
     fill("body","尝试套用定理，提示后检查了端点。")
     fill("approach","先求导再比较端点")
     fill("gap","漏掉闭区间上的连续性")
-    for key,value in dict(knowledge="中值定理",ability="识别前提",method="构造辅助函数",family="端点相等").items():
+    for key,value in dict(knowledge="中值定理",ability="限时口试",method="构造辅助函数",family="端点相等").items():
         fill(key,value)
     p.locator('.taskDialog select[name=stage]').select_option("提示后完成")
     click("保存")
     p.locator(".taskRow .tGap").wait_for()
     click("从这题接续")
-    prompt=p.locator(".taskDialog textarea").input_value()
+    preview=p.get_by_role("textbox",name="接续指令预览")
+    preview.wait_for()
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    prompt=preview.input_value()
     assert '"entry_id":' in prompt and '"entry_version":1' in prompt
-    assert "中值定理" not in prompt and "漏掉" not in prompt
+    assert all(text in prompt for text in ("题目 01 · 中值定理","提示后完成 · 限时口试",
+                                            "漏掉闭区间上的连续性","先核对定理条件"))
+    assert all(text not in prompt for text in ("尝试套用定理","先求导再比较端点","构造辅助函数"))
+    assert p.evaluate("document.querySelector('.taskDialog textarea').dispatchEvent(new Event('copy', {cancelable:true}))") is False
+    ref=json.loads(prompt.split("参数为 ",1)[1].split("。",1)[0])
+    p.evaluate("""async ref => {
+      const old=await api('/projects/read','POST',{task_id:ref.task_id,id:ref.entry_id});
+      await api('/projects/entry','PATCH',{...old, body:old.body+'。修订'});
+    }""",ref)
+    click("复制指令")
+    p.get_by_text("无法核对任务或记录，请重新打开预览。",exact=True).wait_for()
+    assert p.evaluate("window.testCopies.length")==0,"已修改条目仍能从旧预览复制"
     click("关闭")
     p.locator(".taskDialog").wait_for(state="detached")
+    click("刷新")
+    click("从这题接续")
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    prompt=preview.input_value()
+    preview.fill(prompt+"\n这一轮请先问我一个问题。")
+    click("复制指令")
+    p.locator(".taskDialog").wait_for(state="detached")
+    assert p.evaluate("window.testCopies")==[prompt+"\n这一轮请先问我一个问题。"]
     click("任务设置")
     click_names=p.get_by_text("任务内的同义标签 · 可选",exact=True)
     click_names.click()
@@ -59,7 +90,7 @@ def run(p, folder, url):
     click("清除")
     click("方法 · 构造辅助函数")
     p.locator(".tFilters").get_by_text("方法 · 构造辅助函数",exact=False).wait_for()
-    click("能力 · 识别前提")
+    click("能力 · 限时口试")
     p.locator(".tFilters button").nth(1).wait_for()
     click("清除")
     pdf=folder/"lecture.pdf"
@@ -73,6 +104,7 @@ def run(p, folder, url):
     assert "Continuity" in p.locator('.taskDialog [name=body]').input_value()
     fill("title","参考讲义")
     fill("edition","第三版")
+    fill("source","合成讲义原书")
     fill("valid_until","2099-12-31")
     click("保存")
     p.locator(".tText").filter(has_text="参考讲义").wait_for()
@@ -81,13 +113,45 @@ def run(p, folder, url):
     q.press("Enter")
     p.get_by_text("第 2 页 · 段 1").wait_for()
     click("从这段接续")
-    prompt=p.locator(".taskDialog textarea").input_value()
-    assert '"part":"2.1"' in prompt and "Continuity" not in prompt
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    prompt=preview.input_value()
+    assert '"part":"2.1"' in prompt and "Continuity" not in prompt and "Cover" not in prompt
+    include=p.get_by_role("checkbox",name="附上当前页节选")
+    assert not include.is_checked()
+    include.check()
+    p.get_by_text("请检查即将复制的页码、节选与出处。",exact=True).wait_for()
+    selected=preview.input_value()
+    assert all(text in selected for text in ("第 2 页节选","Continuity","合成讲义原书"))
+    assert "Cover" not in selected
+    preview.fill(selected+"\n保留手动修改。")
+    include.click()
+    p.get_by_text("已保留手动编辑。要调整附页，请关闭后重新预览。",exact=True).wait_for()
+    assert include.is_checked() and preview.input_value()==selected+"\n保留手动修改。"
+    click("复制指令")
+    p.locator(".taskDialog").wait_for(state="detached")
+    assert p.evaluate("window.testCopies").pop()==selected+"\n保留手动修改。"
+    click("从这段接续")
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    include.check()
+    p.get_by_text("请检查即将复制的页码、节选与出处。",exact=True).wait_for()
+    ref=json.loads(prompt.split("参数为 ",1)[1].split("。",1)[0])
+    p.evaluate("""async ref => {
+      const old=await api('/projects/read','POST',{task_id:ref.task_id,id:ref.entry_id});
+      await api('/projects/entry','PATCH',{...old, valid_until:'2020-01-01',occurred_on:'2020-01-01'});
+    }""",ref)
+    click("复制指令")
+    p.get_by_text("无法核对任务或记录，请重新打开预览。",exact=True).wait_for()
+    assert p.evaluate("window.testCopies.length")==2
     click("关闭")
     p.locator(".taskDialog").wait_for(state="detached")
+    p.evaluate("""async ref => {
+      const old=await api('/projects/read','POST',{task_id:ref.task_id,id:ref.entry_id});
+      await api('/projects/entry','PATCH',{...old, valid_until:'2099-12-31'});
+    }""",ref)
     click("清除")
     click("连接对话")
-    assert "task_open" in p.locator('.taskDialog textarea').input_value()
+    p.get_by_text("可编辑预览，再复制。",exact=True).wait_for()
+    assert "task_open" in preview.input_value()
     click("关闭")
     p.locator(".taskDialog").wait_for(state="detached")
     p.locator(".taskRow").nth(2).wait_for()
@@ -105,9 +169,9 @@ def run(p, folder, url):
     p.locator(".taskDialog").wait_for(state="detached")
     p.locator(".tTabs button").first.click()
     p.locator(".taskRow").nth(3).wait_for()
-    if len(sys.argv)>1 and sys.argv[0].endswith("check_projects.py"):
+    if screenshot:
         p.locator("#toast").wait_for(state="hidden")
-        p.screenshot(path=sys.argv[1],full_page=True)
+        p.screenshot(path=screenshot,full_page=True)
     for width in (1200,390):
         p.set_viewport_size(dict(width=width,height=900))
         assert p.evaluate("document.documentElement.scrollWidth<=innerWidth"),width
@@ -116,17 +180,30 @@ def run(p, folder, url):
     click("删除")
     p.get_by_text("我的任务",exact=True).wait_for()
     assert not errors,errors
-    print("PASS task editor, alias search, label options, stage, PDF page search, context prompt, responsive layout, delete")
+    print("PASS task editor, alias search, label options, stage, PDF page search, handoff with fresh edits, stale copy refusal, selected page and expiry, responsive layout, delete")
 
 
 if __name__=="__main__":
-    with TemporaryDirectory() as temp, serve(Path(temp)/"test.db") as server, sync_playwright() as pw:
-        thread=threading.Thread(target=server.serve_forever,daemon=True)
-        thread.start()
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("screenshot",nargs="?")
+    parser.add_argument("--packaged",type=Path,help="Unpacked Windows bundle containing MemoryMCP.exe")
+    args=parser.parse_args()
+    with TemporaryDirectory() as temp, sync_playwright() as pw:
+        folder=Path(temp)
         browser=pw.chromium.launch(channel="msedge",headless=True)
         try:
-            run(browser.new_context(viewport=dict(width=1280,height=850)).new_page(),Path(temp),server.link)
+            page=browser.new_context(viewport=dict(width=1280,height=850)).new_page()
+            if args.packaged:
+                with process(args.packaged.resolve()/"MemoryMCP.exe","--no-browser","--db",str(folder/"test.db")) as ui:
+                    run(page,folder,ui.stdout.readline().decode().strip(),args.screenshot)
+            else:
+                with serve(folder/"test.db") as server:
+                    thread=threading.Thread(target=server.serve_forever,daemon=True)
+                    thread.start()
+                    try:
+                        run(page,folder,server.link,args.screenshot)
+                    finally:
+                        server.shutdown()
+                        thread.join()
         finally:
             browser.close()
-            server.shutdown()
-            thread.join()

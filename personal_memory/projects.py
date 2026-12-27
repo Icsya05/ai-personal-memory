@@ -1,7 +1,9 @@
 """Local long-running tasks. An explicit, per-connection run never changes ordinary recall."""
 import base64
 import io
+import json
 import re
+from hashlib import sha256
 from itertools import zip_longest
 from datetime import date
 from uuid import uuid4
@@ -208,10 +210,9 @@ def listing(db,client=OWNER):
         ORDER BY p.status='active' DESC,p.updated_at DESC""",(client["role"]=="owner",client["app"]))]
 
 
-def resume_at(db,client,header,entry,version,part):
-    """A copied reference carries no authority. Resolve it against the current task and entry."""
-    today=date.today()
-    row=db.execute("""SELECT id,version,title,kind,source,edition,valid_until,occurred_on,review,knowledge,method,body
+def resume_focus(db,header,entry,version,part,today):
+    row=db.execute("""SELECT id,version,title,kind,source,edition,valid_until,occurred_on,review,
+                    knowledge,method,body,ability,stage,gap,updated_at
                     FROM project_entries WHERE id=? AND task_id=? AND kind IN ('material','attempt')
                     AND occurred_on<=? AND (valid_until='' OR valid_until>=?)""",(entry,header["id"],today.isoformat(),today.isoformat())).fetchone()
     if not row or (row["kind"]=="attempt" and practice.excluded(row,today)):
@@ -225,7 +226,14 @@ def resume_at(db,client,header,entry,version,part):
     page,start=page_offset(part)
     if page>len(pages) or start>=len(pages[page-1]):
         raise Problem(404,"接续段落不存在，请重新选择")
-    section=dict(part=part,excerpt=pages[page-1][start:start+800])
+    return row,part,pages[page-1][start:start+800]
+
+
+def resume_at(db,client,header,entry,version,part):
+    """A copied reference carries no authority. Resolve it against the current task and entry."""
+    today=date.today()
+    row,part,excerpt=resume_focus(db,header,entry,version,part,today)
+    section=dict(part=part,excerpt=excerpt)
     cue=row["knowledge"] or row["method"] or row["title"]
     result=context(db,client,header,cue)
     if row["kind"]=="attempt" and row["method"] and row["method"]!=cue:
@@ -250,6 +258,88 @@ def resume_at(db,client,header,entry,version,part):
                     item.update(practice=stats,selection_reason=reason)
         result["attempts"]=[item]
     return result,cue
+
+
+HANDOFF_LIMIT = 1200
+HANDOFF_CHANGED = "任务或记录已变化，请重新打开预览。"
+
+
+def handoff_clip(text,limit):
+    """Count UTF-16 units like the workspace textarea, without splitting a surrogate pair."""
+    encoded=text.encode("utf-16-le")
+    if len(encoded)<=2*limit:
+        return text
+    return encoded[:2*(limit-1)].decode("utf-16-le","ignore").rstrip()+"…"
+
+
+def handoff_preview(lib,data,today):
+    request_task=string(data,"task_id",32)
+    task_version=data.get("task_version")
+    entry=data.get("entry_id")
+    version=data.get("entry_version")
+    part=data.get("part")
+    include_page=data.get("include_page",False)
+    stamp=data.get("stamp")
+    if (type(task_version) is not int or type(include_page) is not bool
+            or (stamp is not None and (not isinstance(stamp,str) or not re.fullmatch("[a-f0-9]{64}",stamp)))
+            or (entry is None and (version is not None or part is not None or include_page))
+            or (entry is not None and (not isinstance(entry,str) or type(version) is not int))):
+        raise Problem(400,"预览定位无效，请重新打开预览。")
+    with lib.connection() as db:
+        db.execute("BEGIN")
+        try:
+            header=task(db,request_task)
+            if header["version"]!=task_version:
+                raise Problem(409,HANDOFF_CHANGED)
+            focus=resume_focus(db,header,entry,version,part,today) if entry is not None else None
+        except Problem as exc:
+            raise Problem(409,HANDOFF_CHANGED) from exc
+        progress=db.execute("""SELECT id,version,occurred_on,next_step,updated_at FROM project_entries
+            WHERE task_id=? AND kind='progress' AND occurred_on<=?
+            ORDER BY occurred_on DESC,updated_at DESC,id LIMIT 1""",(request_task,today.isoformat())).fetchone()
+
+    # Recheck the content as well as versions: a remote snapshot can replace a same-version row.
+    header["readers"].sort()
+    row,part,excerpt=focus if focus else (None,None,None)
+    state=(header,dict(progress) if progress else None,dict(row) if focus else None,part)
+    current=sha256(json.dumps(state,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    if stamp is not None and stamp!=current:
+        raise Problem(409,HANDOFF_CHANGED)
+
+    reference=dict(task_id=request_task)
+    if focus:
+        reference.update(entry_id=entry,entry_version=version,part=part)
+    pointer=json.dumps(reference,ensure_ascii=False,separators=(",",":"))
+    lines=[
+        "请在本次对话调用拾忆 task_open，参数为 "+pointer+"。",
+        "后续仅在本对话使用返回的 run_id。接续条目失效时请告诉我，别换成其他记录。",
+        "按实际作答选起点，讲解用 purpose=explain。我卡住或主动要旧例时，再传 stuck=true。"
+        "注明资料出处，不把你的解答算成我的独立成果或自动写入个人画像。",
+        "任务："+handoff_clip(header["title"],80),
+        "目标："+handoff_clip(header["goal"],160),
+    ]
+    if progress and progress["next_step"]:
+        lines.append("起点（"+progress["occurred_on"]+"）："+handoff_clip(progress["next_step"],105))
+    page_available=False
+    if focus:
+        lines.append(("题目：" if row["kind"]=="attempt" else "资料：")
+                     +handoff_clip(row["title"],90)+" · "+row["occurred_on"])
+        if row["kind"]=="attempt":
+            condition=task_labels.normalized(row["ability"])
+            lines.append("当时作答："+row["stage"]+(" · "+condition if foundations.mode(condition) else ""))
+            if row["gap"]:
+                lines.append("当时卡点："+handoff_clip(row["gap"],130))
+            lines.append("请根据我的新作答判断当前情况。")
+        else:
+            page=part.split(".",1)[0]
+            lines.append("定位：第 "+page+" 页 · 段 "+part.split(".",1)[1])
+            page_available=True
+            if include_page:
+                lines.append("第 "+page+" 页节选 · 出处："+handoff_clip(row["source"] or "未记录",85)+"\n"
+                             +handoff_clip(excerpt,260))
+    if include_page and not page_available:
+        raise Problem(400,"仅可附上选定资料的当前页节选。")
+    return dict(text=handoff_clip("\n".join(lines),HANDOFF_LIMIT),stamp=current,page_available=page_available)
 
 
 def open_task(lib,client,ident,entry_id=None,entry_version=None,part=None,offset=0):
@@ -760,6 +850,8 @@ def dispatch(lib,verb,path,data):
             return {k:practice.suggestions(db,ident,date.today(),k) for k in practice.FACETS}
     if (verb,path)==("POST","/projects/extract"):
         return extract(data)
+    if (verb,path)==("POST","/projects/handoff"):
+        return handoff_preview(lib,data,date.today())
     if (verb,path)==("POST","/projects/view"):
         return inspect_task(lib,string(data,"task_id",32),data.get("query",""),data.get("facets"))
     if (verb,path)==("POST","/projects/read"):
