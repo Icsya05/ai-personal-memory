@@ -118,15 +118,13 @@ def packet(result,query,stuck=False,opening=False):
                 return
         offer("materials",pick(row,dict(id=0,title=22,part=0,source=20,edition=16)))
 
-    def attempt(row,explicit=False):
+    def attempt(row):
         stats=row.get("practice",{})
         fact=pick(row,dict(id=0,stage=0,occurred_on=0,knowledge=36,ability=32,gap=76))
         if stats:
             fact["practice"]=pick(stats,dict(independent_days=0,last_independent=0,needs_review=0,
                                             evidence_id=0,prior_gap=60))
-        if explicit:
-            fact.update(pick(row,dict(title=42,part=0,excerpt=110,approach=70,method=40,version=0),query))
-        elif stuck and row.get("stage") not in ("看过答案","过程记录"):
+        if stuck and row.get("stage") not in ("看过答案","过程记录"):
             fact.update(pick(row,dict(title=42,approach=85,method=40)))
         if not offer("attempts",fact):
             offer("attempts",pick(row,dict(id=0,stage=0,occurred_on=0,gap=52)))
@@ -140,7 +138,12 @@ def packet(result,query,stuck=False,opening=False):
         if focus["kind"]=="material":
             source(result["materials"][0])
         else:
-            attempt(result["attempts"][0],True)
+            row=result["attempts"][0]
+            for title,ability,gap in ((42,32,76),(24,32,32),(12,16,12)):
+                if offer("attempts",pick(row,dict(id=0,title=title,occurred_on=0,ability=ability,stage=0,gap=gap))):
+                    break
+            else:
+                offer("attempts",pick(row,dict(id=0,occurred_on=0,stage=0)))
     if opening:
         progress()
         for m in result["milestones"][:2]:
@@ -255,6 +258,10 @@ def packet(result,query,stuck=False,opening=False):
                 break
     if opening and focus:
         for section,row in candidates:
+            if focus["kind"]=="attempt" and (row["kind"]=="exercise"
+                    or (row["kind"]=="experience" and row.get("stage"))
+                    or re.match(r"第\s*\d+\s*题",row["topic"])):
+                continue
             if row["id"] not in seen and matches(query,row["text"]):
                 offer(section,pick(row,dict(id=0,kind=0,topic=30,text=96,occurred_on=0),query))
                 break

@@ -233,30 +233,19 @@ def resume_at(db,client,header,entry,version,part):
     """A copied reference carries no authority. Resolve it against the current task and entry."""
     today=date.today()
     row,part,excerpt=resume_focus(db,header,entry,version,part,today)
-    section=dict(part=part,excerpt=excerpt)
-    cue=row["knowledge"] or row["method"] or row["title"]
+    cue=row["knowledge"] or row["title"]
     result=context(db,client,header,cue)
     if row["kind"]=="attempt" and row["method"] and row["method"]!=cue:
-        # Specific methods can locate the right chapter even when the topic is broad.
+        # The method can locate a relevant source without becoming part of the attempt summary.
         matches=passages(db,header["id"],today.isoformat(),row["method"],"material")
         known={r["id"] for r in matches}
         result["materials"]=(matches+[r for r in result["materials"] if r["id"] not in known])[:2]
-    result["focus"]=dict(id=entry,kind=row["kind"],version=row["version"],part=section["part"])
+    result["focus"]=dict(id=entry,kind=row["kind"],version=row["version"],part=part)
     if row["kind"]=="material":
         item={k:row[k] for k in ("id","title","source","occurred_on","edition","valid_until")}
-        item.update(dict(section))
-        result["materials"]=[item]
+        result["materials"]=[dict(item,part=part,excerpt=excerpt)]
     else:
-        item=practice.fetch_attempt(db,header["id"],entry)
-        item.pop("body")
-        item.update(dict(section))
-        group=db.execute("SELECT group_id FROM project_groups WHERE id=? AND task_id=?",
-                         (entry,header["id"])).fetchone()
-        if group:
-            for head,stats,reason in practice.histories(db,header["id"],today,[group[0]]):
-                if head["id"]==entry:
-                    item.update(practice=stats,selection_reason=reason)
-        result["attempts"]=[item]
+        result["attempts"]=[{k:row[k] for k in ("id","title","occurred_on","ability","stage","gap")}]
     return result,cue
 
 
@@ -528,19 +517,26 @@ def page_offset(part):
     return page,(section-1)*700
 
 
-def read_material(lib,client,run,entry,part):
+def read_material(lib,client,run,entry,part,entry_version=None):
     """A hit is a citation pointer. The caller may read adjacent text without a dump."""
     page,start=page_offset(part)
     section=start//700+1
     with lib.connection() as db:
         db.execute("BEGIN")
         header=resolve(db,client,run)
-        row=db.execute("""SELECT id,title,body,source,occurred_on,kind,approach,gap,stage,edition,valid_until,milestone_state,due_on FROM project_entries
+        today=date.today()
+        row=db.execute("""SELECT id,version,title,body,source,occurred_on,kind,approach,gap,stage,method,
+            review,edition,valid_until,milestone_state,due_on FROM project_entries
             WHERE id=? AND task_id=? AND kind IN ('material','attempt','progress','milestone') AND occurred_on<=?
             AND (valid_until='' OR valid_until>=?)""",
-            (entry,header["id"],date.today().isoformat(),date.today().isoformat())).fetchone()
+            (entry,header["id"],today.isoformat(),today.isoformat())).fetchone()
         if not row:
             raise Problem(404,"未找到该任务的资料")
+        if entry_version is not None:
+            if type(entry_version) is not int or row["version"]!=entry_version:
+                raise Problem(409,"接续条目已修改，请从最新记录重新连接")
+            if row["kind"]=="attempt" and practice.excluded(row,today):
+                raise Problem(404,"接续条目不可用，请重新选择任务内的题目")
         pages=row["body"].split("\f")
         if page>len(pages) or start>=max(1,len(pages[page-1])):
             raise Problem(404,"该段落不存在")
@@ -552,6 +548,8 @@ def read_material(lib,client,run,entry,part):
         result.update({k:row[k] for k in EXTRA_FIELDS if row[k]})
         if row["kind"]=="attempt":
             result.update(stage=row["stage"],approach=row["approach"],gap=row["gap"])
+            if row["method"]:
+                result["method"]=row["method"]
         return result
 
 
