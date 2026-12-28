@@ -1,7 +1,7 @@
 import math
 import re
 from datetime import date
-from .context import patterns
+from .context import direct_practice, direct_text_score, patterns
 from .transfer import GUIDE
 from .index import required_method_terms, required_text_terms, terms
 
@@ -31,7 +31,7 @@ def options(data):
     return query, topic, task, strategy, limit, search_field
 
 
-def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=None):
+def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=None, *, prefer_practice=False):
     query, topic, task, strategy, limit, search_field = options(data)
     by_method = search_field == "method"
     if strategy != "keyword" and semantic is None and vector_scores is None:
@@ -124,9 +124,20 @@ def search(records, data, semantic=None, semantic_threshold=0.87, vector_scores=
         candidates.append(((int(bool(shared)) if by_method else 0,) + rank, output))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
 
-    result = []
+    practice = None
+    if prefer_practice and task == "explain" and not by_method:
+        practice = next((row for _, row in candidates if direct_practice(query,row)), None)
+        if practice:
+            practice_score = direct_text_score(query,practice)
+            identity = (practice["topic_id"],practice["fact_key"])
+            if any(row["kind"] == "skill" and (row["topic_id"],row.get("fact_key")) != identity
+                   and direct_text_score(query,row) > practice_score for _,row in candidates):
+                practice = None
+    result = [practice] if practice else []
     kinds = TASKS[task]
     for kind in kinds:
+        if practice and kind == "exercise":
+            continue
         match = next((row for _, row in candidates if row["kind"] == kind), None)
         if match:
             result.append(match)

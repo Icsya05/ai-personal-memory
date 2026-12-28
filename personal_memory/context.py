@@ -65,22 +65,39 @@ def annotate(db, client, rows, today):
             r["practice"]=evidence
 
 
-def enrich(db, client, hits, task, limit, topic, kinds):
+def direct_text_score(query, row):
+    from .index import required_text_terms, terms
+    # A topic match alone cannot establish which skill the user is asking about.
+    requested = terms(query) - terms(row["topic"])
+    body = STAGE.sub("", row["text"], count=1) if row["kind"] == "exercise" else row["text"]
+    matched = len(requested & terms(body))
+    return matched if matched >= required_text_terms(query) else 0
+
+
+def direct_practice(query, row):
+    return (row["kind"] == "exercise" and (row.get("fact_key") or "").startswith("skill.")
+            and direct_text_score(query, row) > 0)
+
+
+def enrich(db, client, hits, task, limit, topic, kinds, *, practice_query=None):
     """Attach context only after a visible, relevant anchor. Explicit scopes stay hard."""
     from .index import scope
     from .store import public
     today=date.today()
     if hits and task in ("plan","explain"):
-        anchor=next((r for r in hits if not r["reason"].startswith("向量相近")),None)
+        exercise = hits[0] if practice_query and direct_practice(practice_query, hits[0]) else None
+        anchor=exercise or next((r for r in hits if not r["reason"].startswith("向量相近")),None)
         if anchor:
             predicate,args=scope(client,today.isoformat(),None)
-            args.update(anchor=anchor["topic_id"],global_ok=topic is None)
+            args.update(anchor=anchor["topic_id"],global_ok=topic is None,
+                        skill_key=exercise["fact_key"] if exercise else None)
             # Never pull another course's skills or a general goal into a specific course.
             sql=f"""WITH ranked AS (
                 SELECT m.id,ROW_NUMBER() OVER (PARTITION BY m.kind ORDER BY
                     (m.topic_id=:anchor) DESC,m.occurred_on DESC,m.rowid DESC) AS pos
                 FROM memories m WHERE {predicate} AND m.kind IN
                     ('skill','time','constraint','background','goal','decision')
+                AND (:skill_key IS NULL OR m.kind!='skill' OR m.fact_key=:skill_key)
                 AND (m.topic_id=:anchor OR (:global_ok AND m.kind IN ('background','time','constraint')
                     AND m.fact_key GLOB 'profile.global.*'))
             ) SELECT m.* FROM ranked r JOIN memories m ON r.id=m.id WHERE pos=1"""
@@ -91,11 +108,25 @@ def enrich(db, client, hits, task, limit, topic, kinds):
                     r["reason"]="同主题档案" if r["topic_id"]==anchor["topic_id"] else "明确标记的通用档案"
                     extra.append(r)
             by_kind={r["kind"]:r for r in extra}
+            preferred=[]
+            if exercise:
+                preferred.append(exercise)
+                foundation=by_kind.pop("skill",None)
+                if foundation:
+                    foundation["reason"]="同主题同技能标签"
+                    preferred.append(foundation)
+                hits=[r for r in hits if r["kind"]!="skill" or direct_text_score(practice_query,r)]
             for r in reversed(hits):
                 if r["topic_id"]==anchor["topic_id"]:
                     by_kind[r["kind"]]=r
-            selected=[by_kind[k] for k in kinds if k in by_kind]
-            hits=selected+[r for r in hits if r not in selected]
+            selected=preferred+[by_kind[k] for k in kinds if k in by_kind]
+            if exercise:
+                by_id={}
+                for row in selected+hits:
+                    by_id.setdefault(row["id"],row)
+                hits=list(by_id.values())
+            else:
+                hits=selected+[r for r in hits if r not in selected]
     hits=hits[:limit]
     annotate(db,client,hits,today)
     return hits

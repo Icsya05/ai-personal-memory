@@ -35,7 +35,7 @@ def make_bridge(library, token):
             data["method"]=method
         if topic is not None:
             data["topic"] = topic
-        result = library.recall(client, data)
+        result = library.recall(client, data, prefer_practice=True)
         library.used(client, "recall")
         return result
 

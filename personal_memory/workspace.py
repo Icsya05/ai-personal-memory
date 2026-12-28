@@ -92,7 +92,7 @@ class Library(Store):
                 # A missing runtime or invalid optional model must not prevent keyword lookup.
                 self.model_dir = None
 
-    def recall(self, client, data):
+    def recall(self, client, data, *, prefer_practice=False):
         data = dict(data)
         cue = string(data,"method",300) if "method" in data else None
         data.pop("method",None)
@@ -110,6 +110,7 @@ class Library(Store):
                 cue = next(iter(direct))
         if field=="method" and cue:
             query=data["query"]=cue
+        practice_query=query if prefer_practice and task=="explain" and field=="text" else None
         with self.search_lock:
             named_method = field == "method" and query.strip() in context.GUIDE
             if not named_method:
@@ -124,7 +125,8 @@ class Library(Store):
                 rows, scores = self.indexed_records(client,topic,request,TASKS[purpose],limit,mode,
                                                     0.87,topic_id=topic_id,search_field=channel)
                 config=dict(data,strategy=mode,query=request,task=purpose,search_field=channel)
-                return search(rows,config,vector_scores=scores)
+                return search(rows,config,vector_scores=scores,
+                              prefer_practice=bool(practice_query and channel=="text"))
 
             result=find(query,task,field)
             related=[]
@@ -134,14 +136,23 @@ class Library(Store):
                     related=[r for r in related if r.get("patterns")]
             with self.connection() as db:
                 db.execute("BEGIN")
-                result=context.enrich(db,client,result,task,limit,topic,TASKS[task])
+                result=context.enrich(db,client,result,task,limit,topic,TASKS[task],practice_query=practice_query)
+                protected=set()
+                if practice_query and result and context.direct_practice(practice_query,result[0]):
+                    exercise=result[0]
+                    protected.add(exercise["id"])
+                    if len(result)>1:
+                        next_row=result[1]
+                        if (next_row["kind"]=="skill" and next_row["topic_id"]==exercise["topic_id"]
+                                and next_row["fact_key"]==exercise["fact_key"]):
+                            protected.add(next_row["id"])
                 if related:
                     context.annotate(db,client,related,context.date.today())
                 # When a record matched both channels, keep its stronger method evidence.
-                if related and (related[0].get("patterns") or cue):
+                if related and related[0]["id"] not in protected and (related[0].get("patterns") or cue):
                     bridge=related[0]
                     result=[r for r in result if r["id"]!=bridge["id"]]
-                    position=0 if task=="general" else min(len(result),limit-1)
+                    position=0 if task=="general" else max(len(protected),min(len(result),limit-1))
                     result.insert(position,bridge)
                 seen={r["id"] for r in result}
                 result=(result+[r for r in related if r["id"] not in seen])[:limit]
