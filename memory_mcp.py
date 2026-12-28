@@ -153,7 +153,8 @@ def make_bridge(library, token):
             一次性要求存 experience，给别人买用 other，模糊猜测不写。按场景区分标签，如 drink.work.coffee。
             其他事实仅明确永久更正本人同主题同 fact_key 时，replaces 传自己写入的旧记录 id 和 version。
             本人 profile.* 档案的临时变化只填 valid_until（含当天），不传 replaces。永久更正用 replaces。只有用户明确永久更正且新版确有有效期时，才同时传 valid_until、replaces 和 replacement_intent="permanent"。
-            review_replacement 表示尚未写入。如果用户已明确是临时变化，保留原 source_id、occurred_on、valid_until，去掉 replaces 后重试，无需再问。"""
+            review_replacement 表示尚未写入。如果用户已明确是临时变化，保留原 source_id、occurred_on、valid_until，去掉 replaces 后重试，无需再问。
+            替换本人现有 profile.* 档案时须使用与旧记录相同的 kind。review_replacement_kind 表示要先核对并修正分类。"""
             client = library.authorize(token)
             if client["role"] != "writer":
                 raise ValueError("Write access required")
@@ -168,23 +169,32 @@ def make_bridge(library, token):
                         subject=subject, kind=kind, method=method, valid_until=valid_until, fact_key=fact_key)
             if replaces is not None:
                 data["replaces"] = replaces
-            def validate_new(record, replacement):
-                if replacement_intent == "permanent" and replacement is None:
-                    raise Problem(400, "永久更正须提供本人同一事实的旧记录 id 和 version",
-                                  code="required_field", fields=("replaces",))
-                if (replacement and record["valid_until"] and record["subject"] == "self"
-                        and record["kind"] in context.FACETS and (record["fact_key"] or "").startswith("profile.")
-                        and replacement_intent != "permanent"):
+            def validate_new(record, previous):
+                if previous is None:
+                    if replacement_intent == "permanent":
+                        raise Problem(400, "永久更正须提供本人同一事实的旧记录 id 和 version",
+                                      code="required_field", fields=("replaces",))
+                    return
+                if not record["fact_key"].startswith("profile."):
+                    return
+                if previous["kind"] in context.FACETS and record["kind"] != previous["kind"]:
+                    raise Problem(409, "替换档案须使用与旧记录相同的分类", code="review_replacement_kind")
+                if (record["kind"] in context.FACETS and record["valid_until"] and
+                        replacement_intent != "permanent"):
                     raise Problem(409, "期限和永久替换同时填写，需明确这次变化的性质", code="review_replacement")
 
             try:
                 created, row = library.create(data, client, validate_new=validate_new)
             except Problem as error:
-                if not error.issue or error.issue["code"] != "review_replacement":
+                status=(error.issue or {}).get("code")
+                if status=="review_replacement_kind":
+                    guidance="核对原记录的分类，明确填写同一 kind。确认是临时变化后，再去掉 replaces 并保留原 source_id、发生日期和期限。"
+                elif status=="review_replacement":
+                    guidance=("临时变化只填期限。如果用户已说明是临时变化，保留 source_id、发生日期和期限，去掉 replaces 后重试。"
+                              "若已明确永久更正，保留 replaces。新版确有期限时同时填 replacement_intent=permanent。意图不明确时先确认。")
+                else:
                     raise
-                return dict(status="review_replacement", created=False, reason=str(error),
-                            next="临时变化只填期限。如果用户已说明是临时变化，保留 source_id、发生日期和期限，去掉 replaces 后重试。"
-                                 "若已明确永久更正，保留 replaces。新版确有期限时同时填 replacement_intent=permanent。意图不明确时先确认。")
+                return dict(status=status, created=False, reason=str(error), next=guidance)
             library.used(client, "remember")
             return {"created": created, "id": row["id"], "version": row["version"],
                     "superseded": row["superseded"]}

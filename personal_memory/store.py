@@ -243,7 +243,7 @@ class Store:
             raise Problem(400, "topic or topic_id required", code="required_field", fields=("topic", "topic_id"))
         return topics.ensure(db, user, name)[1]
 
-    def mark_superseded(self, db, client, replaces, replacement):
+    def mark_superseded(self, db, client, replaces, replacement, *, validate_new=None):
         old = db.execute("SELECT * FROM memories WHERE user_id=? AND id=? AND deleted=0",
                          (client["user"], replaces["id"])).fetchone()
         if old is None or (client["role"] != "owner" and old["app"] != client["app"]):
@@ -258,6 +258,8 @@ class Store:
             raise Problem(400, "replacement has already expired", code="invalid_range", fields=("valid_until",))
         if replacement["occurred_on"] < old["occurred_on"] or replacement["occurred_on"] > date.today().isoformat():
             raise Problem(409, "更新日期不能早于原记录或晚于今天", code="date_conflict", fields=("occurred_on",))
+        if validate_new is not None:
+            validate_new(replacement, old)
         if old["kind"] == "preference" or replacement["kind"] == "preference":
             if old["kind"] != replacement["kind"] or replacement["valid_until"]:
                 raise Problem(400, "临时偏好请直接写入并填写有效期，不能永久替换原偏好",
@@ -307,9 +309,9 @@ class Store:
                 if old["deleted"] or old["fingerprint"] != fingerprint:
                     raise Problem(409, "source ID already used")
                 return False, public(old)
-            # Entry points can constrain new writes without changing idempotent retries.
-            if validate_new is not None:
-                validate_new(record, replaces)
+            # Validate new writes after replay handling. Replacement targets are checked first.
+            if validate_new is not None and replaces is None:
+                validate_new(record, None)
             if record["preference_key"] and record["kind"] == "unclassified":
                 record["kind"] = "preference"
             resolved = self.resolve_write_topic(db, client["user"], data, record)
@@ -318,7 +320,7 @@ class Store:
                           fingerprint=fingerprint, updated_at=now())
             record["superseded_by"] = None
             if replaces is not None:
-                self.mark_superseded(db, client, replaces, record)
+                self.mark_superseded(db, client, replaces, record, validate_new=validate_new)
             if record["preference_key"] and record["occurred_on"] > date.today().isoformat():
                 raise Problem(400, "偏好的发生日期不能晚于今天", code="invalid_range", fields=("occurred_on",))
             preferences.archive(db, client, record)

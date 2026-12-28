@@ -91,7 +91,8 @@ class TemporaryProfileMCP(unittest.IsolatedAsyncioTestCase):
         with self.lib.connection() as db:
             rows=[tuple(row) for row in db.execute("SELECT * FROM memories ORDER BY id")]
             terms=[tuple(row) for row in db.execute("SELECT * FROM memory_terms ORDER BY memory_id,term")]
-        return rows, terms, self.lib.grants()
+            readers=[tuple(row) for row in db.execute("SELECT * FROM memory_readers ORDER BY memory_id,app")]
+        return rows, terms, readers, self.lib.grants()
 
     async def test_temporary_without_replaces_control(self):
         async with self.client(self.writer) as session:
@@ -125,7 +126,7 @@ class TemporaryProfileMCP(unittest.IsolatedAsyncioTestCase):
             for kind in ("goal","constraint","skill","background","decision"):
                 with self.subTest(kind=kind):
                     proposal=await self.call(session,"remember",dict(payload,kind=kind))
-                    self.assertEqual(proposal["status"],"review_replacement")
+                    self.assertEqual(proposal["status"],"review_replacement_kind")
             self.assertEqual(before,self.snapshot())
 
             del payload["replaces"]
@@ -157,6 +158,59 @@ class TemporaryProfileMCP(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.recalled(session),[])
             self.assertEqual(await self.rows(view),[])
 
+    async def rejected_category_then_retry(self,kind):
+        reader=self.grant("只看原常态","reader")
+        async with self.client(self.writer) as session, self.client(reader) as view:
+            a=await self.call(session,"remember",self.write("a","天琴备考计划常态每晚一小时",BEFORE))
+            a=self.lib.dispatch("PATCH","/memories/"+a["id"],dict(readers=[reader["id"]],version=a["version"]))
+            unchanged=self.snapshot()
+            proposal=self.write("b","天琴备考计划当日只安排十分钟",D,
+                                valid_until=D.isoformat(),replaces=reference(a))
+            if kind is None:
+                del proposal["kind"]
+            else:
+                proposal["kind"]=kind
+
+            rejected=await self.call(session,"remember",proposal)
+            if rejected.get("created"):
+                self.set_day(AFTER)
+                visible=[row["id"] for row in await self.rows(session)]
+                self.fail(f"CATEGORY REGRESSION: {kind or 'omitted'} replaced A; D+1 has A={a['id'] in visible}")
+            self.assertEqual(rejected["status"],"review_replacement_kind")
+            self.assertFalse(rejected["created"])
+            self.assertIn("核对原记录的分类",rejected["next"])
+            permanent=await self.call(session,"remember",dict(proposal,replacement_intent="permanent"))
+            self.assertEqual(permanent,rejected)
+            without_date=dict(proposal)
+            del without_date["valid_until"]
+            self.assertEqual(await self.call(session,"remember",without_date),rejected)
+            self.assertEqual(unchanged,self.snapshot())
+
+            correct_kind=dict(proposal,kind="time")
+            review=await self.call(session,"remember",correct_kind)
+            self.assertEqual(review["status"],"review_replacement")
+            self.assertEqual(unchanged,self.snapshot())
+            del correct_kind["replaces"]
+            b=await self.call(session,"remember",correct_kind)
+            self.assertTrue(b["created"])
+            retry=await self.call(session,"remember",correct_kind)
+            self.assertEqual(retry["id"],b["id"])
+            self.assertFalse(retry["created"])
+            self.assertEqual(len(self.snapshot()[0]),2)
+            self.assertEqual([r["id"] for r in await self.rows(session)],[b["id"]])
+            self.assertEqual([r["id"] for r in await self.rows(view)],[a["id"]])
+            self.set_day(AFTER)
+            for evidence in (await self.rows(session),await self.recalled(session),await self.rows(view)):
+                original,=evidence
+                self.assertEqual((original["id"],original["occurred_on"],original["version"]),
+                                 (a["id"],BEFORE.isoformat(),a["version"]))
+
+    async def test_replacement_category_omitted(self):
+        await self.rejected_category_then_retry(None)
+
+    async def test_replacement_category_experience(self):
+        await self.rejected_category_then_retry("experience")
+
     async def test_explicit_and_legacy_replacements_keep_existing_guards(self):
         other=self.grant("另一个写者","writer")
         reader=self.grant("只读","reader")
@@ -179,6 +233,20 @@ class TemporaryProfileMCP(unittest.IsolatedAsyncioTestCase):
             self.assertIn("has changed",error)
             error=await self.call(foreign,"remember",dict(today,**options),error=True)
             self.assertIn("not found",error)
+            foreign_wrong=dict(today,kind="experience",replaces=reference(initial))
+            private_error=await self.call(foreign,"remember",foreign_wrong,error=True)
+            missing=dict(foreign_wrong,replaces={"id":"0"*32,"version":1})
+            missing_error=await self.call(foreign,"remember",missing,error=True)
+            self.assertEqual(private_error,missing_error)
+            self.assertEqual(private_error,error)
+            self.assertNotIn("旧安排",private_error)
+            self.assertNotIn(initial["id"],private_error)
+            wrong_version=dict(foreign_wrong,replaces=dict(reference(initial),version=2))
+            self.assertEqual(await self.call(foreign,"remember",wrong_version,error=True),missing_error)
+            owner_stale=await self.call(session,"remember",wrong_version,error=True)
+            self.assertIn("has changed",owner_stale)
+            owner_wrong_fact=await self.call(session,"remember",dict(foreign_wrong,fact_key="profile.target"),error=True)
+            self.assertIn("same personal fact and topic",owner_wrong_fact)
             self.assertNotIn("remember",{tool.name for tool in (await view.list_tools()).tools})
             await self.call(view,"remember",dict(today,**options),error=True)
             self.assertEqual(before,self.snapshot())
@@ -189,7 +257,7 @@ class TemporaryProfileMCP(unittest.IsolatedAsyncioTestCase):
                 @classmethod
                 def today(cls):
                     return D
-            legacy=dict(today,replaces=reference(initial))
+            legacy=dict(today,kind="experience",replaces=reference(initial))
             with patch.object(store,"date",FixtureDate):
                 _,saved=self.lib.create(legacy,writer)
             self.set_day(AFTER)
