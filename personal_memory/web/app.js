@@ -118,13 +118,23 @@ for(const [k,label] of Object.entries({...views,...sections,...kinds})){
   $(k in kinds?'#categories':k in sections?'#sections':'#views').append(b); menu[k]=b;
   if(k in kinds)fields.kind.add(new Option(label,k));
 }
+const profileFields=['background','goal','skill','preference','time','constraint','decision'];
+
+function earlierProfileRecord(record){
+  if(!record?.valid_until||record.superseded||record.subject!=='self'||record.kind==='preference'||
+     !profileFields.includes(record.kind)||!record.fact_key?.startsWith('profile.')||!record.topic_id)return null;
+  const [latest,previous]=data.memories.filter(r=>r.subject==='self'&&r.topic_id===record.topic_id&&
+    r.kind===record.kind&&r.fact_key===record.fact_key&&!r.superseded&&!r.valid_until&&
+    r.occurred_on<record.occurred_on).sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on));
+  return latest&&latest.occurred_on!==previous?.occurred_on?latest:null;
+}
+
 function portrait(rows){
   const box=$('#portrait');
   box.replaceChildren();
   box.hidden=true;
   if(view!=='profile'||related)return;
-  const fields=['background','goal','skill','preference','time','constraint','decision'];
-  const current=rows.filter(r=>r.subject==='self'&&!state(r)&&r.occurred_on<=today()&&fields.includes(r.kind));
+  const current=rows.filter(r=>r.subject==='self'&&!state(r)&&r.occurred_on<=today()&&profileFields.includes(r.kind));
   if(!current.length)return;
   box.hidden=false;
   const header=node('div','','profileHead');
@@ -133,12 +143,12 @@ function portrait(rows){
   header.append(node('b','当前画像'),node('span','每项显示最近一条有效记录，点击可核对原文'),history);
   box.append(header);
   const grid=node('div','','profileGrid');
-  for(const kind of fields){
+  for(const kind of profileFields){
     const r=current.filter(r=>r.kind===kind).sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on))[0];
     if(!r)continue;
     const card=node('button','','profileItem');
     card.append(node('span',kinds[kind]+' · '+r.topic,'tag '+kind),node('b',r.text),
-      node('small',r.valid_until?'有效至 '+r.valid_until:'记录于 '+r.occurred_on));
+      node('small',r.valid_until?'有效至 '+r.valid_until+'（含当天）':'记录于 '+r.occurred_on));
     card.onclick=()=>edit(r);
     grid.append(card);
   }
@@ -276,6 +286,11 @@ function edit(m){
   else link.removeAttribute('href');
   $('#source').textContent=m?[state(m),imported?'来自 Notion':'记录者 '+source(m),
     imported?'':'来源 '+m.source_id,'版本 '+m.version].filter(Boolean).join(' · '):'';
+  const baseline=$('#profileBaseline'), earlier=earlierProfileRecord(m);
+  baseline.hidden=!earlier;baseline.open=false;
+  baseline.querySelector('p').textContent=earlier?.text||'';
+  baseline.querySelector('small').textContent=earlier?'记录于 '+earlier.occurred_on+' · 记录者 '+source(earlier)+
+    ' · AI 可见范围由授权决定。':'';
   $('#editTitle').textContent=m?'编辑记忆':'新建记忆';
   $('#save').textContent=m?'保存修改':'保存记忆';
   share(); editor.showModal();
