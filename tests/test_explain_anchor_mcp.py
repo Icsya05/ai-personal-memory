@@ -88,6 +88,37 @@ class ExplainAnchorMCP(unittest.IsolatedAsyncioTestCase):
             self.save("较新的归并排序","skill","skill.merge")
             self.assertEqual([r["id"] for r in await self.recall(session,limit=2)],[a,base])
 
+    async def test_help_phrases_do_not_select_an_unrelated_exercise(self):
+        self.save("【提示后完成】背包状态不知道怎么做才对","exercise","skill.dp")
+        self.save("初始化需提示","skill","skill.dp",age=2)
+        sort=self.save("独立快速排序","skill","skill.sort")
+        self.save("【仍有疑问】受力图该怎么画才对","exercise","skill.force",topic="物理")
+        angle=self.save("会求斜面倾角","skill","skill.angle",topic="物理")
+        async with self.client() as session:
+            for query,topic,expected in (
+                ("快速排序怎么做才对？","算法",sort),
+                ("请问斜面倾角该怎么画才对？","物理",angle),
+            ):
+                for scope in ({},{"topic":topic}):
+                    for limit in (1,2,6):
+                        with self.subTest(query=query,scope=scope,limit=limit):
+                            rows=await self.recall(session,query,limit=limit,**scope)
+                            self.assertEqual(rows[0]["id"],expected)
+            pure=await self.recall(session,"请问怎么做才对？",limit=1,topic="算法")
+            self.assertEqual(pure[0]["id"],sort)
+
+    def test_hybrid_vector_only_exercise_is_not_a_text_anchor(self):
+        from personal_memory.retrieval import search
+        common=dict(subject="self",topic="算法",topic_id="fiction",occurred_on=date.today().isoformat())
+        a=dict(common,id="a",kind="exercise",fact_key="skill.dp",text="【提示后完成】背包状态")
+        c=dict(common,id="c",kind="skill",fact_key="skill.sort",text="能独立快速排序")
+        for text in (a["text"],a["text"]+"不知道怎么做才对"):
+            with self.subTest(text=text):
+                result=search([dict(a,text=text),c],
+                    dict(task="explain",strategy="hybrid",query="快速排序怎么做才对？",limit=1),
+                    vector_scores={"a":0.99,"c":0.0},prefer_practice=True)
+                self.assertEqual([row["id"] for row in result],["c"])
+
     async def test_unavailable_or_other_topic_evidence_does_not_supply_coverage(self):
         a=self.save("【提示后完成】背包状态没想出转移","exercise","skill.dp",age=1)
         self.save("最新独立排序","skill","skill.sort")
