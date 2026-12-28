@@ -107,6 +107,30 @@ class ExplainAnchorMCP(unittest.IsolatedAsyncioTestCase):
             pure=await self.recall(session,"请问怎么做才对？",limit=1,topic="算法")
             self.assertEqual(pure[0]["id"],sort)
 
+    async def test_clause_boundaries_and_particles_do_not_eclipse_content(self):
+        fixtures=(
+            ("算法","快速排序","背包状态不知道怎么做才对","快速排序怎么做才对呢？"),
+            ("化学","离子方程式","配平氧化还原式该怎么写才对","离子方程式该怎么写才对啊？"),
+            ("求职","求职简历","团队演示应该怎么写比较好","求职简历应该怎么写比较好呢？"),
+            ("音乐","和弦转换","吉他指法怎么做才对，能讲一下吗","和弦转换怎么做才对，能讲一下吗？"),
+        )
+        cases=[]
+        for topic,skill,unrelated,query in fixtures:
+            self.save("【提示后完成】"+unrelated,"exercise","skill.unrelated",topic=topic)
+            self.save("旧练习能复述开头","skill","skill.unrelated",topic=topic,age=2)
+            expected=self.save("曾独立说明"+skill,"skill","skill.direct",topic=topic)
+            cases.append((query,topic,expected))
+        a=self.save("【提示后完成】盲读海图时选错等深线","exercise","skill.chart",topic="航海")
+        self.save("能独立潮汐计算","skill","skill.tide",topic="航海")
+        async with self.client() as session:
+            for query,topic,expected in cases:
+                for scope in ({},{"topic":topic}):
+                    for limit in (1,2,6):
+                        with self.subTest(query=query,scope=scope,limit=limit):
+                            self.assertEqual((await self.recall(session,query,limit=limit,**scope))[0]["id"],expected)
+            rows=await self.recall(session,"怎么做才对，盲读海图怎么读呢？",topic="航海",limit=1)
+            self.assertEqual([r["id"] for r in rows],[a])
+
     def test_hybrid_vector_only_exercise_is_not_a_text_anchor(self):
         from personal_memory.retrieval import search
         common=dict(subject="self",topic="算法",topic_id="fiction",occurred_on=date.today().isoformat())

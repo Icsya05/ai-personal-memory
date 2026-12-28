@@ -65,19 +65,20 @@ def annotate(db, client, rows, today):
             r["practice"]=evidence
 
 
-# Strip conversational framing at the edges before generating overlapping bigrams.
+# A complete help phrase can end a clause even when the question continues.
 HELP_PREFIX = re.compile(r"^(?:(?:请问|我想请教|请教一下|请帮我看看|帮我看看|能不能帮我|麻烦帮我|请帮我|帮帮我)[\s，,：:]*)+")
-HELP_SUFFIX = re.compile(
-    r"(?:(?:(?:我)?(?:不知道|想知道)?(?:应该|该|要)?(?:怎么|怎样|如何)(?:办|做|画|写|解|算|学|理解)(?:才对|才好|比较好)?"
-    r"|有什么(?:思路|建议)|能(?:教教我|讲讲吗)|求助|谢谢)[\s，,：:。！!？?]*)+$"
+HELP_CLAUSE = re.compile(
+    r"(?:(?:我)?(?:不知道|想知道)?(?:应该|该|要)?(?:怎么|怎样|如何)"
+    r"(?:办|做|画|写|解|算|学|读|理解)(?:才对|才好|比较好)?"
+    r"|有什么(?:思路|建议)|(?:能不能|能|可以)(?:教教我|讲讲|讲一下|解释一下)|求助|谢谢)"
+    r"[吗呢啊呀吧嘛啦呐]*(?=\s*(?:$|[，,、；;。！？!?]))"
 )
-
 
 def direct_text_score(query, row):
     from .index import required_text_terms, terms
     # A topic match alone cannot establish which skill the user is asking about.
     content = HELP_PREFIX.sub("", query.strip(" \t\r\n。！？!?"))
-    content = HELP_SUFFIX.sub("", content).strip(" ，,：:")
+    content = HELP_CLAUSE.sub(" ", content).strip(" \t\r\n，,：:；;。！？!?、")
     requested = terms(content) - terms(row["topic"])
     body = STAGE.sub("", row["text"], count=1) if row["kind"] == "exercise" else row["text"]
     matched = len(requested & terms(body))
