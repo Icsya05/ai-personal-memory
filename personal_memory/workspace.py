@@ -180,7 +180,8 @@ class Library(Store):
         app, token = uuid4().hex, secrets.token_urlsafe(32)
         with self.connection(write=True) as db:
             if db.execute("SELECT 1 FROM workspace_grants WHERE active=1 AND name=?", (name,)).fetchone():
-                raise Problem(409, "请为不同的连接取不同的名字")
+                raise Problem(409, "已有同名连接。若遗失旧配置，请取消并在 AI 连接列表撤销同名连接，再用原名重建并替换客户端配置。"
+                                   "原记忆会保留，指定的记忆和长任务须重新授权。若要保留旧连接，请另取名称。")
             db.execute("INSERT INTO workspace_grants (id,name,role,scope,digest) VALUES (?,?,?,?,?)",
                        (app, name, role, scope, digest(token)))
         if getattr(sys, "frozen", False):

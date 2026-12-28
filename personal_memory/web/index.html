@@ -114,6 +114,7 @@
       <label>权限<select name="role"><option value="reader">只读</option><option value="writer">读取和写入</option></select></label>
       <label>可检索范围<select name="scope"><option value="selected">仅指定的记忆和它自己写入的记忆</option><option value="all_self">全部有效的本人记忆，含未来新增</option></select></label>
       <small id="scopeHint"></small>
+      <small id="grantError" role="alert" hidden></small>
     </div>
     <div class="actions"><button type="button" class="close">取消</button><button class="primary">生成配置</button></div>
   </form>

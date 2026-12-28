@@ -354,7 +354,9 @@ function connections(){
 function hint(){
   $('#scopeHint').textContent=grant.scope.value==='selected'?'在记忆编辑页勾选这个连接，就能分享单条记忆。':'这个连接可以查到之前和以后记录的所有有效本人记忆。';
 }
-$('#add').onclick=()=>{$('#grantForm').reset();hint();$('#grant').showModal()};
+const grantError=$('#grantError');
+$('#add').onclick=()=>{$('#grantForm').reset();grantError.hidden=true;hint();$('#grant').showModal()};
+$('#grantForm').oninput=()=>grantError.hidden=true;
 grant.scope.onchange=hint;
 function format(){
   const c=config.config, id='memory_'+config.id.slice(0,10);
@@ -366,7 +368,15 @@ $('#format').onchange=format;
 $('#grantForm').onsubmit=e=>{
   e.preventDefault();
   submit(e.submitter,async()=>{
-    config=await api('/connections','POST',Object.fromEntries(new FormData(e.target)));
+    grantError.hidden=true;
+    try{
+      config=await api('/connections','POST',Object.fromEntries(new FormData(e.target)));
+    }catch(error){
+      if(error instanceof TypeError)throw error;
+      grantError.textContent=error.message;
+      grantError.hidden=false;
+      return;
+    }
     $('#grant').close(); format(); $('#secret').showModal(); await refresh();
   });
 };
