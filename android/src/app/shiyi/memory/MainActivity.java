@@ -24,7 +24,6 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         try(InputStream rules=getAssets().open("methods.json"); InputStream guide=getAssets().open("transfer.json")){
             engine=new Engine(new File(getFilesDir(),"memories.json"));
             engine.loadRules(rules);

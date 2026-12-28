@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.WindowManager;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
@@ -43,6 +44,9 @@ public final class LocalAcceptance extends Instrumentation {
             Intent intent = new Intent(getTargetContext(), MainActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             app = (MainActivity) startActivitySync(intent);
+            runOnMainSync(() -> check(
+                (app.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) == 0,
+                "MainActivity must allow system screenshots"));
             dispatcher = MainActivity.class.getDeclaredMethod("dispatch", String.class, JSONObject.class);
             dispatcher.setAccessible(true);
             recordAndCheck(restart);
