@@ -265,7 +265,7 @@ class Store:
         db.execute("UPDATE memories SET superseded_by=?, updated_at=?, version=version+1 WHERE id=?",
                    (replacement["id"], replacement["updated_at"], old["id"]))
 
-    def create(self, data, client, *, transaction=None):
+    def create(self, data, client, *, transaction=None, validate_new=None):
         unknown_fields = data.keys() - (FIELDS | {"source_id", "replaces"})
         if unknown_fields:
             raise Problem(400, "unknown memory field", code="unknown_field", fields=sorted(unknown_fields))
@@ -307,6 +307,9 @@ class Store:
                 if old["deleted"] or old["fingerprint"] != fingerprint:
                     raise Problem(409, "source ID already used")
                 return False, public(old)
+            # Entry points can constrain new writes without changing idempotent retries.
+            if validate_new is not None:
+                validate_new(record, replaces)
             if record["preference_key"] and record["kind"] == "unclassified":
                 record["kind"] = "preference"
             resolved = self.resolve_write_topic(db, client["user"], data, record)

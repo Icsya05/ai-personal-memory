@@ -11,7 +11,7 @@ from mcp.types import ToolAnnotations
 from personal_memory.coverage import coverage, requirements_for
 from personal_memory.workspace import Library
 from personal_memory.transfer import INSTRUCTION
-from personal_memory import projects
+from personal_memory import context, projects
 from personal_memory.store import Problem
 
 
@@ -143,14 +143,17 @@ def make_bridge(library, token):
                                    "preference", "exercise", "task", "background", "unclassified"] = "unclassified",
                      method: str | None = None, valid_until: str | None = None,
                      fact_key: str | None = None, replaces: dict | None = None,
-                     stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None = None) -> dict:
+                     stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None = None,
+                     replacement_intent: Literal["permanent"] | None = None) -> dict:
             """保存有依据的原话。source_id 每条唯一，重试复用。日期 YYYY-MM-DD。区分本人、他人和助手。
             会变化的目标、基础、时间和限制用稳定的 fact_key 如 profile.target。全局背景仅在明确通用时用 profile.global.stage。
             同一知识点的练习和基础沿用具体标签如 skill.dp，练习用 exercise，可填真实作答阶段 stage 和迁移做法 method（说明适用条件、关键动作、保留或排除什么），不能把助手解答当作独立完成。
             本人偏好用 preference。先查已有记录，沿用同一主题和具体 fact_key，如 drink.coffee，喜恶变化不要换标签。
             每项偏好单独保存。用原话的发生日期，补录时不能使用今天。长期变化自动更新，临时变化填 valid_until，
             一次性要求存 experience，给别人买用 other，模糊猜测不写。按场景区分标签，如 drink.work.coffee。
-            其他事实仅明确更新本人同主题同 fact_key 时，replaces 传自己写入的旧记录 id 和 version。"""
+            其他事实仅明确永久更正本人同主题同 fact_key 时，replaces 传自己写入的旧记录 id 和 version。
+            本人 profile.* 档案的临时变化只填 valid_until（含当天），不传 replaces。永久更正用 replaces。只有用户明确永久更正且新版确有有效期时，才同时传 valid_until、replaces 和 replacement_intent="permanent"。
+            review_replacement 表示尚未写入。如果用户已明确是临时变化，保留原 source_id、occurred_on、valid_until，去掉 replaces 后重试，无需再问。"""
             client = library.authorize(token)
             if client["role"] != "writer":
                 raise ValueError("Write access required")
@@ -165,7 +168,23 @@ def make_bridge(library, token):
                         subject=subject, kind=kind, method=method, valid_until=valid_until, fact_key=fact_key)
             if replaces is not None:
                 data["replaces"] = replaces
-            created, row = library.create(data, client)
+            def validate_new(record, replacement):
+                if replacement_intent == "permanent" and replacement is None:
+                    raise Problem(400, "永久更正须提供本人同一事实的旧记录 id 和 version",
+                                  code="required_field", fields=("replaces",))
+                if (replacement and record["valid_until"] and record["subject"] == "self"
+                        and record["kind"] in context.FACETS and (record["fact_key"] or "").startswith("profile.")
+                        and replacement_intent != "permanent"):
+                    raise Problem(409, "期限和永久替换同时填写，需明确这次变化的性质", code="review_replacement")
+
+            try:
+                created, row = library.create(data, client, validate_new=validate_new)
+            except Problem as error:
+                if not error.issue or error.issue["code"] != "review_replacement":
+                    raise
+                return dict(status="review_replacement", created=False, reason=str(error),
+                            next="临时变化只填期限。如果用户已说明是临时变化，保留 source_id、发生日期和期限，去掉 replaces 后重试。"
+                                 "若已明确永久更正，保留 replaces。新版确有期限时同时填 replacement_intent=permanent。意图不明确时先确认。")
             library.used(client, "remember")
             return {"created": created, "id": row["id"], "version": row["version"],
                     "superseded": row["superseded"]}
