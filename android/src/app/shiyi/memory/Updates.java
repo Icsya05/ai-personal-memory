@@ -124,7 +124,7 @@ final class Updates {
     static HttpsURLConnection open(String url)throws Exception{
         if(!API.equals(url)&&!trusted(url))throw new IOException("Untrusted URL");
         for(int i=0;i<=4;i++){
-            HttpsURLConnection h=(HttpsURLConnection)new URL(url).openConnection(Proxy.NO_PROXY);
+            HttpsURLConnection h=(HttpsURLConnection)new URL(url).openConnection();
             h.setInstanceFollowRedirects(false);h.setConnectTimeout(30000);h.setReadTimeout(30000);
             h.setRequestProperty("User-Agent","Shiyi-Updater/1");h.setRequestProperty("Accept-Encoding","identity");
             h.setRequestProperty("Accept",API.equals(url)?"application/vnd.github+json":"application/octet-stream");
