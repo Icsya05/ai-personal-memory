@@ -27,17 +27,26 @@ def main():
     p.add_argument("--windows",type=Path,required=True)
     p.add_argument("--android",type=Path,required=True)
     p.add_argument("--android-version-code",type=int,required=True)
-    p.add_argument("--encrypted-key",type=Path,required=True)
+    group=p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--encrypted-key",type=Path)
+    group.add_argument("--dpapi-key",type=Path)
     p.add_argument("--config",type=Path,default=Path("personal_memory/web/update-config.json"))
     p.add_argument("--out",type=Path,required=True)
     args=p.parse_args()
-    if args.out.name!="shiyi-update.json" or args.out.exists() or not args.encrypted_key.is_file():
+    if args.out.name!="shiyi-update.json" or args.out.exists() or not (args.encrypted_key or args.dpapi_key).is_file():
         p.error("use a new shiyi-update.json and an external encrypted signing key")
-    key=serialization.load_pem_private_key(args.encrypted_key.read_bytes(),getpass("Release key passphrase: ").encode())
+    if args.dpapi_key:
+        from tools.provision_update_key import load_dpapi_key
+        key=load_dpapi_key(args.dpapi_key)
+    else:
+        from tools.provision_update_key import outside_repo
+        key=serialization.load_pem_private_key(outside_repo(args.encrypted_key).read_bytes(),getpass("Release key passphrase: ").encode())
     pub=key.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
     config=json.loads(args.config.read_text(encoding="utf-8"))
     if config.get("version")!=args.version or config.get("public_key_spki")!=base64.b64encode(pub).decode():
         raise ValueError("Signing key or target version differs from the pinned build configuration")
+    if not 1 <= args.android_version_code <= 2100000000:
+        raise ValueError("Invalid Android versionCode")
     v=version_key(args.version)
     manifest={"schema":1,"repo":REPO,"version":args.version,"tag":"v"+args.version,"assets":{
         "windows":asset(args.windows),"android":asset(args.android,args.android_version_code)}}
