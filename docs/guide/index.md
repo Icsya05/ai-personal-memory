@@ -17,7 +17,7 @@
 | Claude Code、ChatGPT 或其他客户端 | [其他客户端](other-clients.md) |
 | 有错误或需要恢复 | [常见问题](troubleshooting.md) |
 
-[打开 GitHub 下载页面](https://github.com/Icsya05/ai-personal-memory/releases) ｜ Word 完整教程随已验正式版本发布
+[打开 GitHub 下载页面](https://github.com/Icsya05/ai-personal-memory/releases) ｜ [下载 Word 完整教程](Shiyi-User-Guide.docx)
 
 ## 请先理解三件事
 
@@ -27,7 +27,7 @@
 
 ## 平台状态
 
-本教程面向 0.7.0-preview.8 候选及之后相应版本。该候选尚未公开发布时，只能使用 Releases 已有版本；旧版功能、默认服务器和界面可能不同。Windows 和 Android 的新候选已构建，真实首尔注册与找回、两账号普通记忆/长任务服务器读写隔离已实测；Windows 与 Android 真机同账号双向自动同步、DSH Go 1.7 本机引擎自然语言只读查询均已通过验证；Windows DSH V4.1 Flash 已真实验证自动调用及证据回答（带项目名），泛化问法仍可能漏查。不要把参考配置理解为某个平台官方插件已正式上架。
+本教程面向 0.7.0-preview.9 预览版。Windows 和 Android 的新包均按预览版发布；旧版功能、默认服务器和界面可能不同。实际注册、找回、两端同账号双向自动同步已通过此前实测；DSH Desktop 与 DSH Go 的自然语言只读检索已通过实测。不同模型、问法和平台的自动调用表现可能不同，未验收的平台明确标记为参考。
 
 
-本轮 0.7.0-preview.8 后续合并候选新增：私人 ChatGPT 接入、普通记忆 16 MiB 协商容量、长任务外部文件链接与按需下载、可信设备恢复码、软件内更新和固定 Windows MCP 路径。候选通过合成测试，正式生产迁移、发布签名与真机验收完成后方可将这部分描述为已上线功能。
+preview.9 新增：普通记忆 16 MiB 协商容量（生产服务已部署，真实合成测试账号完成精确 16 MiB 上传、下载和两账号隔离验证），长任务外部文件链接与按需下载、可信设备恢复码、软件内签名更新和固定 Windows MCP 路径。私人 ChatGPT 连接站点与 MCP 已实测部署、未配对时拒绝读取；完整配对和移动端最终验收仍需确认。Windows 与 Android 新安装包已核对签名配置，首次升级旧版本可能需要手动安装。预览版不等于正式公共 ChatGPT 应用已上架。
