@@ -197,6 +197,17 @@ class Library(Store):
                        (app, name, role, scope, digest(token)))
         if getattr(sys, "frozen", False):
             command = Path(sys.executable).with_name("MemoryMCP.exe")
+            stable = command.parent.parent / "MemoryMCP.exe"
+            marker = stable.parent / "active-version.txt"
+            if stable.is_file() and marker.is_file():
+                try:
+                    current=marker.read_text(encoding="utf-8").strip()
+                    updates.version_key(current)
+                    installed = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Programs" / "Shiyi"
+                    if stable.parent.resolve() == installed.resolve() and (stable.parent / current / "MemoryMCP.exe").is_file():
+                        command=stable
+                except (ValueError,OSError):
+                    pass
             args = []
         else:
             command = Path(sys.executable)

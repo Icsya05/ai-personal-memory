@@ -98,4 +98,23 @@ class UpdateManifestTests(unittest.TestCase):
                 with self.assertRaises(HTTPError):ui.request("POST","/update/install",{"version":"0.7.0-preview.9"})
                 with self.assertRaises(HTTPError):ui.request("POST","/update/check",{"url":"https://bad.invalid"})
             finally:server.shutdown();t.join()
+    def test_installed_grant_uses_fixed_bridge_without_affecting_portable(self):
+        import tempfile,sys,os
+        from pathlib import Path
+        from unittest.mock import patch
+        from personal_memory.workspace import Library
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            base=root/"Programs"/"Shiyi"
+            version=base/"0.7.0-preview.8";version.mkdir(parents=True)
+            (version/"MemoryMCP.exe").touch();(base/"MemoryMCP.exe").touch()
+            (base/"active-version.txt").write_text(version.name)
+            store=Library(root/"test.sqlite3")
+            with patch.dict(os.environ,{"LOCALAPPDATA":folder}),patch.object(sys,"frozen",True,create=True),patch.object(sys,"executable",str(version/"Shiyi.exe")):
+                grant=store.grant({"name":"fixture","role":"reader","scope":"selected"})
+                self.assertEqual(Path(grant["config"]["command"]),base/"MemoryMCP.exe")
+            portable=root/"Portable";portable.mkdir()
+            with patch.object(sys,"frozen",True,create=True),patch.object(sys,"executable",str(portable/"Shiyi.exe")):
+                grant=store.grant({"name":"portable-fixture","role":"reader","scope":"selected"})
+                self.assertEqual(Path(grant["config"]["command"]),portable/"MemoryMCP.exe")
 if __name__=="__main__":unittest.main()

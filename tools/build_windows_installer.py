@@ -36,13 +36,18 @@ def build(bundle, output, version):
             '    public const string BundleSha256 = "' + digest + '";\n'
             "}\n", encoding="utf-8",
         )
+        launcher = stage / "MemoryMCP.exe"
+        subprocess.run([str(compiler), "/nologo", "/target:exe", "/platform:x64", "/optimize+",
+                        "/codepage:65001", f"/out:{launcher}", str(ROOT / "tools/McpLauncher.cs"),
+                        str(ROOT / "tools/ReleaseVersion.cs")], check=True)
         target = stage / "Setup.exe"
         subprocess.run([
             str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
             "/codepage:65001", "/reference:System.IO.Compression.dll",
             "/reference:System.IO.Compression.FileSystem.dll",
             "/reference:System.Windows.Forms.dll", "/reference:Microsoft.CSharp.dll",
-            f"/out:{target}", f"/resource:{bundle},Bundle", str(ROOT / "tools/Setup.cs"), str(info),
+            f"/out:{target}", f"/resource:{bundle},Bundle", f"/resource:{launcher},McpLauncher",
+            str(ROOT / "tools/Setup.cs"), str(ROOT / "tools/ReleaseVersion.cs"), str(info),
         ], check=True)
         target.replace(output)
     print("Embedded portable SHA-256:", digest)
