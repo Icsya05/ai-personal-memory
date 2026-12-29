@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-6N/cXaFRjhqaei8JXsoKA2NQrkfEAqdp/BsDrUlLjHQ='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yWUhprqsDRc/CCG6fBWEQcnQbhOG+hq/DNOUY4WAU9g='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <script>
 (() => {
+  const project = '' // Set only by tools/build_verification.py at build time.
   const fragment = new URLSearchParams(location.hash.slice(1))
   const query = new URLSearchParams(location.search)
   // Remove the entire authentication response before rendering. Never persist a session here.
@@ -15,12 +16,102 @@
   const failed = [query, fragment].some(p =>
     ['error', 'error_code', 'error_description'].some(name => p.has(name)))
   const expired = [query, fragment].some(p => p.get('error_code') === 'otp_expired')
+  if (!failed && fragment.get('type') === 'recovery' && project) {
+    const single = name => fragment.getAll(name).length === 1 && fragment.get(name)
+    const token = single('access_token')
+    const lifetime = Number(single('expires_in'))
+    const expires = fragment.has('expires_at') ? Number(single('expires_at'))*1000 : Infinity
+    const until = Math.min(expires, Date.now()+Math.min(600,lifetime)*1000)
+    if (window.top !== window || location.protocol !== 'https:' || query.size ||
+        !single('type') || !single('refresh_token') || single('token_type') !== 'bearer' ||
+        !token || !/^[\w.-]{1,8192}$/.test(token) || !Number.isSafeInteger(lifetime) ||
+        lifetime <= 0 || !Number.isSafeInteger(until) || until <= Date.now()) {
+      document.documentElement.dataset.state = 'expired'
+      return
+    }
+    resetPage(project, token, until)
+    return
+  }
   // A display hint for the signup flow only. The app authenticates independently.
   const signup = fragment.get('type') === 'signup' && fragment.get('access_token')
     && fragment.get('refresh_token') && fragment.get('token_type')?.toLowerCase() === 'bearer'
   const state = failed ? (expired ? 'expired' : 'failed') : signup ? 'confirmed' : 'unknown'
   document.documentElement.dataset.state = state
 })()
+
+function resetPage(project, bearer, until) {
+  const [ref, apikey] = project.split(':')
+  const endpoint = 'https://' + ref + '.supabase.co/auth/v1/'
+  const state = value => document.documentElement.dataset.state = value
+  const field = id => document.getElementById(id)
+  let pending, timer, spent = false
+  function finish(outcome) {
+    bearer = ''
+    clearTimeout(timer)
+    pending?.abort()
+    for (const input of document.querySelectorAll('input')) input.value = ''
+    state(outcome)
+  }
+  // No session persistence or refresh. Never accept a destination from the link.
+  async function auth(path, method, body) {
+    if (!bearer || Date.now() >= until) throw Error()
+    const control = pending = new AbortController()
+    const timeout = setTimeout(() => control.abort(), 12000)
+    try {
+      const response = await fetch(endpoint+path, {
+        method, headers: {apikey, Authorization:'Bearer '+bearer, 'Content-Type':'application/json'},
+        body:JSON.stringify(body), credentials:'omit', cache:'no-store',
+        redirect:'error', referrerPolicy:'no-referrer', signal:control.signal
+      })
+      if (!response.ok) throw Error()
+      return method === 'POST' ? null : await response.json()
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  const expire = () => finish(spent ? 'uncertain' : 'expired')
+  timer = setTimeout(expire, until-Date.now())
+  addEventListener('pagehide', expire, {once:true})
+  addEventListener('hashchange', () => {
+    history.replaceState(null, '', location.pathname)
+    expire()
+  })
+  addEventListener('DOMContentLoaded', () => {
+    if (!bearer) return
+    state('recovery')
+    document.title = '拾忆 · 重置登录密码'
+    field('change').onclick = async () => {
+      if (spent || !bearer) return
+      const email = field('email').value.trim().toLowerCase()
+      const password = field('password').value
+      if (!email || !field('email').checkValidity() || password.length < 8 ||
+          password !== field('confirm').value) {
+        field('notice').textContent = '请填写账号邮箱，两次密码须相同且至少 8 位。'
+        return
+      }
+      spent = true
+      field('change').disabled = true
+      field('notice').textContent = '正在重置…'
+      for (const input of document.querySelectorAll('input')) input.value = ''
+      let outcome = 'invalid'
+      try {
+        // Verify the intended account with Auth before sending the password.
+        const user = await auth('user','GET')
+        if (!user.id || user.email?.toLowerCase() !== email) return
+        outcome = 'uncertain'
+        const updated = await auth('user','PUT',{password})
+        if (updated?.id === user.id) outcome = 'changed'
+      } catch {
+        // Do not reflect provider errors, credentials or addresses into the UI.
+      } finally {
+        if (outcome !== 'invalid') {
+          try { await auth('logout?scope=local','POST') } catch { /* best effort */ }
+        }
+        if (bearer) finish(outcome)
+      }
+    }
+  }, {once:true})
+}
 </script>
 <title>拾忆 · 邮箱验证</title>
 <link rel="icon" href="data:,">
@@ -40,6 +131,16 @@ p{margin:0;color:#56516e;text-wrap:pretty}
 strong{color:#5542c8}
 footer{border-top:1px solid #e9e7f4;margin-top:28px;padding-top:20px;color:#77718e;font-size:13px}
 section,.tick,.warning{display:none}
+.recovery label{display:block;text-align:left;margin:10px 0}
+.recovery input,.recovery button{font:inherit;width:100%;padding:9px 12px;border-radius:12px;border:1px solid #c9c6dd}
+.recovery button{background:#5542c8;color:white;cursor:pointer;margin-top:8px}
+.recovery button:disabled{opacity:.55}
+#notice{color:#9e3812}
+[data-state=recovery] .recovery,
+[data-state=changed] .changed,[data-state=changed] .tick,
+[data-state=invalid] .invalid,[data-state=uncertain] .uncertain{display:block}
+[data-state=recovery] .art{display:none}
+
 [data-state=confirmed] .confirmed,[data-state=confirmed] .tick,
 [data-state=expired] .expired,[data-state=failed] .failed,
 :is([data-state=expired],[data-state=failed]) .warning,
@@ -72,19 +173,40 @@ section,.tick,.warning{display:none}
     <h1>邮箱验证成功</h1>
     <p>可以关闭此页了。回到拾忆，打开<strong>「账号与同步」</strong>，用刚注册的邮箱登录，点击<strong>「登录并同步」</strong>。</p>
   </section>
+  <section class="recovery">
+    <h1>重置拾忆登录密码</h1>
+    <p>仅在本人申请重置后继续。请使用与独立同步口令不同的新密码。</p>
+    <label>收件账号邮箱<input id="email" type="email" autocomplete="off"></label>
+    <label>新登录密码<input id="password" type="password" autocomplete="new-password" placeholder="至少 8 位"></label>
+    <label>再次输入新密码<input id="confirm" type="password" autocomplete="new-password"></label>
+    <p id="notice" role="status"></p>
+    <button id="change" type="button">设置新登录密码</button>
+  </section>
+  <section class="changed">
+    <h1>登录密码已更新</h1>
+    <p>请回拾忆使用新密码登录。独立同步口令保持不变。</p>
+  </section>
+  <section class="invalid">
+    <h1>无法核实账号</h1>
+    <p>请检查邮箱和网络，回拾忆重新申请重置邮件。</p>
+  </section>
+  <section class="uncertain">
+    <h1>未确认密码更新</h1>
+    <p>请回拾忆尝试用新密码登录。如未成功，请重新申请邮件并使用不同的强密码。</p>
+  </section>
   <section class="expired">
     <h1>链接已使用或已过期</h1>
-    <p>如果之前点过链接，请先回拾忆尝试登录。若仍提示邮箱未验证，请重新申请验证邮件，打开最新一封。</p>
+    <p>请回拾忆尝试登录。如果需要找回密码或验证邮箱，请重新申请并打开最新邮件。</p>
   </section>
   <section class="failed">
     <h1>未能完成邮箱验证</h1>
-    <p>请从最新的拾忆验证邮件打开完整链接。如果仍然失败，请联系提供项目连接码的人。</p>
+    <p>请从最新邮件打开完整链接。如果仍然失败，请联系管理员。</p>
   </section>
   <section class="unknown">
     <h1>拾忆邮箱验证</h1>
-    <p>请从注册邮件里的确认链接打开此页。如果你已经验证过邮箱，直接回拾忆登录即可。</p>
+    <p>请从最新邮件打开完整链接。若重置链接未显示设置密码的页面，请联系管理员确认重置页已配置。</p>
   </section>
-  <footer>手机端请先点「连接」 · 此页无需输入密码或同步口令</footer>
+  <footer>手机端请先点「连接」 · 此页绝不要求独立同步口令</footer>
 </main>
 </body>
 </html>

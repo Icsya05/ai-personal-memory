@@ -322,7 +322,9 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<label>独立同步口令<input id="syncSecret" type="password" autocomplete="off" placeholder="至少 10 位，请另外妥善保存"></label>'+
   '<p>换机解密需要这串口令，忘记后无法从云端找回。首次登录将绑定本机库。</p>'+
   '<label class="agree"><input type="checkbox" id="syncConsent">我同意加密同步本机全部本人记忆、历史和后续删除。</label>'+
-  '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div></section>'+
+  '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div>'+
+  '<div class="syncButtons"><button id="syncForgot">忘记登录密码？发送重置邮件</button></div>'+
+  '<p>找回密码只需填写账号邮箱，不会开启同步，也不能找回独立同步口令。</p></section>'+
   '<section id="syncActive" hidden><p id="syncAccount"></p><p id="syncDetails"></p>'+
   '<section class="taskOpt"><label class="agree"><input id="syncTasks" type="checkbox">同步长任务</label>'+
   '<p>本机所有长任务、进度、作答、别名、资料文字和删除会单独加密同步。原文件、关联关系、对话编号和 AI 授权留在本机。各设备分别开启，关闭后云端副本仍保留。</p>'+
@@ -473,6 +475,24 @@ async function sync(){
   }
   status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
 }
+async function forgotPassword(){
+  const project=el('Project').value.trim(),email=el('Email').value.trim()
+  if(active.key||!panel.open)return
+  if(!email||!el('Email').checkValidity())throw Error('请先填写有效的账号邮箱。')
+  if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
+  if(!projectPattern.test(project))throw Error('请检查项目连接码。')
+  el('Pass').value=el('Secret').value=''
+  el('Consent').checked=false
+  // With no redirect_to or referrer, Auth uses the project's configured Site URL.
+  // Never turn a recovery request into a local session or a sync operation.
+  try{
+    await request({project},'auth/v1/recover',{email})
+  }catch(e){
+    if(e instanceof TypeError||e.name==='AbortError')throw e
+    throw Error('重置请求未完成，请稍后重试或检查邮件服务设置。')
+  }
+  status('如果该邮箱已注册，请打开最新重置邮件设置登录密码，再回到拾忆登录。独立同步口令不变。')
+}
 async function login(register){
   const project=el('Project').value.trim(),email=el('Email').value.trim()
   const password=el('Pass').value,secret=el('Secret').value
@@ -528,6 +548,7 @@ el('Close').onclick=()=>panel.close()
 panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false})
 el('SignIn').onclick=()=>perform(()=>login(false))
 el('SignUp').onclick=()=>perform(()=>login(true))
+el('Forgot').onclick=()=>perform(forgotPassword)
 el('Now').onclick=()=>perform(sync)
 el('Tasks').onchange=()=>{
   const on=el('Tasks').checked

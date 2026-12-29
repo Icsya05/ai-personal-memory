@@ -10,9 +10,16 @@
 
 在专用项目的 Authentication → URL Configuration 中，把 Site URL 设为你控制的 HTTPS 验证页完整地址，保存后用新邮件验证。默认的 localhost:3000 在手机或没有运行开发服务器的电脑上打不开。保留默认注册邮件中的 `{{ .ConfirmationURL }}`，邮件要先交给 Supabase 验证。不要把按钮直接指向静态页面。
 
-本仓库提供 [verification/index.html](verification/index.html)。独立部署时只需发布 verification 目录，建议使用独立域名并开启 HTTPS。使用未修改的静态页面，不添加分析脚本。当前客户端使用邮箱密码注册，页面只显示注册回执并清除地址参数，实际登录仍由客户端完成。它不处理找回密码或 OAuth。若项目已有其他登录流程，请分别配置跳转，避免覆盖现有站点。
+[默认静态页面](verification/index.html)只回执注册，加载时清除地址参数。页面显示不等于已登录，实际认证仍由客户端完成。如需同时启用密码找回，使用下方生成的同一入口替代默认页。已有其他登录流程的项目不要直接覆盖 Site URL。
 
-修改内联脚本后须更新 CSP 中对应的 SHA-256。运行 `python tools/check_verification.py` 可在装有 Edge 和 Playwright 的环境验证页面。附加部署后的完整网址参数可测试线上版本。测试仅用虚构参数，不要传入邮件里的真实验证链接。
+### 找回登录密码
+
+1. 管理员在仓库根目录运行 `python tools/build_verification.py ../shiyi-auth-page "<项目ID>:<sb_publishable_开头的公开密钥>"`，用实际值替换占位符和尖括号。输出目录必须尚不存在。每个项目独立生成，只使用和应用相同的公开连接码。生成器限定可请求的项目并更新脚本 CSP 哈希。不要填管理密钥或个人会话。
+2. 在自己控制的专用 HTTPS 源发布输出的 index.html。使用最终完整路径作为 Auth 的 Site URL，避免重定向和通配。建议响应头添加 `Cache-Control: no-store` 和 `Content-Security-Policy: frame-ancestors 'none'`。不接入分析、第三方脚本、日志采集或邮件链接跟踪。保留注册和 Reset Password 模板中的 `{{ .ConfirmationURL }}`。对外发信需要已验证的 SMTP 或发信钩子，默认服务只给团队成员投递。
+3. 用专用测试邮箱确认注册、邮件回跳、找回及新密码登录。客户端按 [Supabase 邮箱密码流程](https://supabase.com/docs/guides/auth/passwords)发送邮箱，不传自定义回跳。此页只支持 [隐式回调](https://supabase.com/docs/guides/auth/sessions/implicit-flow)，不处理 PKCE、OAuth 或需要额外身份验证的变更。未配置重置页的旧站点收到邮件也无法完成改密。
+4. 使用最新邮件，仅在本人申请后操作。回调加载时清除网址参数，忽略刷新令牌。重置会话仅在本页内存保留，最长十分钟，刷新、离开或一次有效提交后需重新申请。提交时先用 Auth 核实邮箱再更新密码，更新后尝试注销本次恢复会话。页面不保存会话，不保证已签发的访问令牌立即失效。链接有效性仍由 Auth 控制。网络断开无法确认结果时，请先尝试新密码登录。原独立同步口令不能通过邮件找回。
+
+本地验证用 Node、Playwright、Edge 和 Python 运行 `node tests/password_reset.cjs`，可用 PYTHON 指定解释器。测试拦截所有页面请求，仅使用合成项目和账号。另可运行 `python tools/check_verification.py` 检查默认注册回执。传入页面网址时只使用无参数的回调页地址，不要传真实邮件链接。
 
 ### 客户端设置
 
