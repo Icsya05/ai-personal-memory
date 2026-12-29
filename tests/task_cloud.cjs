@@ -10,6 +10,7 @@ async function test(){
     create table auth.users(id uuid primary key);insert into auth.users values ('${a}'),('${b}');
     create function auth.uid() returns uuid language sql as $$
     select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+    create function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),'')::jsonb,'{}'::jsonb)$$;
     grant usage on schema auth to authenticated`)
   const setup=fs.readFileSync('supabase/tasks.sql','utf8')
   await sql.exec(setup); await sql.exec(setup)

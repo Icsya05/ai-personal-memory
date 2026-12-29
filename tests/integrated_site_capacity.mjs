@@ -26,6 +26,7 @@ try{
  await pg.exec("set role authenticated;select set_config('request.jwt.claim.sub','"+owner+"',false);select set_config('request.jwt.claims','{}',false)")
  let state=await rpc("select public.shiyi_read(-1) as r")
  assert.equal(state.site_projection_ready,true);assert.equal(state.max_payload_bytes,16777216)
+ await assert.rejects(rpc("select public.shiyi_site_pair_create($1,1,$2::jsonb) as r",[instance,JSON.stringify([{id,topic:'fixture',text:'future',occurred_on:'2099-01-01'}])]))
  const pair=await rpc("select public.shiyi_site_pair_create($1,1,$2::jsonb) as r",[instance,records('first synthetic')])
  const grant=(await rpc("select public.shiyi_site_grants() as r")).grants[0]
  await pg.exec("reset role;set role anon;select set_config('request.jwt.claim.sub','',false)")

@@ -128,6 +128,9 @@ export function createHandler({store,backend,key,clock=()=>Math.floor(Date.now()
         if(!row?.sealed||row.expires<=clock())return toolFail(id,'尚未连接拾忆或授权已到期，请在私人站点重新连接。');
         const secret=await open(await keyImport(key),actor,row.instance,row.sealed);
         const data=cleanEvidence(await backend.recall(secret,row.instance,args.query.trim()),secret);
+        const current=await store.row(actor);
+        if(!current||current.instance!==row.instance||current.revision!==row.revision||current.sealed!==row.sealed||current.expires!==row.expires||current.expires<=clock())
+          return toolFail(id,'连接状态已改变，请重新查询。');
         return rpcResult(id,{content:[{type:'text',text:JSON.stringify(data)}]});
       }catch(e){if(e?.code==='rate_limited')return toolFail(id,'拾忆读取频率达到上限，请稍后重试。');return toolFail(id,'拾忆暂不可用或授权已撤销，请检查连接。');}
     }
@@ -149,7 +152,10 @@ export function createHandler({store,backend,key,clock=()=>Math.floor(Date.now()
         const response=await backend.claim(b.code,row.instance);
         if(!validSecret(response?.capability)||!Number.isSafeInteger(response.expires_in)||response.expires_in<1||response.expires_in>2592000)throw Error('Invalid backend response');
         const sealed=await seal(cryptoKey,actor,row.instance,response.capability);
-        await store.set(actor,row.revision,sealed,clock()+response.expires_in);
+        const expires=clock()+response.expires_in;
+        await store.set(actor,row.revision,sealed,expires);
+        const current=await store.row(actor);
+        if(!current||current.instance!==row.instance||current.revision!==row.revision+1||current.sealed!==sealed||current.expires!==expires||expires<=clock())throw Error('Changed concurrently');
         return json({linked:true});
       }catch{return err(503,'连接失败，请重新获取配对码。');}
     }

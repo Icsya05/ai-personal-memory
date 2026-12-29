@@ -13,7 +13,7 @@ create or replace function public.shiyi_read(known bigint) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare caller uuid := auth.uid();
 begin
-  if caller is null then raise insufficient_privilege; end if;
+  if caller is null or auth.jwt()->>'client_id' is not null or coalesce(auth.jwt()->>'is_anonymous','false')='true' then raise insufficient_privilege; end if;
   return coalesce((select jsonb_build_object('rev',rev,'payload',
     case when rev is distinct from known then ciphertext end)
     from shiyi_private.vaults where owner=caller), '{"rev":0}'::jsonb);
@@ -23,7 +23,7 @@ create or replace function public.shiyi_put(expected bigint, payload text) retur
 language plpgsql security definer set search_path = '' as $$
 declare caller uuid := auth.uid(); written bigint;
 begin
-  if caller is null then raise insufficient_privilege; end if;
+  if caller is null or auth.jwt()->>'client_id' is not null or coalesce(auth.jwt()->>'is_anonymous','false')='true' then raise insufficient_privilege; end if;
   if expected=0 then
     insert into shiyi_private.vaults values(caller,1,payload)
     on conflict (owner) do nothing returning rev into written;

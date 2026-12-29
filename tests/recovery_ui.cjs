@@ -41,15 +41,15 @@ async function exercise(browser,mobile){
    await p.goto(origin);await p.click('#cloudOpen');await p.locator('#syncSignIn:enabled').waitFor()
    return {p,state}
  }
- async function login(p,secret,email='owner@example.invalid'){
+ async function login(p,secret,email='owner@example.invalid',recovery=false){
    if(await p.locator('#syncProject').isEditable())await p.fill('#syncProject',project)
-   await p.fill('#syncEmail',email);await p.fill('#syncPass','fixture-password');await p.fill('#syncSecret',secret);await p.check('#syncConsent');await p.click('#syncSignIn')
+   await p.fill('#syncEmail',email);await p.fill('#syncPass','fixture-password');await p.fill('#syncSecret',secret);if(recovery)await p.check('#syncRecoveryMode');await p.check('#syncConsent');await p.click('#syncSignIn')
    await p.locator('#syncSignIn:enabled').waitFor({state:'attached'})
  }
  const a=await open([fixture],'recover-a')
  let b,other
  try{
-   await login(a.p,'fixture-sync-phrase')
+   await login(a.p,'SYR1-ordinary-existing-phrase')
    await a.p.locator('#syncNow:enabled').waitFor()
    await a.p.click('#syncRecovery summary')
    await a.p.fill('#syncRecoveryPass','wrong-password');await a.p.click('#syncMakeRecovery')
@@ -61,13 +61,13 @@ async function exercise(browser,mobile){
    assert.match(code,/^SYR1-/);assert.equal(await a.p.inputValue('#syncRecoveryPass'),'')
    const key=a.state.session.key
    await a.p.click('#syncHideRecovery');assert.equal(await a.p.inputValue('#syncRecoveryCode'),'')
-   b=await open([],'recover-b');await login(b.p,code);await b.p.locator('#syncNow:enabled').waitFor()
+   b=await open([],'recover-b');await login(b.p,code,'owner@example.invalid',true);await b.p.locator('#syncNow:enabled').waitFor()
    assert.equal(b.state.session.key,key);assert.equal(b.state.records[0].text,fixture.text)
-   other=await open([],'recover-other');await login(other.p,code,'other@example.invalid')
+   other=await open([],'recover-other');await login(other.p,code,'other@example.invalid',true)
    assert(!other.state.session.key)
    assert(!JSON.stringify(captured).includes(code))
    assert(!JSON.stringify(captured).includes(key))
-   assert(!JSON.stringify(captured).includes('fixture-sync-phrase'))
+   assert(!JSON.stringify(captured).includes('SYR1-ordinary-existing-phrase'))
    assert.deepEqual(issues,[])
    console.log('PASS',mobile?'Android layout':'Windows layout','re-auth, hidden code, fresh-device decryption, wrong owner, no recovery key in requests')
  }finally{await a.p.close();if(b)await b.p.close();if(other)await other.p.close()}

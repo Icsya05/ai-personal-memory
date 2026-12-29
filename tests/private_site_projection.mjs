@@ -16,6 +16,10 @@ test('only active owner-approved IDs and allowed fields',()=>{
   assert.throws(()=>makeProjection(rows,[b],today));
   assert.throws(()=>makeProjection(rows,[c],today));
   assert.deepEqual(makeProjection(rows,[c],today,{dropMissing:true}),[]);
+  const finite={...rows[0],valid_until:'2026-12-31'},future={...rows[0],occurred_on:'2026-12-30'};
+  assert.deepEqual(projectionChoices([finite],today),[]);
+  assert.deepEqual(projectionChoices([future],today),[]);
+  assert.deepEqual(makeProjection([finite],[a],today,{dropMissing:true}),[]);
 });
 test('bounded exact preview and no stale upload',async()=>{
   let snapshot={stamp:12,records:rows};let generation='g1';let sent=[];

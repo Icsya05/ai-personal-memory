@@ -13,13 +13,13 @@ revoke all on shiyi_tasks.snapshots from public,anon,authenticated;
 grant select,insert,update(rev,ciphertext) on shiyi_tasks.snapshots to authenticated;
 drop policy if exists task_owner on shiyi_tasks.snapshots;
 create policy task_owner on shiyi_tasks.snapshots for all to authenticated
-  using (owner=(select auth.uid())) with check (owner=(select auth.uid()));
+  using (owner=(select auth.uid()) and (select auth.jwt()->>'client_id') is null and coalesce((select auth.jwt()->>'is_anonymous'),'false')<>'true') with check (owner=(select auth.uid()) and (select auth.jwt()->>'client_id') is null and coalesce((select auth.jwt()->>'is_anonymous'),'false')<>'true');
 
 create or replace function public.shiyi_task_read(known bigint) returns jsonb
 language plpgsql stable security invoker set search_path='' as $$
 declare caller uuid := auth.uid();
 begin
-  if caller is null then raise insufficient_privilege; end if;
+  if caller is null or auth.jwt()->>'client_id' is not null or coalesce(auth.jwt()->>'is_anonymous','false')='true' then raise insufficient_privilege; end if;
   return coalesce((select jsonb_build_object('rev',rev,'payload',
      case when rev is distinct from known then ciphertext end)
      from shiyi_tasks.snapshots where owner=caller),'{"rev":0}'::jsonb);
@@ -29,7 +29,7 @@ create or replace function public.shiyi_task_put(expected bigint,payload text) r
 language plpgsql security invoker set search_path='' as $$
 declare caller uuid := auth.uid(); written bigint;
 begin
-  if caller is null then raise insufficient_privilege; end if;
+  if caller is null or auth.jwt()->>'client_id' is not null or coalesce(auth.jwt()->>'is_anonymous','false')='true' then raise insufficient_privilege; end if;
   if expected=0 then
     insert into shiyi_tasks.snapshots values(caller,1,payload)
     on conflict (owner) do nothing returning rev into written;

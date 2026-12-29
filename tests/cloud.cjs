@@ -10,7 +10,8 @@ async function main() {
   await sql.exec(`create schema auth; create role anon; create role authenticated;
     create table auth.users(id uuid primary key); insert into auth.users values ('${a}'), ('${b}');
     create function auth.uid() returns uuid language sql as $$
-    select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;`)
+    select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+    create function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),'')::jsonb,'{}'::jsonb)$$;`)
   const migration=fs.readFileSync('supabase/setup.sql','utf8')
   await sql.exec(migration); await sql.exec(migration)
   const use=uid=>sql.exec(`set role authenticated; set request.jwt.claim.sub='${uid}'`)

@@ -349,17 +349,17 @@ const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
 const encoder=new TextEncoder();
 const clip=(s,n)=>Array.from(s).slice(0,n).join('');
 function localDate(){
-  const d=new Date();
-  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+  // Private projection dates use UTC consistently with the server.
+  return new Date().toISOString().slice(0,10);
 }
 function projectionChoices(records,today=localDate()){
   if(!Array.isArray(records)||!dayPattern.test(today))throw Error('无法读取可分享记录。');
   const result=[],seen=new Set();
   for(const r of records){
     if(!r||typeof r!=='object'||!idPattern.test(r.id)||r.deleted||r.superseded||r.restoring||
-       (r.subject!==undefined&&r.subject!=='self')||(r.valid_until&&(!dayPattern.test(r.valid_until)||r.valid_until<today)))continue;
+       (r.subject!==undefined&&r.subject!=='self')||r.valid_until)continue;
     if(typeof r.topic!=='string'||!r.topic.trim()||Array.from(r.topic).length>150||
-       typeof r.text!=='string'||!r.text.trim()||typeof r.occurred_on!=='string'||!dayPattern.test(r.occurred_on))continue;
+       typeof r.text!=='string'||!r.text.trim()||typeof r.occurred_on!=='string'||!dayPattern.test(r.occurred_on)||r.occurred_on>today)continue;
     if(seen.has(r.id))throw Error('记录编号冲突，请先检查同步。');
     seen.add(r.id);
     result.push({id:r.id,topic:r.topic,text:clip(r.text,2000),occurred_on:r.occurred_on,truncated:Array.from(r.text).length>2000});
@@ -471,6 +471,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<label>账号邮箱<input id="syncEmail" type="email" autocomplete="email" placeholder="两端使用同一个邮箱"></label>'+
   '<label>登录密码<input id="syncPass" type="password" autocomplete="off" placeholder="至少 8 位"></label>'+
   '<label>独立同步口令<input id="syncSecret" type="password" autocomplete="off" placeholder="至少 10 位，请另外妥善保存"></label>'+
+  '<label class="agree"><input type="checkbox" id="syncRecoveryMode">使用恢复码登录（仅已有账号，非注册）</label>'+
   '<p>同步口令和登录密码不同。忘记同步口令，可在仍登录的设备验证账号后取得恢复码；也可使用事先保存的恢复码登录。首次登录会绑定本地库，日常自动同步无需重复输入口令。</p>'+
   '<label class="agree"><input type="checkbox" id="syncConsent">我同意加密同步本机全部本人记忆、历史和后续删除。</label>'+
   '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div>'+
@@ -588,14 +589,14 @@ const privateSite=makeNativeConnector({
 const siteBox=document.createElement('details')
 siteBox.id='shiyiPrivateSite'
 siteBox.innerHTML='<summary>ChatGPT 私人插件（预览）</summary>'+
-  '<p>Plus / Pro 等支持私人 Sites 的计划可连接。仅共享你主动勾选的本人记忆；不共享登录密码、同步口令、原文件或整库。不要选择健康、支付、凭证等敏感信息。</p>'+
+  '<p>Plus / Pro 等支持私人 Sites 的计划可连接。仅共享你主动勾选的本人记忆；不共享登录密码、同步口令、原文件或整库。不要选择健康、支付、凭证等敏感信息。临时有效期记录与未来日期记录暂不支持分享到私人插件。</p>'+
   '<p id="siteStatus" role="status">打开此项并加载授权。</p>'+
   '<button id="siteLoad" type="button">加载授权记录与连接</button><div id="siteGrants"></div>'+
   '<label>私人站点连接编号<input id="siteInstance" autocomplete="off" maxlength="32" spellcheck="false" placeholder="来自自己的私人站点"></label>'+
   '<label>搜索可分享的记录<input id="siteSearch" autocomplete="off" placeholder="主题或关键词"></label>'+
   '<p id="siteSelected">已选择 0 条</p><div id="siteChoices"></div>'+
   '<button id="sitePreview" type="button">预览所选记忆</button><div id="sitePreviewRows"></div>'+
-  '<label class="agree"><input id="siteConsent" type="checkbox">我确认将下面预览的记录提供给我自己的私人 ChatGPT 插件；服务端可处理这些选中内容，其他记忆保持独立加密。</label>'+
+  '<label class="agree"><input id="siteConsent" type="checkbox">我确认将预览记录提供给自己的私人 ChatGPT 插件；站点可读取这些选中内容，授权最多30天。同一条记录后续编辑会自动更新共享内容；删除、改成有限期或不再有效会停止共享。可随时在拾忆本页撤销，其余记忆保持独立加密。</label>'+
   '<button id="siteCreate" type="button" disabled>生成一次性配对码</button>'+
   '<label>配对码（10 分钟有效）<input id="siteCode" autocomplete="off" readonly spellcheck="false" placeholder="在自己的私人站点中粘贴，不要发送给他人"></label>'+
   '<button id="siteCopy" type="button" disabled>复制配对码</button>'
@@ -787,7 +788,7 @@ async function forgotPassword(){
   if(!email||!el('Email').checkValidity())throw Error('请先填写有效的账号邮箱。')
   if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
   if(!projectPattern.test(project))throw Error('请检查项目连接码。')
-  el('Pass').value=el('Secret').value=''
+  el('Pass').value=el('Secret').value='';el('RecoveryMode').checked=false
   el('Consent').checked=false
   // With no redirect_to or referrer, Auth uses the project's configured Site URL.
   // Never turn a recovery request into a local session or a sync operation.
@@ -822,22 +823,23 @@ async function showRecovery(){
 }
 async function login(register){
   const project=el('Project').value.trim(),email=el('Email').value.trim()
-  const password=el('Pass').value,secret=el('Secret').value
+  const password=el('Pass').value,secret=el('Secret').value,recover=el('RecoveryMode').checked
   if(!el('Consent').checked)throw Error('开启前请确认同步范围。')
   if(!email||!el('Email').checkValidity()||password.length<8)throw Error('请填写邮箱和至少 8 位的登录密码。')
   if(secret.trim().length<10||secret===password)throw Error('同步口令至少 10 位，并且应与登录密码不同。')
   if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
-  if(register&&secret.trim().startsWith('SYR1-'))throw Error('恢复码仅用于登录已有账号')
+  if(register&&recover)throw Error('恢复码仅用于登录已有账号')
   const auth=await request({project},register?'auth/v1/signup':'auth/v1/token?grant_type=password',{email,password})
   if(!auth.access_token && register){status('请打开最新的验证邮件，确认邮箱后回到拾忆点「登录并同步」。已确认过邮箱可以直接登录。');return}
   // Do not leave another account's password or consent in a bound login panel.
-  el('Pass').value=el('Secret').value=''
+  el('Pass').value=el('Secret').value='';el('RecoveryMode').checked=false
   el('Consent').checked=false
   const s=tokens({...active,project},auth)
-  s.key=secret.trim().startsWith('SYR1-')?await readRecoveryCode(secret,s.binding):await derive(secret,s.binding)
+  s.key=recover?await readRecoveryCode(secret,s.binding):await derive(secret,s.binding)
   // Read-only sign-in check precedes the first persisted session.
   const remote=await readMemoryCloud((name,args)=>request(s,'rest/v1/rpc/'+name,args,true),-1)
   s.capacityBytes=capacityFor(remote)
+  if(recover&&!remote.rev)throw Error('该账号还没有云端加密记忆，不能使用恢复码建立新库，请使用原同步口令。')
   if(remote.rev)await crypt(s,remote.rev,remote.payload,false)
   if(remote.rev<(s.rev||0))throw Error('云端版本回退，已暂停同步。')
   s.base=s.base||{};s.rev=s.rev||0
@@ -879,7 +881,7 @@ async function perform(fn){
 }
 entry.onclick=()=>{render();panel.showModal()}
 el('Close').onclick=()=>panel.close()
-panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false;resetPrivateSite();clearRecovery()})
+panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('RecoveryMode').checked=false;el('Consent').checked=false;resetPrivateSite();clearRecovery()})
 el('SignIn').onclick=()=>perform(()=>login(false))
 el('SignUp').onclick=()=>perform(()=>login(true))
 el('Forgot').onclick=()=>perform(forgotPassword)
