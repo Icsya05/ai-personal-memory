@@ -26,6 +26,10 @@ def main():
     p.add_argument("--version",required=True)
     p.add_argument("--windows",type=Path,required=True)
     p.add_argument("--android",type=Path,required=True)
+    p.add_argument("--portable",type=Path,required=True)
+    p.add_argument("--build-tools",type=Path,required=True)
+    p.add_argument("--certificate-sha256",required=True)
+    p.add_argument("--project-config",type=Path)
     p.add_argument("--android-version-code",type=int,required=True)
     group=p.add_mutually_exclusive_group(required=True)
     group.add_argument("--encrypted-key",type=Path)
@@ -35,6 +39,18 @@ def main():
     args=p.parse_args()
     if args.out.name!="shiyi-update.json" or args.out.exists() or not (args.encrypted_key or args.dpapi_key).is_file():
         p.error("use a new shiyi-update.json and an external encrypted signing key")
+    from tools.sign_android_interactive import load_public_config,valid_update_config,verify_apk
+    from tools.check_release_artifacts import verify_windows_bundle,verify_windows_setup
+    import re
+    if not re.fullmatch(r"[a-fA-F0-9]{64}",args.certificate_sha256):
+        raise ValueError("Invalid original Android certificate fingerprint")
+    config=valid_update_config(args.config,args.version)
+    project=load_public_config(args.project_config) if args.project_config else None
+    verify_windows_bundle(args.portable,config,project)
+    verify_windows_setup(args.windows,args.portable,args.version)
+    verify_apk(args.android,args.build_tools,("app.shiyi.memory",args.android_version_code,args.version),
+               args.certificate_sha256.lower(),config=config,project=project)
+    print("PASS release versions, original APK signer, exact embedded portable and reviewed configuration.")
     if args.dpapi_key:
         from tools.provision_update_key import load_dpapi_key
         key=load_dpapi_key(args.dpapi_key)
@@ -42,7 +58,6 @@ def main():
         from tools.provision_update_key import outside_repo
         key=serialization.load_pem_private_key(outside_repo(args.encrypted_key).read_bytes(),getpass("Release key passphrase: ").encode())
     pub=key.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
-    config=json.loads(args.config.read_text(encoding="utf-8"))
     if config.get("version")!=args.version or config.get("public_key_spki")!=base64.b64encode(pub).decode():
         raise ValueError("Signing key or target version differs from the pinned build configuration")
     if not 1 <= args.android_version_code <= 2100000000:
