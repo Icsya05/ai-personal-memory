@@ -320,7 +320,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<label>账号邮箱<input id="syncEmail" type="email" autocomplete="email" placeholder="两端使用同一个邮箱"></label>'+
   '<label>登录密码<input id="syncPass" type="password" autocomplete="off" placeholder="至少 8 位"></label>'+
   '<label>独立同步口令<input id="syncSecret" type="password" autocomplete="off" placeholder="至少 10 位，请另外妥善保存"></label>'+
-  '<p>换机解密需要这串口令，忘记后无法从云端找回。首次登录将绑定本机库。</p>'+
+  '<p>此版本每台设备首次开启同步时使用同一串口令解密，日常自动同步无需重复输入。忘记口令无法通过邮件找回。首次登录将绑定本机库。</p>'+
   '<label class="agree"><input type="checkbox" id="syncConsent">我同意加密同步本机全部本人记忆、历史和后续删除。</label>'+
   '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div>'+
   '<div class="syncButtons"><button id="syncForgot">忘记登录密码？发送重置邮件</button></div>'+
@@ -331,7 +331,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<p id="syncTaskInfo" role="status"></p></section>'+
   '<div class="syncButtons"><button id="syncNow">立即同步</button><button id="syncExit">退出登录</button></div>'+
   '<p id="syncCapacity"></p><label class="agree"><input id="syncCompress" type="checkbox">容量不足时允许压缩。请先备份，并确认所有设备均已升级到 0.6.0。首次压缩后旧版无法读写此库。</label>'+
-  '<p>退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
+  '<p>打开或回到拾忆后自动同步，也可主动点「立即同步」。应用关闭时不会同步。退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
   '<details><summary>同步范围与设置</summary><p>只使用自己信任的 Supabase 项目。连接码由项目 ID、英文冒号和 Publishable key 组成。项目管理员需先运行 supabase/setup.sql，长任务另需运行 supabase/tasks.sql。请勿输入管理密钥。</p>'+
   '<p>仅在拾忆打开时自动同步。本人记忆包括导入的本人摘要，不含 Notion 原文附件、他人记录、AI 密钥或授权。各设备原有的 AI 访问范围仍然有效。</p>'+
   '<p>同条记录冲突时云端版本生效，本机修改留在历史。普通删除优先。主动恢复备份后，云端已删记录会以新编号恢复，同编号有不同内容时备份版本留在历史。</p></details>'
@@ -345,7 +345,7 @@ function status(msg,warning=false){
   entry.classList.toggle('syncWarning',warning)
   entry.title=warning?'同步未完成，打开查看原因':msg
 }
-let active={},busy=false,last=0,dirtyTimer,verified
+let active={},busy=false,wakePending=false,last=0,dirtyTimer,verified
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
   const match=projectPattern.exec(s.project)
@@ -562,6 +562,7 @@ async function perform(fn){
   }finally{
     busy=false;el('Tasks').disabled=false;render()
     panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=false)
+    if(wakePending){wakePending=false;queueMicrotask(wake)}
   }
 }
 entry.onclick=()=>{render();panel.showModal()}
@@ -587,7 +588,13 @@ el('Compress').onchange=()=>perform(async()=>{
   await sync()
 })
 el('Exit').onclick=()=>perform(logout)
-function wake(){if(!document.hidden&&active.key)perform(sync)}
+function wake(){
+  if(document.hidden||!active.key)return
+  if(busy){wakePending=true;return}
+  perform(sync)
+}
+addEventListener('focus',wake)
+addEventListener('shiyi-resume',wake)
 addEventListener('online',wake)
 addEventListener('offline',()=>{if(active.key)status('暂时离线，联网后将自动同步。',true)})
 document.addEventListener('visibilitychange',wake)
