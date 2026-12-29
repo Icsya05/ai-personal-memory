@@ -22,7 +22,7 @@ Set the following in that Site's protected environment configuration, never in s
 - `SHIYI_PUBLISHABLE_KEY`: its public publishable key (not a service role key).
 - `SHIYI_SITE_KEY`: a unique random 32-byte (64 hexadecimal character) Site-local secret, never reused between Sites. Generate and store through the Site owner's protected setup, not in chat or committed files.
 
-Build manifest must retain the Site's platform-generated `project_id`, declare `"capabilities":["mcp"],"d1":"DB"`, and copy Worker, manifest and ordered D1 migrations into deployable output. Use the current Sites hosting helper to save/publish privately. Local support for Plugin Creator or account UI can vary and should be verified. Site hosting and plan availability may change.
+Build manifest must retain the Site's platform-generated `project_id`, declare `"capabilities":["mcp"],"d1":"DB"`, and copy Worker, manifest and ordered D1 migrations into deployable output. The template includes a dependency-free build command `node scripts/build.mjs` after the hosting helper assigns the project ID; it copies only public source, manifest and D1 migration. Use the current Sites hosting helper to save/publish privately, and set runtime secrets separately. Local support for Plugin Creator or account UI can vary and should be verified. Site hosting and plan availability may change.
 
 ## Verification before public user instructions
 
