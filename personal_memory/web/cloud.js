@@ -308,7 +308,126 @@ async function exchangeTasks(s,state,rpc,commit){
   }
   throw Error('长任务正在另一台设备写入，稍后重试')
 }
-if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks};return}
+// Shared owner UI candidate: explicit selection of active local records only.
+// The integration MUST pass cloudRead's owner-only output (desktop masks non-self).
+// Does not load any actual vault by itself. No token, method, fact_key, grants, or files exported.
+const idPattern=/^[a-f0-9]{32}$/;
+const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
+const encoder=new TextEncoder();
+const clip=(s,n)=>Array.from(s).slice(0,n).join('');
+function localDate(){
+  const d=new Date();
+  return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+}
+function projectionChoices(records,today=localDate()){
+  if(!Array.isArray(records)||!dayPattern.test(today))throw Error('无法读取可分享记录。');
+  const result=[],seen=new Set();
+  for(const r of records){
+    if(!r||typeof r!=='object'||!idPattern.test(r.id)||r.deleted||r.superseded||r.restoring||
+       (r.subject!==undefined&&r.subject!=='self')||(r.valid_until&&(!dayPattern.test(r.valid_until)||r.valid_until<today)))continue;
+    if(typeof r.topic!=='string'||!r.topic.trim()||Array.from(r.topic).length>150||
+       typeof r.text!=='string'||!r.text.trim()||typeof r.occurred_on!=='string'||!dayPattern.test(r.occurred_on))continue;
+    if(seen.has(r.id))throw Error('记录编号冲突，请先检查同步。');
+    seen.add(r.id);
+    result.push({id:r.id,topic:r.topic,text:clip(r.text,2000),occurred_on:r.occurred_on,truncated:Array.from(r.text).length>2000});
+  }
+  return result;
+}
+function makeProjection(records,selected,today=localDate(),{dropMissing=false}={}){
+  if(!Array.isArray(selected)||selected.length>100||(!dropMissing&&!selected.length)||
+    new Set(selected).size!==selected.length||selected.some(i=>!idPattern.test(i)))throw Error('请选择1至100条独立记录。');
+  const byId=new Map(projectionChoices(records,today).map(r=>[r.id,r]));
+  const result=[];
+  for(const id of selected){
+    const r=byId.get(id);
+    if(!r){if(dropMissing)continue;throw Error('记录已变更，重新选择后确认。');}
+    result.push({id:r.id,topic:r.topic,text:r.text,occurred_on:r.occurred_on});
+  }
+  if(encoder.encode(JSON.stringify(result)).length>240*1024)throw Error('授权文字较多，请减少本次选择。');
+  return result;
+}
+const activeAccount=s=>!!(s?.key&&s.access&&typeof s.binding==='string'&&s.binding&&typeof s.generation==='string'&&s.generation);
+const sameAccount=(a,b)=>activeAccount(b)&&a.binding===b.binding&&a.generation===b.generation&&a.rev===b.rev;
+const validateInstance=id=>{if(typeof id!=='string'||!idPattern.test(id))throw Error('私人站点连接编号格式不正确。');return id;};
+function validateGrant(g){
+  if(!g||!idPattern.test(g.instance)||!uuidPattern.test(g.grant_id)||!Array.isArray(g.ids)||g.ids.length>100||!g.ids.length||
+     new Set(g.ids).size!==g.ids.length||g.ids.some(i=>!idPattern.test(i))||
+     !Number.isSafeInteger(g.projection_revision)||g.projection_revision<1||
+     !Number.isSafeInteger(g.vault_revision)||g.vault_revision<1)throw Error('授权信息异常，请检查版本。');
+  return g;
+}
+// rpc(session,name,args) must delegate to existing cloud.js rpcFor(session),
+// which checks the current local account and generation immediately before sending.
+function makeNativeConnector({getSession,getVerified,read,readStamp,rpc,date=localDate}){
+  async function verify(s,stamp){
+    const current=await getSession(),proof=getVerified();
+    if(!sameAccount(s,current)||!Number.isSafeInteger(s.rev)||s.rev<1||
+       proof?.generation!==s.generation||proof.stamp!==stamp||await readStamp()!==stamp)
+      throw Error('请先完成本机记忆同步，再连接或更新私人插件。');
+  }
+  async function synced(){
+    const session=await getSession();
+    if(!activeAccount(session))throw Error('请先登录拾忆账号。');
+    const snapshot=await read();
+    await verify(session,snapshot.stamp);
+    return {session,snapshot};
+  }
+  function safePreview(session,snapshot,ids){
+    return {binding:session.binding,generation:session.generation,rev:session.rev,stamp:snapshot.stamp,
+      ids:[...ids],records:makeProjection(snapshot.records,ids,date())};
+  }
+  async function preview(ids){
+    const {session,snapshot}=await synced();
+    return safePreview(session,snapshot,ids);
+  }
+  async function create(instance,previous,consented){
+    validateInstance(instance);
+    if(consented!==true||!previous||!Array.isArray(previous.ids))throw Error('请确认明确分享所选记录。');
+    const {session,snapshot}=await synced();
+    const fresh=safePreview(session,snapshot,previous.ids);
+    if(JSON.stringify(fresh)!==JSON.stringify(previous))throw Error('所选记忆或账号已变化，请重新预览并确认。');
+    await verify(session,snapshot.stamp);
+    const result=await rpc(session,'shiyi_site_pair_create',{instance_id:instance,known:session.rev,records:fresh.records});
+    await verify(session,snapshot.stamp);
+    if(!result||typeof result.code!=='string'||!/^[a-f0-9]{64}$/.test(result.code))throw Error('配对码生成失败。');
+    return {code:result.code,expires_in:result.expires_in??600};
+  }
+  async function list(session){
+    if(!activeAccount(session))throw Error('请先登录拾忆账号。');
+    const data=await rpc(session,'shiyi_site_grants',{});
+    if(!Array.isArray(data?.grants)||data.grants.length>8)throw Error('授权列表格式不正确。');
+    return data.grants.map(validateGrant);
+  }
+  async function refresh(){
+    const {session,snapshot}=await synced();
+    const grants=await list(session);
+    let updated=0;
+    for(const g of grants){
+      if(g.vault_revision===session.rev)continue;
+      if(g.vault_revision>session.rev)throw Error('另一设备已更新，请重新同步。');
+      await verify(session,snapshot.stamp);
+      const records=makeProjection(snapshot.records,g.ids,date(),{dropMissing:true});
+      const result=await rpc(session,'shiyi_site_projection_update',{instance_id:g.instance,
+        expected_grant:g.grant_id,expected_version:g.projection_revision,known:session.rev,records});
+      if(!result?.ok)throw Error('授权记录更新未确认。');
+      updated++;
+    }
+    return updated;
+  }
+  async function revoke(instance){
+    validateInstance(instance);
+    const session=await getSession();
+    if(!activeAccount(session))throw Error('请先登录拾忆账号。');
+    const result=await rpc(session,'shiyi_site_pair_revoke',{instance_id:instance});
+    if(!result?.ok)throw Error('撤销未确认。');
+    return true;
+  }
+  return {preview,create,refresh,list:async()=>list(await getSession()),revoke};
+}
+
+
+if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks,projectionChoices,makeProjection,makeNativeConnector};return}
 const phone=typeof Handset!=='undefined'
 if(phone)window.validateTaskRow=taskRow
 const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
@@ -345,7 +464,7 @@ function status(msg,warning=false){
   entry.classList.toggle('syncWarning',warning)
   entry.title=warning?'同步未完成，打开查看原因':msg
 }
-let active={},busy=false,last=0,dirtyTimer,verified
+let active={},busy=false,last=0,dirtyTimer,verified,siteProjectionReady=false
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
   const match=projectPattern.exec(s.project)
@@ -386,6 +505,7 @@ async function save(state){
   active=next
 }
 function render(){
+  if(!active.key&&typeof resetPrivateSite==='function')resetPrivateSite()
   el('Active').hidden=!active.key
   el('Login').hidden=!!active.key
   el('Account').textContent=active.email||''
@@ -417,8 +537,134 @@ const rpcFor=s=>async(name,body)=>{
     active=current
     throw Error('账号或同步设置已变更，已停止本次同步。')
   }
-  return request(s,'rest/v1/rpc/'+name,body,true)
+  const result=await request(s,'rest/v1/rpc/'+name,body,true)
+  if(name==='shiyi_read')siteProjectionReady=result?.site_projection_ready===true
+  return result
 }
+// Owner-controlled private ChatGPT sharing. Isolated candidate; no public plugin needed.
+const privateSite=makeNativeConnector({
+  getSession:()=>bridge('Session'),getVerified:()=>verified,
+  read:()=>bridge('Read'),readStamp:async()=>(await bridge('Stamp')).stamp,
+  rpc:(session,name,body)=>rpcFor(session)(name,body)
+})
+const siteBox=document.createElement('details')
+siteBox.id='shiyiPrivateSite'
+siteBox.innerHTML='<summary>ChatGPT 私人插件（预览）</summary>'+
+  '<p>Plus / Pro 等支持私人 Sites 的计划可连接。仅共享你主动勾选的本人记忆；不共享登录密码、同步口令、原文件或整库。不要选择健康、支付、凭证等敏感信息。</p>'+
+  '<p id="siteStatus" role="status">打开此项并加载授权。</p>'+
+  '<button id="siteLoad" type="button">加载授权记录与连接</button><div id="siteGrants"></div>'+
+  '<label>私人站点连接编号<input id="siteInstance" autocomplete="off" maxlength="32" spellcheck="false" placeholder="来自自己的私人站点"></label>'+
+  '<label>搜索可分享的记录<input id="siteSearch" autocomplete="off" placeholder="主题或关键词"></label>'+
+  '<p id="siteSelected">已选择 0 条</p><div id="siteChoices"></div>'+
+  '<button id="sitePreview" type="button">预览所选记忆</button><div id="sitePreviewRows"></div>'+
+  '<label class="agree"><input id="siteConsent" type="checkbox">我确认将下面预览的记录提供给我自己的私人 ChatGPT 插件；服务端可处理这些选中内容，其他记忆保持独立加密。</label>'+
+  '<button id="siteCreate" type="button" disabled>生成一次性配对码</button>'+
+  '<label>配对码（10 分钟有效）<input id="siteCode" autocomplete="off" readonly spellcheck="false" placeholder="在自己的私人站点中粘贴，不要发送给他人"></label>'+
+  '<button id="siteCopy" type="button" disabled>复制配对码</button>'
+el('Active').append(siteBox)
+const siteEl=id=>siteBox.querySelector('#site'+id)
+let siteRows=[],siteSelected=new Set(),sitePreviewValue=null,siteBusy=false,siteAccount='',siteAutoMark=null
+const siteInfo=s=>{siteEl('Status').textContent=s}
+function clearSitePreview(){
+  sitePreviewValue=null;siteEl('PreviewRows').replaceChildren()
+  siteEl('Consent').checked=false;siteEl('Create').disabled=true
+  siteEl('Code').value='';siteEl('Copy').disabled=true
+}
+function resetPrivateSite(){
+  siteRows=[];siteSelected.clear();clearSitePreview();siteEl('Choices').replaceChildren()
+  siteEl('Grants').replaceChildren();siteEl('Instance').value='';siteEl('Search').value=''
+  siteEl('Selected').textContent='已选择 0 条';siteBox.open=false;siteAccount=''
+}
+function drawSiteChoices(){
+  const q=siteEl('Search').value.trim().toLocaleLowerCase()
+  const matching=siteRows.filter(r=>!q||(r.topic+' '+r.text).toLocaleLowerCase().includes(q))
+  const root=siteEl('Choices');root.replaceChildren()
+  for(const r of matching.slice(0,100)){
+    const label=document.createElement('label');label.className='siteChoice'
+    const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=siteSelected.has(r.id)
+    checkbox.onchange=()=>{
+      if(checkbox.checked&&siteSelected.size>=100){checkbox.checked=false;siteInfo('一次最多选择100条；可缩小范围后重选。');return}
+      if(checkbox.checked)siteSelected.add(r.id);else siteSelected.delete(r.id)
+      clearSitePreview();siteEl('Selected').textContent='已选择 '+siteSelected.size+' 条'
+    }
+    const text=document.createElement('span');text.textContent=r.topic+' · '+r.occurred_on+' · '+clip(r.text,85)+(r.truncated?'（仅分享前2000字）':'')
+    label.append(checkbox,text);root.append(label)
+  }
+  if(matching.length>100){const p=document.createElement('p');p.textContent='显示前100条，使用搜索查看其他记录。';root.append(p)}
+  if(!matching.length){const p=document.createElement('p');p.textContent='没有匹配的有效本人记录。';root.append(p)}
+  siteEl('Selected').textContent='已选择 '+siteSelected.size+' 条'
+}
+function drawSiteGrants(grants){
+  const root=siteEl('Grants');root.replaceChildren()
+  for(const g of grants){
+    const row=document.createElement('div');row.className='siteGrant'
+    const info=document.createElement('span')
+    info.textContent='连接 '+g.instance.slice(0,8)+'… · '+g.ids.length+' 条 · '+(g.linked?'已配对':'待配对')
+    const button=document.createElement('button');button.type='button';button.textContent='撤销此授权'
+    button.onclick=()=>siteAction(async()=>{await privateSite.revoke(g.instance);drawSiteGrants(await privateSite.list());siteInfo('已撤销此连接，远程插件之后不可读取。')})
+    row.append(info,button);root.append(row)
+  }
+}
+async function siteAction(action){
+  if(siteBusy||busy){siteInfo('正在同步，请稍候再试。');return}
+  siteBusy=true
+  const original=await bridge('Session').catch(()=>null)
+  if(!original?.key){siteBusy=false;siteInfo('请先登录拾忆。');return}
+  if(siteAccount&&siteAccount!==original.binding)resetPrivateSite()
+  siteAccount=original.binding
+  try{await action()}
+  catch(e){siteInfo(e instanceof Error?e.message:'私人插件暂不可用。')}
+  finally{siteBusy=false}
+}
+siteEl('Load').onclick=()=>siteAction(async()=>{
+  const snapshot=await bridge('Read')
+  siteRows=projectionChoices(snapshot.records)
+  const allowed=new Set(siteRows.map(r=>r.id))
+  siteSelected=new Set([...siteSelected].filter(id=>allowed.has(id)))
+  clearSitePreview();drawSiteChoices()
+  try{drawSiteGrants(await privateSite.list());siteInfo('选择需要共享的记录；现有连接可以随时撤销。')}
+  catch{siteInfo('当前服务器尚未安装私人插件接口；记录不会自动上传。')}
+})
+siteEl('Search').oninput=drawSiteChoices
+siteEl('Instance').oninput=clearSitePreview
+siteEl('Preview').onclick=()=>siteAction(async()=>{
+  clearSitePreview()
+  sitePreviewValue=await privateSite.preview([...siteSelected])
+  for(const r of sitePreviewValue.records){
+    const p=document.createElement('p');p.textContent=r.topic+' · '+r.occurred_on+'：'+r.text
+    siteEl('PreviewRows').append(p)
+  }
+  siteInfo('请检查预览内容，勾选同意后生成配对码。')
+})
+siteEl('Consent').onchange=()=>{siteEl('Create').disabled=!(sitePreviewValue&&siteEl('Consent').checked)}
+siteEl('Create').onclick=()=>siteAction(async()=>{
+  if(!sitePreviewValue||!siteEl('Consent').checked)return
+  const result=await privateSite.create(siteEl('Instance').value.trim(),sitePreviewValue,true)
+  siteEl('Code').value=result.code;siteEl('Copy').disabled=false
+  siteEl('Consent').checked=false;siteEl('Create').disabled=true;sitePreviewValue=null
+  siteInfo('配对码已生成，在自己的私人站点粘贴并连接；不必发送给 AI 聊天。')
+  try{drawSiteGrants(await privateSite.list())}catch{}
+})
+siteEl('Copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(siteEl('Code').value);siteInfo('已复制一次性配对码。')}
+  catch{siteEl('Code').select();siteInfo('请手动复制配对码。')}
+}
+async function refreshPrivateSiteAfterSync(){
+  // A shared snapshot is published only after ordinary sync proves local stamp.
+  // Old/self-hosted servers without this API retain normal sync.
+  if(!siteProjectionReady||!verified||verified.generation!==active.generation||!active.rev)return
+  const now=Date.now()
+  if(siteAutoMark?.binding===active.binding&&siteAutoMark.rev===active.rev&&now-siteAutoMark.time<300000)return
+  siteAutoMark={binding:active.binding,rev:active.rev,time:now}
+  try{
+    const updated=await privateSite.refresh()
+    if(updated&&siteBox.open)siteInfo('已更新私人插件授权记录。')
+  }catch{
+    if(siteBox.open)siteInfo('私人插件暂未更新，普通记忆同步不受影响。')
+  }
+}
+
+
 async function syncMemories(){
   if(!active.key)return
   if(active.expires<Date.now()+90000)
@@ -493,6 +739,7 @@ async function sync(){
     }
   }
   status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
+  await refreshPrivateSiteAfterSync()
 }
 async function forgotPassword(){
   const project=el('Project').value.trim(),email=el('Email').value.trim()
@@ -538,6 +785,7 @@ async function logout(){
   const {project,binding,email,rev,base,conflicts}=active
   const old=active
   await save({project,binding,email,rev,base,conflicts})
+  siteProjectionReady=false;siteAutoMark=null
   status('已退出，记忆仍保存在本机。')
   try{await request(old,'auth/v1/logout?scope=local',{},true)}
   catch{status('本机已退出，云端会话未能撤销。')}
@@ -566,7 +814,7 @@ async function perform(fn){
 }
 entry.onclick=()=>{render();panel.showModal()}
 el('Close').onclick=()=>panel.close()
-panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false})
+panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false;resetPrivateSite()})
 el('SignIn').onclick=()=>perform(()=>login(false))
 el('SignUp').onclick=()=>perform(()=>login(true))
 el('Forgot').onclick=()=>perform(forgotPassword)
