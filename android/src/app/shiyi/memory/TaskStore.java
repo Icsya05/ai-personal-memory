@@ -128,6 +128,21 @@ final class TaskStore {
         }catch(DateTimeParseException error){throw new IOException(changed);}
         return row;
     }
+    synchronized JSONObject materialReference(JSONObject in)throws Exception{
+        if(in.length()!=4||!in.has("task_id")||!in.has("id")||!in.has("stamp")||!in.has("updated_at"))throw new IOException("请选择已保存的任务资料");
+        JSONObject current=read();
+        if(!current.getString("stamp").equals(in.getString("stamp")))throw new IOException("任务已变更，请刷新后操作");
+        String parent=in.getString("task_id"),id=in.getString("id"),version=in.getString("updated_at");
+        if(!parent.matches("T[A-F0-9]{12}")||!id.matches("[0-9a-f]{32}"))throw new IOException("任务编号无效");
+        boolean header=false;JSONObject found=null;JSONArray rows=current.getJSONArray("rows");
+        for(int i=0;i<rows.length();i++){
+            JSONObject r=rows.getJSONObject(i);
+            if(parent.equals(r.optString("id"))&&r.has("status"))header=true;
+            if(id.equals(r.optString("id"))&&parent.equals(r.optString("task_id"))&&"material".equals(r.optString("kind"))&&version.equals(r.optString("updated_at")))found=r;
+        }
+        if(!header||found==null)throw new IOException("资料已变更，请刷新后操作");
+        return new JSONObject(found.toString());
+    }
     synchronized JSONObject run(String op,JSONObject in)throws Exception{
         JSONObject current=read();
         if(op.equals("cloudTasks"))return current;

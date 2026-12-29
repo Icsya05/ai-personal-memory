@@ -3,7 +3,7 @@ let taskOpenId='',taskFilter='',taskQuery='',taskStamp=0,taskState={rows:[]}
 const taskNames={milestone:'里程碑',header:'长任务',progress:'进度',attempt:'尝试',material:'资料'}
 const taskStatusText={active:'进行中',paused:'已暂停',done:'已完成'}
 const milestoneStates={planned:'待开始',active:'进行中',done:'已完成'}
-const taskFields={edition:'资料版本',valid_until:'有效至（含当天）',due_on:'计划完成日期',title:'标题',goal:'目标与约束',target_on:'目标日期',body:'内容',source:'出处',next_step:'下次从这里继续',
+const taskFields={edition:'资料版本 / sha256:校验值',valid_until:'有效至（含当天）',due_on:'计划完成日期',title:'标题',goal:'目标与约束',target_on:'目标日期',body:'内容',source:'出处或直接下载链接',next_step:'下次从这里继续',
   knowledge:'知识点',method:'实际方法',family:'同型题',ability:'能力',gap:'遇到的困难',approach:'我当时怎么做的',occurred_on:'日期'}
 const taskKinds=['过程记录','独立完成','提示后完成','仍有疑问','看过答案']
 const taskBox=(cls,...nodes)=>{const box=node('div','',cls);box.append(...nodes);return box}
@@ -177,6 +177,10 @@ function buildTaskHandoff(state,taskId,entryId,day,includeRepeat=false,displayPa
   return {text,stamp:state.stamp,taskId,entryId,displayPage,pageAvailable,pageIndex:includePage?displayPage:null,
     progressId:progress?.id||'',repeatId:includeRepeat&&repeat?repeat.id:'',repeatAvailable:Boolean(repeat)}
 }
+function taskDirectURL(value){
+  try{const u=new URL((value||'').trim());return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')}
+  catch{return false}
+}
 function taskDetail(t,r,index){
   const box=el('taskDetail'),opened=taskState.stamp;clear(box)
   const header=taskBox('line',node('h2',r.title),taskButton('关闭',()=>box.close()))
@@ -206,6 +210,34 @@ function taskDetail(t,r,index){
   box.append(body)
   for(const k of ['next_step','source','knowledge','ability','method','family','approach','gap'])
     if(r[k])box.append(node('p',taskFields[k]+' · '+r[k]))
+  if(r.kind==='material'&&(!r.valid_until||r.valid_until>=today())&&taskDirectURL(r.source)){
+    const files=taskBox('taskLocalFiles');
+    const message=node('small','原文件按需下载到本机，不占云端文件空间。只支持直接 HTTPS 地址；不自动运行文件。');
+    let fetching=false;
+    const download=taskButton('下载原文件',()=>fetchMaterial(false));
+    const unzip=taskButton('下载并解压 ZIP',()=>fetchMaterial(true));
+    unzip.hidden=!/\.zip(?:$|[?#])/i.test(r.source)&&!/\.zip$/i.test(r.title||'');
+    async function fetchMaterial(extract){
+      if(fetching)return;
+      if(opened!==taskState.stamp)return notify('任务已变更，请重新打开资料。');
+      fetching=true;download.disabled=unzip.disabled=true;message.textContent=extract?'正在下载并安全解压…':'正在下载…';
+      try{
+        const result=await run('taskMaterialFetch',{task_id:t.id,id:r.id,stamp:opened,updated_at:r.updated_at,extract});
+        if(!box.open||taskState.stamp!==opened)return;
+        clear(files);
+        for(const f of result.files||[]){
+          const row=taskBox('line taskLocalFile',node('span',f.name));
+          if(f.openable)row.append(taskButton('打开',async()=>{try{await run('taskMaterialOpen',{token:f.token})}catch(e){notify(e.message)}}));
+          row.append(taskButton('另存到手机',async()=>{try{await run('taskMaterialExport',{token:f.token})}catch(e){notify(e.message)}}));
+          files.append(row);
+        }
+        unzip.hidden=!result.can_extract;
+        message.textContent=(result.extracted?'已安全解压':'已下载到本地缓存')+(result.truncated?' · 显示前100个文件':'');
+      }catch(e){message.textContent=e.message;notify(e.message)}
+      finally{fetching=false;download.disabled=unzip.disabled=false}
+    }
+    box.append(taskBox('line',download,unzip),message,files);
+  }
   box.showModal();box.scrollTop=0
 }
 function taskEditor(kind,old){
@@ -230,9 +262,9 @@ function taskEditor(kind,old){
   if(kind==='header'){
     input('goal',2000,3,true);input('target_on',10);choice('status','任务状态',taskStatusText,'active')
   }else{
-    input('body',kind==='material'?1500000:8000,4,true)
+    input('body',kind==='material'?1500000:8000,4,kind!=='material')
     if(kind==='progress')input('next_step',320,2)
-    if(kind==='material'){input('source',1000);input('edition',80);input('valid_until',10)}
+    if(kind==='material'){input('source',1000);input('edition',80);input('valid_until',10);fields.append(node('small','仅链接资料可不填正文；版本可附 sha256: 后跟64位校验值。'))}
     if(kind==='milestone'){choice('milestone_state','阶段状态',milestoneStates,'planned');input('due_on',10)}
     if(kind==='attempt'){
       choice('stage','完成情况',Object.fromEntries(taskKinds.map(v=>[v,v])),taskKinds[0])
@@ -259,6 +291,10 @@ function taskEditor(kind,old){
       for(const [key,value] of new FormData(form)){
         const v=key==='body'&&kind==='material'?value.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g,''):value.trim()
         if(v)item[key]=v;else delete item[key]
+      }
+      if(kind==='material'&&!item.body?.trim()){
+        if(!taskDirectURL(item.source))throw Error('请填写正文或直接 HTTPS 下载链接。');
+        item.body='远程资料引用：使用时按需下载原文件。';
       }
       if(!item.title||!(kind==='header'?item.goal:item.body?.trim()))throw Error('请补全标题和内容')
       if(item.stage==='看过答案'&&item.method&&!old?.method)throw Error('仅看过答案时请将本人实际方法留空')
