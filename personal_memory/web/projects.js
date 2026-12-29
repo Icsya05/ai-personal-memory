@@ -77,16 +77,20 @@ function taskEditor(t){
     await api('/projects','DELETE',{id:t.id,version:t.version});taskId='';
   }});
 }
+function directMaterialURL(value){
+  try{const u=new URL((value||'').trim());return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')}
+  catch{return false}
+}
 function taskEntry(kind,row){
   const id=taskId,items=[tInput('标题','title',row?.title)];
   if(kind==='material'){
     const file=node('input');file.type='file';file.accept='.md,.txt,.pdf';
     const input=node('label','导入文件或在下方粘贴原文');input.append(file);
-    items.push(input,node('small','文字版 PDF、TXT、Markdown，最多 12 MiB。保存提取的文字，原文件请自行留存。'),
-      tInput('出处或链接','source',row?.source,'text',1000,false),
-      tBox('tDimensions',tInput('资料版本（可选）','edition',row?.edition,'text',80,false),
+    items.push(input,node('small','导入文字版 PDF、TXT、Markdown（最多12 MiB），或仅填直接 HTTPS 下载链接，原文件按需保存在本机，不占云端文件空间。'),
+      tInput('出处或直接下载链接','source',row?.source,'text',1000,false),
+      tBox('tDimensions',tInput('资料版本 / sha256:校验值（可选）','edition',row?.edition,'text',80,false),
         tInput('有效至（含当天）','valid_until',row?.valid_until,'date',10,false)),
-      node('small','过期后仍可在资料列表查看，AI 不再引用。'));
+      node('small','仅链接资料可不填正文；可在版本字段中加入 sha256: 后跟64位校验值。需要登录的网盘地址可能不能直接下载。过期后仍可在资料列表查看，AI 不再引用。'));
     file.onchange=async()=>{
       const doc=file.files[0];if(!doc)return;
       const f=file.form,ok=f.querySelector('.primary');ok.disabled=file.disabled=true;
@@ -108,7 +112,7 @@ function taskEntry(kind,row){
     tSelect('阶段状态','milestone_state',milestones,row?.milestone_state||'planned'),
     tInput('计划完成日期（可选）','due_on',row?.due_on,'date',10,false)));
   items.push(tInput(({milestone:'完成标准或说明',material:'资料正文',progress:'进展、卡点与下次起点',attempt:'问题与实际作答'})[kind],
-    'body',row?.body,'area',kind==='material'?1500000:8000));
+    'body',row?.body,'area',kind==='material'?1500000:8000,kind!=='material'));
   if(kind==='attempt'){
     const states=['过程记录','独立完成','提示后完成','仍有疑问','看过答案'];
     items.push(tBox('tDimensions',
@@ -147,6 +151,10 @@ function taskEntry(kind,row){
   }
   const form=tDialog((row?'编辑':'添加')+taskTypes[kind],items,async values=>{
     delete values.newKind;
+    if(kind==='material'&&!values.body?.trim()){
+      if(!directMaterialURL(values.source))throw Error('请填写资料正文或直接 HTTPS 下载链接。');
+      values.body='远程资料引用：使用时按需下载原文件。';
+    }
     await api('/projects/entry',row?'PATCH':'POST',{...values,kind,task_id:id,id:row?.id,version:row?.version});
     taskTerm='';taskFacets={};taskTab=kind;
   },row&&{warning:'删除这条任务记录？',act:()=>api('/projects/entry','DELETE',{task_id:id,id:row.id,version:row.version})});
@@ -225,6 +233,24 @@ function taskRow(r,task){
   if(r.reason)b.append(node('small',r.reason));
   if(r.source)b.append(node('small',r.source));
   if(r.matched_term)b.append(node('small','资料中使用的名称 · '+r.matched_term));
+  // Fetch only a saved owner material by its ID/version. Server never trusts an arbitrary URL parameter.
+  if(kind==='material'&&!expired&&r.version&&directMaterialURL(r.source)){
+    const fileStatus=node('small','','tMaterialFileResult');
+    const extract=tButton('下载并解压 ZIP',e=>submit(e.currentTarget,()=>fetchLocalFile(true)));
+    const fetchLocalFile=async unpack=>{
+      const requested=taskId;
+      const result=await api('/projects/material-'+(unpack?'extract':'download'),'POST',{task_id:requested,id:r.id,version:r.version});
+      if(taskId!==requested||view!=='projects')return;
+      fileStatus.replaceChildren(node('span',(result.extracted?'已解压：':'已下载：')+result.path));
+      fileStatus.append(tButton('复制本地路径',async()=>{try{await navigator.clipboard.writeText(result.path);toast('已复制本地路径')}catch{toast('请手动复制显示的路径')}}));
+      extract.hidden=!result.can_extract;
+      toast(result.extracted?'资料已安全解压到本地':'资料已下载到本地缓存');
+    };
+    const download=tButton('下载原文件',e=>submit(e.currentTarget,()=>fetchLocalFile(false)));
+    extract.hidden=!/\.zip(?:$|[?#])/i.test(r.source)&&!/\.zip$/i.test(r.title||'');
+    meta.append(download,extract);
+    row.append(fileStatus);
+  }
   if(linked)meta.append(node('span','','spacer'),tButton('取消关联',e=>submit(e.currentTarget,async()=>{
     await api('/projects/entry','DELETE',{task_id:taskId,id:r.link_id,version:r.link_version});await refresh();
   })));
@@ -232,7 +258,7 @@ function taskRow(r,task){
     const action=kind==='attempt'?'从这题接续':r.part?'从这段接续':'从资料接续';
     meta.append(node('span','','spacer'),tButton(action,()=>taskPrompt(task,r),'tResume'));
   }
-  row.append(meta,b);
+  row.prepend(meta,b);
   if(kind==='attempt'){
     if(r.practice){
       const p=r.practice;

@@ -254,3 +254,71 @@ def download_to_cache(url,cache_root,*,version="",expected_sha256=None,max_bytes
                 if tmp.exists():tmp.unlink()
         finally:response.close()
     raise ValueError("Too many redirects")
+
+# Display and extraction of an already verified content-addressed cache object.
+import shutil
+from pathlib import PurePosixPath
+from uuid import uuid4
+
+_FILE_SUFFIXES={".pdf",".txt",".md",".zip",".docx",".xlsx",".pptx",".epub",".csv",".png",".jpg",".jpeg",".webp",".rar",".7z",".gz",".tar"}
+
+def file_version_and_hash(edition):
+    if not isinstance(edition,str) or len(edition)>80:raise ValueError("资料版本格式无效")
+    match=re.search(r"(?:^|\s)sha256:([0-9a-fA-F]{64})$",edition,re.I)
+    if not match and "sha256:" in edition.lower():raise ValueError("SHA-256 应为64位十六进制")
+    return (edition[:match.start()].strip() if match else edition), (match.group(1).lower() if match else None)
+
+def _local_dir(root,name):
+    p=root/name
+    if p.is_symlink():raise ValueError("Unexpected cache link")
+    p.mkdir(exist_ok=True)
+    if not p.is_dir():raise ValueError("Invalid local cache")
+    return p
+
+def visible_file(root,obj,title,url):
+    root=Path(root).absolute();obj=Path(obj)
+    digest=obj.name
+    if not re.fullmatch(r"[a-f0-9]{64}",digest) or obj.parent.resolve()!= (root/"objects").resolve() or _file_hash(obj,1024*1024*1024)!=digest:
+        raise ValueError("Local cached file failed integrity check")
+    destdir=_local_dir(root,"files")
+    ext=PurePosixPath(urlsplit(url).path).suffix.lower()
+    title_ext=Path(title).suffix.lower()
+    if ext not in _FILE_SUFFIXES:ext=title_ext if title_ext in _FILE_SUFFIXES else ".bin"
+    base=title[:-len(title_ext)] if title_ext else title
+    base=re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]+',"_",base).strip(" .")[:64] or "资料"
+    if base.split(".")[0].upper() in _RESERVED:base="资料-"+base
+    target=destdir/(digest[:16]+"-"+base+ext)
+    if target.exists() or target.is_symlink():
+        try:
+            if _file_hash(target,1024*1024*1024)==digest:return target
+        except (OSError,ValueError):pass
+        target=destdir/(digest[:16]+"-"+uuid4().hex[:8]+"-"+base+ext)
+    # Stage a new display copy, verify again, and never open/execute the file.
+    fd,name=tempfile.mkstemp(prefix=".shiyi-visible-",dir=destdir)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,"wb") as out,obj.open("rb") as src:shutil.copyfileobj(src,out,64*1024)
+        if _file_hash(tmp,1024*1024*1024)!=digest:
+            raise ValueError("Display copy failed integrity check")
+        for attempt in range(3):
+            try:
+                if os.name=='nt':os.rename(tmp,target)  # Windows rename fails if destination exists.
+                else:os.link(tmp,target)
+                return target
+            except FileExistsError:
+                target=destdir/(digest[:16]+"-"+uuid4().hex[:8]+"-"+base+ext)
+        raise ValueError("Unable to create a new local file")
+    finally:
+        if tmp.exists():tmp.unlink()
+
+def extracted_folder(root,obj):
+    root=Path(root).absolute();obj=Path(obj)
+    digest=obj.name
+    if not re.fullmatch(r"[a-f0-9]{64}",digest) or obj.parent.resolve()!=(root/"objects").resolve() or _file_hash(obj,1024*1024*1024)!=digest:
+        raise ValueError("Local cached file failed integrity check")
+    if not zipfile.is_zipfile(obj):raise ValueError("不是可解压的 ZIP 文件")
+    parent=_local_dir(root,"unpacked")
+    out=parent/digest
+    if out.is_symlink():raise ValueError("Unexpected extraction link")
+    if out.is_dir():return out
+    return safe_extract(obj,out)
