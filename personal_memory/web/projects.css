@@ -71,3 +71,5 @@
 .tPanel button{display:block;text-align:left;text-wrap:wrap;overflow-wrap:anywhere;height:auto;padding:6px 0;font-size:13px;color:#4c409c;border:0;background:transparent}
 .tPanel button:hover{text-decoration:underline}
 .taskRow .tExpired{color:#974c23}
+
+.tMaterialFileResult{display:block;overflow-wrap:anywhere;word-break:break-word;margin-top:8px;color:#5e637c}.tMaterialFileResult button{margin:4px 0 0 8px;font-size:12px}

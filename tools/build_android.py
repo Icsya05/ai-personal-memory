@@ -7,6 +7,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
+if __package__:
+    from .android_http_deps import dependencies
+else:
+    from android_http_deps import dependencies
 
 root = Path(__file__).resolve().parents[1] / "android"
 
@@ -17,16 +21,19 @@ def build(args, work):
         raise ValueError("Expected com.google.zxing:core:3.5.3")
     def run(*cmd):
         subprocess.run([str(c) for c in cmd], cwd=work, check=True)
+    http_jars, suffix_asset, d8 = dependencies(args.http_deps)
+    libraries=[args.zxing,*http_jars]
     classes = work / "classes"
     classes.mkdir()
     run("javac","-encoding","UTF-8","-source","8","-target","8","-bootclasspath",
-        os.pathsep.join(map(str,(sdk,bt / "core-lambda-stubs.jar"))),"-cp",args.zxing,"-d",classes,
+        os.pathsep.join(map(str,(sdk,bt / "core-lambda-stubs.jar"))),"-cp",os.pathsep.join(map(str,libraries)),"-d",classes,
         *sorted((root / "src").rglob("*.java")))
     run("jar","cf","app.jar","-C",classes,".")
-    run("java","-cp",bt/"lib/d8.jar","com.android.tools.r8.D8","--min-api","26","--lib",sdk,
-        "--release","--output",work,"app.jar",args.zxing)
+    run("java","-cp",d8,"com.android.tools.r8.D8","--min-api","26","--lib",sdk,
+        "--release","--output",work,"app.jar",*libraries)
     run(bt/"aapt2","compile","--dir",root/"res","-o","res.zip")
     shutil.copytree(root/"assets",work/"assets")
+    shutil.copyfile(suffix_asset,work/"assets"/"PublicSuffixDatabase.list")
     for name in ("cloud.js","cloud.css","methods.json","transfer.json"):
         shutil.copyfile(root.parent/"personal_memory"/"web"/name,work/"assets"/name)
     project_file = os.environ.get("SHIYI_DEFAULT_PROJECT_FILE")
@@ -40,7 +47,8 @@ def build(args, work):
     run(bt/"aapt2","link","-I",sdk,"--manifest",root/"AndroidManifest.xml","-A",work/"assets",
         "-o","app.apk","res.zip")
     with ZipFile(work/"app.apk","a",compression=ZIP_DEFLATED) as apk:
-        apk.write(work/"classes.dex","classes.dex")
+        for dex in sorted(work.glob("classes*.dex")):
+            apk.write(dex,dex.name)
     run(bt/"zipalign","-f","4","app.apk","aligned.apk")
     signer = ("java","-jar",bt/"lib/apksigner.jar")
     run(*signer,"sign","--ks",args.keystore,"--ks-pass","env:SHIYI_STORE_PASSWORD",
@@ -53,5 +61,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("platform","build-tools","zxing","keystore","out"):
         parser.add_argument("--"+field,type=lambda s:Path(s).resolve(),required=True)
+    parser.add_argument("--http-deps",type=lambda s:Path(s).resolve(),default=Path.home()/".cache/memory-build/android-http-deps")
     with tempfile.TemporaryDirectory() as temp:
         build(parser.parse_args(),Path(temp))

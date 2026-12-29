@@ -32,6 +32,23 @@ class TaskCloud(TestCase):
     def send(self,lib,data):
         return lib.dispatch("POST","/cloud/taskcommit",dict(data,generation="one",rev=1,base={}))
 
+    def test_link_only_material_reference_is_synced_without_file_bytes(self):
+        url="https://example.com/book.zip"
+        edition="v1 sha256:"+"a"*64
+        item=self.pc.dispatch("POST","/projects/entry",dict(task_id=self.task["id"],kind="material",title="远程教材",body="远程资料引用：使用时按需下载原文件。",source=url,edition=edition,occurred_on="2026-01-01"))
+        data=self.read(self.pc)
+        projected=next(x for x in data["rows"] if x["id"]==item["id"])
+        self.assertEqual(projected["source"],url)
+        self.assertEqual(projected["edition"],edition)
+        self.assertNotIn("file",projected)
+        self.assertNotIn("path",projected)
+        self.send(self.new,dict(self.read(self.new),rows=data["rows"]))
+        copied=self.new.dispatch("POST","/projects/read",dict(task_id=self.task["id"],id=item["id"]))
+        self.assertEqual(copied["source"],url)
+        self.assertEqual(copied["edition"],edition)
+        self.assertEqual(copied["body"],"远程资料引用：使用时按需下载原文件。")
+        self.assertFalse((self.new.vault.home/"material-files").exists())
+
     def test_old_restore_requires_full_task_read(self):
         with self.new.connection() as db:
             old=backup.validate(self.new,backup.snapshot(db))[0]

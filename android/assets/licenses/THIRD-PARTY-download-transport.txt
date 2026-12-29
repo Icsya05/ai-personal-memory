@@ -1,0 +1,18 @@
+Third-party notice for the Android file download transport
+All of the listed runtime artifacts declare Apache License, Version 2.0 in their publisher POMs.
+The complete Apache 2.0 text is in Apache-2.0.txt. Package-provided license/notice texts are preserved alongside it.
+
+OkHttp Android 5.5.1 — com.squareup.okhttp3:okhttp-android
+Okio JVM 3.18.1 — com.squareup.okio:okio-jvm
+Source: https://square.github.io/ ; published by the Square / OkHttp and Okio contributors.
+
+Kotlin Standard Library 2.1.21 — org.jetbrains.kotlin:kotlin-stdlib
+JetBrains Annotations 13.0 — org.jetbrains:annotations
+Source: https://kotlinlang.org/ and https://www.jetbrains.com/
+
+AndroidX Annotation JVM 1.10.0 — androidx.annotation:annotation-jvm
+AndroidX Startup Runtime 1.2.0 — androidx.startup:startup-runtime
+AndroidX Tracing 1.0.0 — androidx.tracing:tracing
+Source: https://developer.android.com/jetpack/androidx
+
+The exact pinned artifacts and hash values are recorded in tools/android_http_lock.json. D8/R8 8.6.17 is a build-time tool only, not bundled in the APK.

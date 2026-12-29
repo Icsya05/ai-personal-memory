@@ -844,7 +844,51 @@ def check_version(row,data):
         raise Problem(409,"条目已变更，请刷新后再操作")
 
 
+def material_file_action(lib,data,extract=False):
+    """Explicit owner UI call: download only the saved, current material reference."""
+    from . import material_files
+    import zipfile
+    if not isinstance(data,dict) or set(data)!={"task_id","id","version"} or type(data.get("version")) is not int:
+        raise Problem(400,"请选择已保存的任务资料")
+    task_id=string(data,"task_id",32)
+    ident=string(data,"id",64)
+    def selected():
+        with lib.connection() as db:
+            row=db.execute("""SELECT e.* FROM project_entries e JOIN projects p ON p.id=e.task_id
+                WHERE e.id=? AND e.task_id=? AND e.kind='material' AND e.user_id='local' AND p.user_id='local'""",
+                (ident,task_id)).fetchone()
+            check_version(row,data)
+            return dict(row)
+    old=selected()
+    try:
+        url=material_files.validate_url(old["source"])
+        version,digest=material_files.file_version_and_hash(old["edition"] or "")
+        root=lib.vault.home/"material-files"
+        if root.is_symlink():raise ValueError("Unexpected cache link")
+        root.mkdir(parents=True,exist_ok=True)
+        obj=material_files.download_to_cache(url,root,version=version,expected_sha256=digest)
+    except (ValueError,OSError,material_files.http.client.HTTPException):
+        raise Problem(400,"无法下载资料：请检查直接 HTTPS 地址、文件大小、网络及校验值。原记录不受影响。")
+    # A changed source, title, or version cannot silently publish the previous result.
+    current=selected()
+    if any(current[k]!=old[k] for k in ("source","edition","title")):
+        raise Problem(409,"资料已变更，请刷新后再操作")
+    try:
+        if extract:
+            path=material_files.extracted_folder(root,obj)
+        else:
+            path=material_files.visible_file(root,obj,old["title"],url)
+        return {"path":str(path),"sha256":obj.name,"bytes":obj.stat().st_size,
+                "can_extract":zipfile.is_zipfile(obj),"extracted":extract}
+    except (ValueError,OSError,zipfile.BadZipFile,RuntimeError):
+        raise Problem(400,"无法保存或安全解压资料，请检查文件格式及本地空间。原记录不受影响。")
+
+
+
+
 def dispatch(lib,verb,path,data):
+    if (verb,path) in (("POST","/projects/material-download"),("POST","/projects/material-extract")):
+        return material_file_action(lib,data,extract=path.endswith("extract"))
     if (verb,path)==("POST","/projects/labels"):
         with lib.connection() as db:
             db.execute("BEGIN")

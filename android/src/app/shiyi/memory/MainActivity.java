@@ -4,6 +4,9 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.net.Uri;
+import java.nio.file.*;
+import java.util.*;
 import android.view.*;
 import android.webkit.*;
 import android.widget.Toast;
@@ -17,8 +20,11 @@ public class MainActivity extends Activity {
     private Engine engine;
     private LocalHistory history, cloudStore;
     private TaskStore tasks;
+    private MaterialFiles materialFiles;
+    private MaterialProvider.Item pendingMaterial;
+    private final ExecutorService filePool=Executors.newSingleThreadExecutor();
     private char[] secret;
-    private static final int EXPORT=41, IMPORT=42, TASK_EXPORT=43, TASK_IMPORT=44;
+    private static final int EXPORT=41, IMPORT=42, TASK_EXPORT=43, TASK_IMPORT=44, MATERIAL_EXPORT=45;
     private final ExecutorService pool=Executors.newSingleThreadExecutor();
     private static final String ROOT="https://app.shiyi.invalid/";
     @Override public void onCreate(Bundle b){
@@ -38,6 +44,8 @@ public class MainActivity extends Activity {
             public byte[] load() throws Exception {return taskFile.exists()?taskFile.read():null;}
             public void save(byte[] data)throws Exception {taskFile.save(data);}
         });
+        try{okhttp3.OkHttp.INSTANCE.initialize(getApplicationContext());materialFiles=new MaterialFiles(new File(getFilesDir(),"task-materials"),MaterialFiles.httpsTransport());}
+        catch(Exception e){materialFiles=null;}
         web=new WebView(this);
         web.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
@@ -70,6 +78,8 @@ public class MainActivity extends Activity {
     }
     private JSONObject dispatch(String op,JSONObject in)throws Exception{
         if(op.equals("taskHandoff"))return taskHandoff(in);
+        if(op.equals("taskMaterialFetch"))return taskMaterialFetch(in);
+        if(op.equals("taskMaterialOpen")||op.equals("taskMaterialExport"))return taskMaterialView(op,in);
         if(op.equals("cloudSession")){
             JSONObject old=account();
             if(!in.has("binding"))return old;
@@ -89,6 +99,58 @@ public class MainActivity extends Activity {
         if(op.equals("cloudTaskcommit")||op.equals("cloudTasks")||op.equals("cloudTaskstamp")||op.equals("taskSave")||op.equals("taskRemove"))
             return tasks.run(op,in);
         return engine.run(op,in);
+    }
+    private JSONObject taskMaterialFetch(JSONObject in)throws Exception{
+        if(materialFiles==null)throw new IOException("本地资料下载组件不可用");
+        if(in.length()!=5||!in.has("extract"))throw new IOException("请选择已保存的任务资料");
+        JSONObject selection=new JSONObject(in.toString());boolean extract=selection.getBoolean("extract");selection.remove("extract");
+        JSONObject old=tasks.materialReference(selection);
+        MaterialFiles.Result result=materialFiles.download(old.optString("source"),old.optString("edition"),old.optString("title"));
+        JSONObject current=tasks.materialReference(selection);
+        for(String key:new String[]{"source","edition","title"})if(!old.optString(key).equals(current.optString(key)))throw new IOException("资料已变更，请重新打开");
+        JSONArray list=new JSONArray();
+        if(extract){
+            File folder=materialFiles.extract(result);
+            try(java.util.stream.Stream<Path> paths=Files.walk(folder.toPath(),30)){
+                Iterator<Path> it=paths.filter(x->Files.isRegularFile(x,LinkOption.NOFOLLOW_LINKS)&&!Files.isSymbolicLink(x)).limit(101).iterator();
+                int n=0;
+                while(n<100&&it.hasNext()){
+                    File file=it.next().toFile();String relative=folder.toPath().relativize(file.toPath()).toString();
+                    list.put(materialItem(file,file.getName(),relative));n++;
+                }
+                return Engine.obj("files",list,"sha256",result.hash,"bytes",result.file.length(),"can_extract",true,"extracted",true,"truncated",it.hasNext());
+            }
+        }
+        list.put(materialItem(result.file,result.name,result.name));
+        return Engine.obj("files",list,"sha256",result.hash,"bytes",result.file.length(),"can_extract",result.canExtract,"extracted",false);
+    }
+    private JSONObject materialItem(File file,String name,String display)throws Exception{
+        String token=MaterialProvider.register(materialFiles.root,file,name);
+        MaterialProvider.Item item=MaterialProvider.item(token);
+        return Engine.obj("token",token,"name",display,"bytes",file.length(),"openable",item.openable());
+    }
+    private JSONObject taskMaterialView(String op,JSONObject in)throws Exception{
+        if(in.length()!=1||!in.has("token"))throw new IOException("请选择本地资料");
+        String token=in.getString("token");MaterialProvider.Item item=MaterialProvider.item(token);
+        if(op.equals("taskMaterialOpen")&&!item.openable())throw new IOException("此类型请另存文件，不自动运行");
+        runOnUiThread(()->{
+            if(isFinishing()||isDestroyed())return;
+            if(op.equals("taskMaterialExport")){
+                if(pendingMaterial!=null){notice("请先完成系统保存操作");return;}
+                pendingMaterial=item;
+                Intent choice=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(item.mime).putExtra(Intent.EXTRA_TITLE,item.name);
+                try{startActivityForResult(choice,MATERIAL_EXPORT);}
+                catch(ActivityNotFoundException e){pendingMaterial=null;notice("系统未提供文件选择器");}
+            }else{
+                Uri uri=MaterialProvider.uri(this,token);
+                Intent open=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,item.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                open.setClipData(ClipData.newRawUri(item.name,uri));
+                try{startActivity(Intent.createChooser(open,"打开本地资料"));}
+                catch(ActivityNotFoundException e){notice("没有可打开此类型的应用，请另存文件");}
+            }
+        });
+        return Engine.obj("ok",true);
     }
     private JSONObject taskHandoff(JSONObject in)throws Exception{
         String action=in.getString("action"),context=in.getString("context"),question=in.optString("question");
@@ -143,7 +205,7 @@ public class MainActivity extends Activity {
             if(last){String body=incoming.toString();incoming=null;send(id,op,body);}
         }
         @JavascriptInterface public void send(int id,String op,String json){
-            pool.execute(()->{
+            (op.equals("taskMaterialFetch")?filePool:pool).execute(()->{
                 try{
                     JSONObject response=dispatch(op,new JSONObject(json));
                     String result=response.toString();
@@ -254,6 +316,20 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int r,int code,Intent data){
         super.onActivityResult(r,code,data);
+        if(r==MATERIAL_EXPORT){
+            final MaterialProvider.Item item=pendingMaterial;pendingMaterial=null;
+            if(code!=RESULT_OK||item==null||data==null||data.getData()==null)return;
+            final Uri uri=data.getData();
+            filePool.execute(()->{
+                try(InputStream in=new FileInputStream(item.check());OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                    if(out==null)throw new IOException("无法保存资料");
+                    byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);
+                    notice("资料已保存到手机");
+                }catch(Exception e){notice("无法保存资料，请重试");}
+            });
+            return;
+        }
+
         if(r==EXPORT||r==IMPORT||r==TASK_EXPORT||r==TASK_IMPORT){
             if(secret==null){notice("请重新输入密码并选择文件");return;}
             if(code!=RESULT_OK||data==null||data.getData()==null){forget();return;}
@@ -271,7 +347,7 @@ public class MainActivity extends Activity {
     @Override public void onDestroy(){
         forget();
         if(engine!=null)engine.destroy();
-        pool.shutdownNow();
+        pool.shutdownNow();filePool.shutdownNow();MaterialProvider.clear();
         if(web!=null){web.removeJavascriptInterface("Handset");web.destroy();web=null;}
         super.onDestroy();
     }

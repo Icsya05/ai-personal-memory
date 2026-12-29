@@ -39,6 +39,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("platform", "build-tools", "zxing", "out"):
         parser.add_argument("--" + name, type=lambda value: Path(value).resolve(), required=True)
+    parser.add_argument("--http-deps",type=lambda value:Path(value).resolve(),default=Path.home()/".cache/memory-build/android-http-deps")
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="shiyi-fixture-apk-") as directory:
@@ -51,9 +52,10 @@ def main():
         if 'package="app.shiyi.memory"' not in contents:
             raise SystemExit("Unexpected source manifest package")
         contents = contents.replace('package="app.shiyi.memory"', f'package="{FIXTURE}"', 1)
-        for activity in ("MainActivity", "ScanActivity"):
+        for activity in ("MainActivity", "ScanActivity", "MaterialProvider"):
             contents = contents.replace(f'android:name=".{activity}"',
                                         f'android:name="app.shiyi.memory.{activity}"')
+        contents = contents.replace('android:authorities="app.shiyi.memory.material"',f'android:authorities="{FIXTURE}.material"')
         contents = contents.replace('android:label="拾忆"', 'android:label="拾忆（合成验收）"')
         contents = contents.replace("</manifest>",
             '  <instrumentation android:name="app.shiyi.memory.LocalAcceptance" '
@@ -61,7 +63,8 @@ def main():
         manifest.write_text(contents, encoding="utf-8")
         tools = work / "tools"
         tools.mkdir()
-        shutil.copyfile(ROOT / "tools/build_android.py", tools / "build_android.py")
+        for name in ("build_android.py","android_http_deps.py","android_http_lock.json"):
+            shutil.copyfile(ROOT / "tools" / name,tools / name)
         web = work / "personal_memory/web"
         web.mkdir(parents=True)
         for name in ("cloud.js", "cloud.css", "methods.json", "transfer.json"):
@@ -79,7 +82,7 @@ def main():
         candidate = work / "candidate.apk"
         subprocess.run([sys.executable, "-X", "utf8", str(tools / "build_android.py"),
                         "--platform", str(args.platform), "--build-tools", str(args.build_tools),
-                        "--zxing", str(args.zxing), "--keystore", str(keystore), "--out", str(candidate)],
+                        "--zxing", str(args.zxing), "--http-deps",str(args.http_deps), "--keystore", str(keystore), "--out", str(candidate)],
                        env=env, check=True)
         verify(candidate, args.build_tools, sha256(certificate).hexdigest())
         shutil.copyfile(candidate, args.out)
