@@ -342,7 +342,10 @@ public class MainActivity extends Activity {
         }
         if(r==3&&code==RESULT_OK)js("scanned("+JSONObject.quote(data.getStringExtra("code"))+")");
     }
-    @Override protected void onResume(){super.onResume();if(web!=null)js("if(window.reloadRows)reloadRows()");}
+    @Override protected void onResume(){
+        super.onResume();
+        if(web!=null)js("dispatchEvent(new Event('shiyi-resume'));if(window.reloadRows)reloadRows()");
+    }
     @Override public void onBackPressed(){
         if(web==null){finish();return;}
         web.evaluateJavascript("window.backPage && backPage()",r->{if(!"true".equals(r))moveTaskToBack(true);});
