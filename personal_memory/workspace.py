@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from . import backup, cloud, context, index, phone
+from . import backup, cloud, context, index, phone, updates
 from .retrieval import TASKS, options, search
 from .store import Problem, Store, choice, now, string
 
@@ -26,7 +26,7 @@ WEB = Path(__file__).with_name("web")
 ASSETS = {"/projects.js": ("projects.js","text/javascript"), "/projects.css": ("projects.css","text/css"),
           "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/cloud.js": ("cloud.js", "application/javascript"), "/cloud.css": ("cloud.css", "text/css"),
-          "/vault.js": ("vault.js", "application/javascript"),
+          "/vault.js": ("vault.js", "application/javascript"), "/update.js": ("update.js", "application/javascript"),
           "/style.css": ("style.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 
 
@@ -197,6 +197,17 @@ class Library(Store):
                        (app, name, role, scope, digest(token)))
         if getattr(sys, "frozen", False):
             command = Path(sys.executable).with_name("MemoryMCP.exe")
+            stable = command.parent.parent / "MemoryMCP.exe"
+            marker = stable.parent / "active-version.txt"
+            if stable.is_file() and marker.is_file():
+                try:
+                    current=marker.read_text(encoding="utf-8").strip()
+                    updates.version_key(current)
+                    installed = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Programs" / "Shiyi"
+                    if stable.parent.resolve() == installed.resolve() and (stable.parent / current / "MemoryMCP.exe").is_file():
+                        command=stable
+                except (ValueError,OSError):
+                    pass
             args = []
         else:
             command = Path(sys.executable)
@@ -249,6 +260,7 @@ def serve(path):
     library.vault.sync()
     key = secrets.token_urlsafe(32)
     mobile = phone.Phone(library)
+    updater = updates.UpdateService(WEB / "update-config.json", path.resolve().parent / "update-downloads")
 
     class WorkspaceServer(ThreadingHTTPServer):
         # data_version is comparable only across queries on the same connection.
@@ -305,6 +317,8 @@ def serve(path):
                 if not isinstance(data, dict):
                     raise Problem(400, "请求格式不正确")
                 self.server.last_seen = time.monotonic()
+                if self.path.startswith("/update/"):
+                    return self.respond(200, updater.dispatch(self.command,self.path,data))
                 if self.command == "GET" and self.path == "/phone":
                     return self.respond(200, {"addresses":phone.addresses(),"active":mobile.app})
                 if self.command == "POST" and self.path == "/phone":

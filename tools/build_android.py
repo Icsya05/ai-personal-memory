@@ -34,7 +34,7 @@ def build(args, work):
     run(bt/"aapt2","compile","--dir",root/"res","-o","res.zip")
     shutil.copytree(root/"assets",work/"assets")
     shutil.copyfile(suffix_asset,work/"assets"/"PublicSuffixDatabase.list")
-    for name in ("cloud.js","cloud.css","methods.json","transfer.json"):
+    for name in ("cloud.js","cloud.css","methods.json","transfer.json","update.js","update-config.json"):
         shutil.copyfile(root.parent/"personal_memory"/"web"/name,work/"assets"/name)
     project_file = os.environ.get("SHIYI_DEFAULT_PROJECT_FILE")
     if project_file:

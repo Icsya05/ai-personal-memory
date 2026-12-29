@@ -52,9 +52,33 @@ class Setup {
         string root = Path.Combine(baseDir, BuildInfo.Version);
         using (new FileStream(Path.Combine(baseDir, ".install.lock"), FileMode.OpenOrCreate,
                               FileAccess.Write, FileShare.None)) {
+            string marker=Path.Combine(baseDir,"active-version.txt");
+            ReleaseVersion.Validate(BuildInfo.Version);
+            if(File.Exists(marker)&&ReleaseVersion.Compare(BuildInfo.Version,File.ReadAllText(marker).Trim())<0)
+                throw new IOException("不能安装比当前版本更旧的版本。");
             InstallFiles(root);
+            InstallBridge(baseDir,marker);
             CreateShortcuts(root, links, arguments);
         }
+    }
+
+    static void InstallBridge(string baseDir,string marker) {
+        string launcher=Path.Combine(baseDir,"MemoryMCP.exe");
+        // A stable launcher is never overwritten while an AI client may be using it.
+        if(!File.Exists(launcher)){
+            string temporary=launcher+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                using(var input=Assembly.GetExecutingAssembly().GetManifestResourceStream("McpLauncher"))
+                using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))input.CopyTo(output);
+                File.Move(temporary,launcher);
+            }finally{if(File.Exists(temporary))File.Delete(temporary);}
+        }
+        string next=marker+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllText(next,BuildInfo.Version);
+            if(File.Exists(marker))File.Replace(next,marker,null);
+            else File.Move(next,marker);
+        }finally{if(File.Exists(next))File.Delete(next);}
     }
 
     static void InstallFiles(string root) {
