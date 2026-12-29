@@ -134,7 +134,10 @@ public class MainActivity extends Activity {
         // Each WebView call sequence runs synchronously, before the next JS event.
         @JavascriptInterface public synchronized void sendPiece(int id,String op,String data,boolean first,boolean last){
             if(first){pendingId=id;pendingOp=op;incoming=new StringBuilder();}
-            if(incoming==null||pendingId!=id||!op.equals(pendingOp)||incoming.length()+data.length()>16*1024*1024){
+            // Ordinary memory can now negotiate 16 MiB ciphertext / 24 MiB clear.
+            // Keep task and unrelated bridge operations at their established bounds.
+            int max=(op.equals("cloudCommit")||op.equals("cloudSession"))?40*1024*1024:16*1024*1024;
+            if(incoming==null||pendingId!=id||!op.equals(pendingOp)||incoming.length()+data.length()>max){
                 incoming=null;
                 js("receive("+id+",'数据过大或传输中断，请分批操作',true)");
                 return;
@@ -227,7 +230,7 @@ public class MainActivity extends Activity {
                     byte[] buf=new byte[8192];
                     int n;
                     while((n=in.read(buf))!=-1){
-                        if(bytes.size()+n>Archive.MAX+52)throw new IOException("文件超过八兆");
+                        if(bytes.size()+n>Archive.MAX+52)throw new IOException("文件超过 32 MiB");
                         bytes.write(buf,0,n);
                     }
                     if(request==TASK_IMPORT){

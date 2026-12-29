@@ -15,7 +15,20 @@ async function derive(pass,binding){
   return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes('shiyi-v1/'+binding),
     hash:'SHA-256',iterations:600000},raw,256))
 }
-async function gzipBytes(input,unpack=false){
+const LEGACY_CAPACITY=4*1024*1024, LARGE_CAPACITY=16*1024*1024
+const capacityFor=cloud=>cloud?.max_payload_bytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
+const sizeLimit=s=>s.capacityBytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
+const clearLimit=s=>sizeLimit(s)*3/2
+async function readMemoryCloud(rpc,known){
+  let cloud=await rpc('shiyi_read',{known})
+  if(cloud.requires_capacity&&cloud.rev!==known){
+    if(capacityFor(cloud)!==LARGE_CAPACITY)throw Error('云端版本需要较新客户端。')
+    cloud=await rpc('shiyi_read_capacity',{known})
+    if(capacityFor(cloud)!==LARGE_CAPACITY)throw Error('云端容量配置不一致，已停止同步。')
+  }
+  return cloud
+}
+async function gzipBytes(input,unpack=false,maxClear=6*1024*1024){
   const Codec=unpack?globalThis.DecompressionStream:globalThis.CompressionStream
   if(!Codec)throw Error('当前环境不支持压缩同步，请升级浏览器或系统 WebView。')
   const reader=new Blob([input]).stream().pipeThrough(new Codec('gzip')).getReader()
@@ -26,7 +39,7 @@ async function gzipBytes(input,unpack=false){
       const {value,done}=await reader.read()
       if(done)break
       size+=value.length
-      if(size>6291456)throw Error('同步内容超过 6 MiB，请先整理本机记录。')
+      if(size>maxClear)throw Error('同步内容超过 '+(maxClear/1048576)+' MiB，请先整理本机记录。')
       chunks.push(value)
     }
   }finally{await reader.cancel()}
@@ -36,6 +49,8 @@ async function gzipBytes(input,unpack=false){
   return result
 }
 async function crypt(s,rev,input,encrypt){
+  const limit=sizeLimit(s),maxClear=clearLimit(s)
+  if(!encrypt&&(typeof input!=='string'||input.length>limit))throw Error('云端密文超过 '+(limit/1048576)+' MiB，已暂停同步。')
   const key=await crypto.subtle.importKey('raw',un64(s.key),'AES-GCM',false,['encrypt','decrypt'])
   const data=encrypt?null:un64(input)
   const iv=encrypt?crypto.getRandomValues(new Uint8Array(12)):data.slice(0,12)
@@ -49,16 +64,16 @@ async function crypt(s,rev,input,encrypt){
       return m
     })
     let clear=bytes(JSON.stringify({v:1,rows}))
-    const oversized=clear.length+28>3145728
+    const oversized=clear.length+28>limit*3/4
     if(oversized&&!s.compressed&&!s.allowCompression)
-      throw Error('同步库已超过 4 MiB。升级所有设备并备份后，可在同步设置允许压缩。')
+      throw Error('同步库已超过 '+(limit/1048576)+' MiB。升级所有设备并备份后，可在同步设置允许压缩。')
     if(s.compressed||oversized){
-      if(clear.length>6291456)throw Error('同步内容超过 6 MiB，请先整理本机记录。')
-      clear=await gzipBytes(clear)
+      if(clear.length>maxClear)throw Error('同步内容超过 '+(maxClear/1048576)+' MiB，请先整理本机记录。')
+      clear=await gzipBytes(clear,false,maxClear)
       s.compressed=true
     }
     const payload=b64(iv)+b64(await crypto.subtle.encrypt(options,key,clear))
-    if(payload.length>4194304)throw Error('压缩后的密文仍超过 4 MiB，本机记录仍会保留。')
+    if(payload.length>limit)throw Error('压缩后的密文仍超过 '+(limit/1048576)+' MiB，本机记录仍会保留。')
     s.payloadSize=payload.length
     return payload
   }
@@ -67,7 +82,7 @@ async function crypt(s,rev,input,encrypt){
   catch{throw Error('无法解密，请核对同步口令。云端数据未被覆盖。')}
   s.payloadSize=input.length
   s.compressed=new Uint8Array(clear)[0]===31
-  if(s.compressed)clear=await gzipBytes(clear,true)
+  if(s.compressed)clear=await gzipBytes(clear,true,maxClear)
   const obj=JSON.parse(new TextDecoder().decode(clear))
   if(obj.v!==1 || !Array.isArray(obj.rows)) throw Error('同步格式无法识别，请升级拾忆。')
   return obj.rows
@@ -155,11 +170,12 @@ async function exchange(s,records,rpc,commit){
   const local=await snapshot(records.filter(r=>!r.deleted||s.base[r.id]||r.restoring))
   const known=!restoring.size&&equal(local.hashes,s.base)?s.rev:-1
   for(let i=0;i<4;i++){
-    const cloud=await rpc('shiyi_read',{known})
+    const cloud=await readMemoryCloud(rpc,known)
+    const capacityBytes=capacityFor(cloud)
     let rev=cloud.rev
     if(!Number.isSafeInteger(rev)||rev<s.rev)throw Error('云端版本回退，已暂停同步。')
-    if(rev && rev===known && !cloud.payload)return s
-    const transfer={...s}
+    if(rev && rev===known && !cloud.payload)return sizeLimit(s)===capacityBytes?s:{...s,capacityBytes}
+    const transfer={...s,capacityBytes}
     const remote=await snapshot(rev?await crypt(transfer,rev,cloud.payload,false):[])
     // A record whose owner changed locally must not be published again.
     for(const r of records)if(r.deleted && remote.map.has(r.id))local.map.set(r.id,{id:r.id,deleted:true})
@@ -167,7 +183,7 @@ async function exchange(s,records,rpc,commit){
     const pushed=!rev || !equal(next.hashes,remote.hashes)
     if(pushed){
       const payload=await crypt(transfer,rev+1,[...next.map.values()],true)
-      const put=await rpc('shiyi_put',{expected:rev,payload})
+      const put=await rpc(capacityBytes===LARGE_CAPACITY?'shiyi_put_capacity':'shiyi_put',{expected:rev,payload})
       if(!put.ok)continue
       if(put.rev!==rev+1)throw Error('云端回执异常')
       rev=put.rev
@@ -352,7 +368,7 @@ async function request(s,path,body,auth=false){
   if(!match)throw Error('请检查项目连接码，只接受 Supabase 的公开发布密钥。')
   const headers={'Content-Type':'application/json',apikey:s.project.split(':')[1]}
   if(auth)headers.Authorization='Bearer '+s.access
-  const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),15000)
+  const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),/shiyi_(read|put)_capacity$/.test(path)?60000:15000)
   try{
     const response=await fetch('https://'+match[1]+'.supabase.co/'+path,{
       method:'POST',headers,body:JSON.stringify(body),credentials:'omit',redirect:'error',
@@ -392,7 +408,7 @@ function render(){
   el('Tasks').checked=!!(active.key&&active.taskEnabled)
   if(!el('Tasks').checked)el('TaskInfo').textContent='仅本机 · 未开启长任务同步'
   document.dispatchEvent(new CustomEvent('task-sync-status',{detail:el('TaskInfo').textContent}))
-  el('Capacity').textContent=active.payloadSize?'云端密文 '+(active.payloadSize/1048576).toFixed(2)+' / 4 MiB'+(active.compressed?' · 已压缩':''):''
+  el('Capacity').textContent=active.payloadSize?'云端密文 '+(active.payloadSize/1048576).toFixed(2)+' / '+(sizeLimit(active)/1048576)+' MiB'+(active.compressed?' · 已压缩':''):''
   el('Compress').checked=!!(active.allowCompression||active.compressed)
   el('Compress').disabled=!!active.compressed||!globalThis.CompressionStream
   el('Details').textContent='云端版本 '+(active.rev||0)+(active.conflicts?' · 已保留 '+active.conflicts+' 份冲突历史':'')
@@ -424,8 +440,10 @@ async function syncMemories(){
   if(active.expires<Date.now()+90000)
     await save(tokens(active,await request(active,'auth/v1/token?grant_type=refresh_token',{refresh_token:active.refresh})))
   if(verified?.generation===active.generation && verified.stamp===(await bridge('Stamp')).stamp){
-    const cloud=await rpcFor(active)('shiyi_read',{known:active.rev})
+    const cloud=await readMemoryCloud(rpcFor(active),active.rev)
     if(cloud.rev===active.rev){
+      const cap=capacityFor(cloud)
+      if(sizeLimit(active)!==cap){await save({...active,capacityBytes:cap});verified={stamp:verified.stamp,generation:active.generation}}
       last=Date.now()
       return
     }
@@ -527,7 +545,8 @@ async function login(register){
   const s=tokens({...active,project},auth)
   s.key=await derive(secret,s.binding)
   // Read-only sign-in check precedes the first persisted session.
-  const remote=await request(s,'rest/v1/rpc/shiyi_read',{known:-1},true)
+  const remote=await readMemoryCloud((name,args)=>request(s,'rest/v1/rpc/'+name,args,true),-1)
+  s.capacityBytes=capacityFor(remote)
   if(remote.rev)await crypt(s,remote.rev,remote.payload,false)
   if(remote.rev<(s.rev||0))throw Error('云端版本回退，已暂停同步。')
   s.base=s.base||{};s.rev=s.rev||0
