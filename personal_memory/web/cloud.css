@@ -20,3 +20,5 @@
 #cloudPanel .taskOpt p{font-size:12px;line-height:1.6;margin:6px 0}
 #cloudPanel #syncTaskInfo{font-weight:600;color:#433c96;margin-bottom:0}
 #cloudPanel #syncForgot{margin-top:6px;background:transparent;color:#13694f;font-weight:600}
+
+#shiyiPrivateSite{margin:12px 0;border:1px solid #c4c9d6;border-radius:9px;padding:10px} #shiyiPrivateSite summary{font-weight:600} #siteChoices,#sitePreviewRows{max-height:220px;overflow:auto;margin:8px 0;border-radius:6px} #shiyiPrivateSite .siteChoice{display:flex;gap:8px;align-items:flex-start;padding:6px;line-height:1.45} #shiyiPrivateSite .siteChoice input{width:auto;flex:none;margin-top:4px} #sitePreviewRows p{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding:6px;background:#eef1f6;color:#223} #shiyiPrivateSite .siteGrant{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0} #shiyiPrivateSite button{margin:4px 0}
