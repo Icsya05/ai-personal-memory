@@ -67,6 +67,7 @@ def main():
         for name in ("cloud.js", "cloud.css", "methods.json", "transfer.json"):
             shutil.copyfile(ROOT / "personal_memory/web" / name, web / name)
         env = {**os.environ, "SHIYI_STORE_PASSWORD": secrets.token_urlsafe(24)}
+        env.pop("SHIYI_DEFAULT_PROJECT_FILE", None)
         keystore = work / "fixture.p12"
         subprocess.run(["keytool", "-genkeypair", "-storetype", "PKCS12", "-keystore", str(keystore),
                         "-storepass:env", "SHIYI_STORE_PASSWORD", "-alias", "android-fixture",

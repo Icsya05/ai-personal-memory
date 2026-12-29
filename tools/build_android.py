@@ -29,6 +29,14 @@ def build(args, work):
     shutil.copytree(root/"assets",work/"assets")
     for name in ("cloud.js","cloud.css","methods.json","transfer.json"):
         shutil.copyfile(root.parent/"personal_memory"/"web"/name,work/"assets"/name)
+    project_file = os.environ.get("SHIYI_DEFAULT_PROJECT_FILE")
+    if project_file:
+        if __package__:
+            from .build_project_defaults import cloud_script
+        else:
+            from build_project_defaults import cloud_script
+        asset = work / "assets" / "cloud.js"
+        asset.write_bytes(cloud_script(asset.read_bytes(), project_file))
     run(bt/"aapt2","link","-I",sdk,"--manifest",root/"AndroidManifest.xml","-A",work/"assets",
         "-o","app.apk","res.zip")
     with ZipFile(work/"app.apk","a",compression=ZIP_DEFLATED) as apk:

@@ -30,3 +30,7 @@
 每个账号一个加密快照，上限 4 MiB 密文。有改动时交换整份快照，空闲只核对版本。客户端按项目和用户 ID 派生密钥，使用 PBKDF2-SHA256 600000 次及 AES-GCM，版本绑定在附加认证数据中。会话存储使用 Windows DPAPI 或 Android Keystore。账号邮箱、大小、访问时间和版本号对服务提供商可见，本机业务数据库沿用原来的保护方式。
 
 在仓库根目录运行 node tests/cloud.cjs 进行独立测试，需要 Node 22 和 @electric-sql/pglite。
+
+### 私有构建预填项目
+
+构建时可把 `SHIYI_DEFAULT_PROJECT_FILE` 指向工作树外的一行公开连接码文件，格式为 `项目ID:sb_publishable_…`。Windows 在打 ZIP 时注入，Android 在正式 APK 构建时注入。默认值只用于预填。用户仍需主动登录或注册，已有项目绑定优先，未绑定时可在「高级项目设置」里更换。未设置该选项时维持手动连接；合成 APK 不读取此选项。发布前检查项目、发信、HTTPS 回跳和跨账号隔离。

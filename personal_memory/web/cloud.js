@@ -316,7 +316,7 @@ const panel=document.createElement('dialog')
 panel.id='cloudPanel'
 panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncClose" aria-label="关闭">×</button></div>'+
   '<p id="syncStatus" role="status">本机模式</p>'+
-  '<section id="syncLogin"><label>项目连接码<input id="syncProject" placeholder="项目 ID:sb_publishable_…" autocomplete="off" spellcheck="false"></label>'+
+  '<section id="syncLogin"><details id="syncProjectSettings" open><summary>高级项目设置</summary><label>项目连接码<input id="syncProject" placeholder="项目 ID:sb_publishable_…" autocomplete="off" spellcheck="false"></label></details>'+
   '<label>账号邮箱<input id="syncEmail" type="email" autocomplete="email" placeholder="两端使用同一个邮箱"></label>'+
   '<label>登录密码<input id="syncPass" type="password" autocomplete="off" placeholder="至少 8 位"></label>'+
   '<label>独立同步口令<input id="syncSecret" type="password" autocomplete="off" placeholder="至少 10 位，请另外妥善保存"></label>'+
@@ -338,7 +338,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
 document.body.append(panel)
 const el=id=>document.getElementById('sync'+id)
 const defaultProject='' // Optional public client configuration for private builds only.
-if(defaultProject)el('Project').value=defaultProject
+if(defaultProject){el('Project').value=defaultProject;el('ProjectSettings').open=false}
 const entry=document.getElementById('cloudOpen')
 function status(msg,warning=false){
   el('Status').textContent=msg
@@ -395,8 +395,15 @@ function render(){
   el('Compress').checked=!!(active.allowCompression||active.compressed)
   el('Compress').disabled=!!active.compressed||!globalThis.CompressionStream
   el('Details').textContent='云端版本 '+(active.rev||0)+(active.conflicts?' · 已保留 '+active.conflicts+' 份冲突历史':'')
-  if(active.project)el('Project').value=active.project
-  el('Project').parentElement.hidden=!!defaultProject||!!active.project
+  if(active.project){
+    el('Project').value=active.project
+    el('ProjectSettings').open=false
+  }else if(active.binding && defaultProject &&
+      defaultProject.split(':')[0]!==active.binding.split('/')[0]){
+    if(el('Project').value===defaultProject)el('Project').value=''
+    el('ProjectSettings').open=true
+  }
+  el('Project').readOnly=!!active.project
   if(active.email)el('Email').value=active.email
 }
 const rpcFor=s=>(name,body)=>request(s,'rest/v1/rpc/'+name,body,true)
