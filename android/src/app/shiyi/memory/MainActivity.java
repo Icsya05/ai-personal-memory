@@ -17,6 +17,8 @@ public class MainActivity extends Activity {
     private Engine engine;
     private LocalHistory history, cloudStore;
     private TaskStore tasks;
+    private Updates updater;
+    private final ExecutorService updatePool=Executors.newSingleThreadExecutor();
     private char[] secret;
     private static final int EXPORT=41, IMPORT=42, TASK_EXPORT=43, TASK_IMPORT=44;
     private final ExecutorService pool=Executors.newSingleThreadExecutor();
@@ -38,6 +40,7 @@ public class MainActivity extends Activity {
             public byte[] load() throws Exception {return taskFile.exists()?taskFile.read():null;}
             public void save(byte[] data)throws Exception {taskFile.save(data);}
         });
+        try{updater=new Updates(this);}catch(Exception ignored){}
         web=new WebView(this);
         web.setOnApplyWindowInsetsListener((v,i)->{
             v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
@@ -52,7 +55,7 @@ public class MainActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){
                 String path=req.getUrl().toString();
                 if(path.matches("https://[a-z0-9]{20}\\.supabase\\.co/(auth/v1/|rest/v1/rpc/).*"))return null;
-                if(path.equals(ROOT+"cloud.css")||path.equals(ROOT+"cloud.js")||path.equals(ROOT+"index.html")||path.equals(ROOT+"tasks.js")||path.equals(ROOT+"mobile.js")||path.equals(ROOT+"mobile.css")){
+                if(path.equals(ROOT+"cloud.css")||path.equals(ROOT+"cloud.js")||path.equals(ROOT+"update.js")||path.equals(ROOT+"index.html")||path.equals(ROOT+"tasks.js")||path.equals(ROOT+"mobile.js")||path.equals(ROOT+"mobile.css")){
                     String type=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":"text/html";
                     try{return new WebResourceResponse(type,"UTF-8",getAssets().open(path.substring(ROOT.length())));}
                     catch(IOException ignored){}
@@ -143,9 +146,9 @@ public class MainActivity extends Activity {
             if(last){String body=incoming.toString();incoming=null;send(id,op,body);}
         }
         @JavascriptInterface public void send(int id,String op,String json){
-            pool.execute(()->{
+            (op.startsWith("update")?updatePool:pool).execute(()->{
                 try{
-                    JSONObject response=dispatch(op,new JSONObject(json));
+                    JSONObject response=op.startsWith("update")?(updater==null?Engine.obj("current","unknown","enabled",false):updater.dispatch(op,new JSONObject(json))):dispatch(op,new JSONObject(json));
                     String result=response.toString();
                     for(int start=0;start<result.length();){
                         int end=Math.min(result.length(),start+48000);
@@ -271,7 +274,7 @@ public class MainActivity extends Activity {
     @Override public void onDestroy(){
         forget();
         if(engine!=null)engine.destroy();
-        pool.shutdownNow();
+        pool.shutdownNow();updatePool.shutdownNow();
         if(web!=null){web.removeJavascriptInterface("Handset");web.destroy();web=null;}
         super.onDestroy();
     }

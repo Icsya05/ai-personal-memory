@@ -20,3 +20,10 @@
 #cloudPanel .taskOpt p{font-size:12px;line-height:1.6;margin:6px 0}
 #cloudPanel #syncTaskInfo{font-weight:600;color:#433c96;margin-bottom:0}
 #cloudPanel #syncForgot{margin-top:6px;background:transparent;color:#13694f;font-weight:600}
+
+/* Shared update dialog */
+#updateDialog{box-sizing:border-box;padding:22px;max-width:480px}
+#updateDialog h2{margin:0 0 14px;font-size:21px}
+#updateDialog p{margin:10px 0;line-height:1.6;overflow-wrap:anywhere}
+#updateDialog .line{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+#updateDialog button[hidden]{display:none!important}

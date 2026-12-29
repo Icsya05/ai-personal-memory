@@ -51,10 +51,11 @@ def main():
         if 'package="app.shiyi.memory"' not in contents:
             raise SystemExit("Unexpected source manifest package")
         contents = contents.replace('package="app.shiyi.memory"', f'package="{FIXTURE}"', 1)
-        for activity in ("MainActivity", "ScanActivity"):
+        for activity in ("MainActivity", "ScanActivity", "UpdateProvider"):
             contents = contents.replace(f'android:name=".{activity}"',
                                         f'android:name="app.shiyi.memory.{activity}"')
         contents = contents.replace('android:label="拾忆"', 'android:label="拾忆（合成验收）"')
+        contents = contents.replace('android:authorities="app.shiyi.memory.updates"', f'android:authorities="{FIXTURE}.updates"')
         contents = contents.replace("</manifest>",
             '  <instrumentation android:name="app.shiyi.memory.LocalAcceptance" '
             f'android:targetPackage="{FIXTURE}"/>\n</manifest>')
@@ -64,7 +65,7 @@ def main():
         shutil.copyfile(ROOT / "tools/build_android.py", tools / "build_android.py")
         web = work / "personal_memory/web"
         web.mkdir(parents=True)
-        for name in ("cloud.js", "cloud.css", "methods.json", "transfer.json"):
+        for name in ("cloud.js", "cloud.css", "methods.json", "transfer.json", "update.js", "update-config.json"):
             shutil.copyfile(ROOT / "personal_memory/web" / name, web / name)
         env = {**os.environ, "SHIYI_STORE_PASSWORD": secrets.token_urlsafe(24)}
         env.pop("SHIYI_DEFAULT_PROJECT_FILE", None)

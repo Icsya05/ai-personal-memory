@@ -27,7 +27,7 @@ def build(args, work):
         "--release","--output",work,"app.jar",args.zxing)
     run(bt/"aapt2","compile","--dir",root/"res","-o","res.zip")
     shutil.copytree(root/"assets",work/"assets")
-    for name in ("cloud.js","cloud.css","methods.json","transfer.json"):
+    for name in ("cloud.js","cloud.css","methods.json","transfer.json","update.js","update-config.json"):
         shutil.copyfile(root.parent/"personal_memory"/"web"/name,work/"assets"/name)
     project_file = os.environ.get("SHIYI_DEFAULT_PROJECT_FILE")
     if project_file:

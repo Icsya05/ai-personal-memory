@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><script src="tasks.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><title>拾忆</title></head><body>
+<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><script src="tasks.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><script src="update.js" defer></script><title>拾忆</title></head><body>
 <header><span class="logo">◈</span><strong>拾忆</strong><small id="status">保存在手机</small></header>
 <main id="library">
 <div class="sky"><div class="sun"></div><i></i><i></i><i></i>
@@ -14,7 +14,7 @@
 <dialog id="taskDetail"></dialog>
 <dialog id="taskEdit"><form id="taskForm"><div class="line"><h2 id="taskFormTitle">记录进度</h2><button type="button" class="close">关闭</button></div><div id="taskFields"></div>
 <button id="taskSave" type="submit" class="primary">保存</button></form></dialog>
-<main id="connections" hidden><h2>连接</h2>
+<main id="connections" hidden><h2>连接</h2><article><h3>软件更新</h3><button id="updateOpen"><span id="updateLabel">软件更新</span></button></article>
 <article><h3>账号与同步</h3><p>与电脑同步本人的记忆，换机可取回。</p><button id="cloudOpen">账号与同步</button></article>
 <article><h3>局域网直连电脑</h3><p>在同一可信 Wi-Fi 下，打开电脑版「连接手机」，扫码或粘贴配对码。电脑保持运行，手机端只显示授权的有效本人记录。</p>
 <textarea id="pair" placeholder="在这里粘贴配对码" rows="2"></textarea>
