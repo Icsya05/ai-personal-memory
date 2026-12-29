@@ -15,6 +15,22 @@ async function derive(pass,binding){
   return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes('shiyi-v1/'+binding),
     hash:'SHA-256',iterations:600000},raw,256))
 }
+// A recovery code is an alternate representation of the protected vault key.
+// It is never uploaded or recorded; normal account authentication is still required.
+async function makeRecoveryCode(key,binding){
+  const raw=un64(key)
+  if(raw.length!==32||b64(raw)!==key||typeof binding!=='string'||!binding.includes('/'))throw Error('无效恢复密钥')
+  const token=key.replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')
+  const check=(await digest('shiyi-recovery-v1/'+binding+'/'+token)).slice(0,12)
+  return 'SYR1-'+token+'-'+check
+}
+async function readRecoveryCode(code,binding){
+  const match=/^SYR1-([A-Za-z0-9_-]{43})-([a-f0-9]{12})$/.exec(code.trim())
+  if(!match)throw Error('恢复码格式不正确')
+  const key=match[1].replace(/-/g,'+').replace(/_/g,'/')+'='
+  if(await makeRecoveryCode(key,binding)!==code.trim())throw Error('恢复码不属于此账号，或有输入错误')
+  return key
+}
 const LEGACY_CAPACITY=4*1024*1024, LARGE_CAPACITY=16*1024*1024
 const capacityFor=cloud=>cloud?.max_payload_bytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
 const sizeLimit=s=>s.capacityBytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
@@ -443,7 +459,7 @@ function makeNativeConnector({getSession,getVerified,read,readStamp,rpc,date=loc
 }
 
 
-if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks,projectionChoices,makeProjection,makeNativeConnector};return}
+if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks,projectionChoices,makeProjection,makeNativeConnector,makeRecoveryCode,readRecoveryCode};return}
 const phone=typeof Handset!=='undefined'
 if(phone)window.validateTaskRow=taskRow
 const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
@@ -455,7 +471,7 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<label>账号邮箱<input id="syncEmail" type="email" autocomplete="email" placeholder="两端使用同一个邮箱"></label>'+
   '<label>登录密码<input id="syncPass" type="password" autocomplete="off" placeholder="至少 8 位"></label>'+
   '<label>独立同步口令<input id="syncSecret" type="password" autocomplete="off" placeholder="至少 10 位，请另外妥善保存"></label>'+
-  '<p>换机解密需要这串口令，忘记后无法从云端找回。首次登录将绑定本机库。</p>'+
+  '<p>同步口令和登录密码不同。忘记同步口令，可在仍登录的设备验证账号后取得恢复码；也可使用事先保存的恢复码登录。首次登录会绑定本地库。</p>'+
   '<label class="agree"><input type="checkbox" id="syncConsent">我同意加密同步本机全部本人记忆、历史和后续删除。</label>'+
   '<div class="syncButtons"><button id="syncSignIn">登录并同步</button><button id="syncSignUp">注册账号</button></div>'+
   '<div class="syncButtons"><button id="syncForgot">忘记登录密码？发送重置邮件</button></div>'+
@@ -464,6 +480,10 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<section class="taskOpt"><label class="agree"><input id="syncTasks" type="checkbox">同步长任务</label>'+
   '<p>本机所有长任务、进度、作答、别名、资料文字和删除会单独加密同步。原文件、关联关系、对话编号和 AI 授权留在本机。各设备分别开启，关闭后云端副本仍保留。</p>'+
   '<p id="syncTaskInfo" role="status"></p></section>'+
+  '<details id="syncRecovery"><summary>忘记同步口令？查看恢复码</summary><p>仍登录的可信设备可在重新验证账号后生成恢复码。它等同于同步口令，请保存在密码管理器或离线安全位置，不要分享。邮箱可找回账号密码，但不能单独解密记忆。</p>'+
+  '<label>重新输入账号登录密码<input id="syncRecoveryPass" type="password" autocomplete="off"></label>'+
+  '<div class="syncButtons"><button id="syncMakeRecovery">验证并显示恢复码</button></div>'+
+  '<div id="syncRecoveryResult" hidden><label>恢复码（60 秒后隐藏）<input id="syncRecoveryCode" type="text" readonly autocomplete="off" spellcheck="false"></label><div class="syncButtons"><button id="syncCopyRecovery">复制恢复码</button><button id="syncHideRecovery">隐藏</button></div><p>新设备登录时，把恢复码填到「独立同步口令」栏。恢复码不会显示原口令，也不能仅凭邮件找回。</p></div></details>'+
   '<div class="syncButtons"><button id="syncNow">立即同步</button><button id="syncExit">退出登录</button></div>'+
   '<p id="syncCapacity"></p><label class="agree"><input id="syncCompress" type="checkbox">容量不足时允许压缩。请先备份，并确认所有设备均已升级到 0.6.0。首次压缩后旧版无法读写此库。</label>'+
   '<p>退出后保留本机副本和账号绑定，停止自动同步。</p></section>'+
@@ -480,7 +500,7 @@ function status(msg,warning=false){
   entry.classList.toggle('syncWarning',warning)
   entry.title=warning?'同步未完成，打开查看原因':msg
 }
-let active={},busy=false,last=0,dirtyTimer,verified,siteProjectionReady=false
+let active={},busy=false,last=0,dirtyTimer,verified,siteProjectionReady=false,recoveryTimer
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
   const match=projectPattern.exec(s.project)
@@ -522,6 +542,7 @@ async function save(state){
 }
 function render(){
   if(!active.key&&typeof resetPrivateSite==='function')resetPrivateSite()
+  if(!active.key)clearRecovery()
   el('Active').hidden=!active.key
   el('Login').hidden=!!active.key
   el('Account').textContent=active.email||''
@@ -777,6 +798,27 @@ async function forgotPassword(){
   }
   status('如果该邮箱已注册，请打开最新重置邮件设置登录密码，再回到拾忆登录。独立同步口令不变。')
 }
+function clearRecovery(){
+  clearTimeout(recoveryTimer)
+  el('RecoveryPass').value=el('RecoveryCode').value=''
+  el('RecoveryResult').hidden=true
+}
+async function showRecovery(){
+  const password=el('RecoveryPass').value
+  clearRecovery()
+  if(!active.key||!panel.open||password.length<8)throw Error('请在已登录设备上输入账号登录密码')
+  const before=active.generation
+  const auth=await request({project:active.project},'auth/v1/token?grant_type=password',{email:active.email,password})
+  const next=tokens(active,auth)
+  const code=await makeRecoveryCode(active.key,active.binding)
+  if(before!==active.generation||!panel.open)throw Error('账号已变化，请重新操作')
+  await save(next)
+  if(!panel.open)return
+  el('RecoveryCode').value=code
+  el('RecoveryResult').hidden=false
+  recoveryTimer=setTimeout(clearRecovery,60000)
+  status('已验证账号。请安全保存恢复码。')
+}
 async function login(register){
   const project=el('Project').value.trim(),email=el('Email').value.trim()
   const password=el('Pass').value,secret=el('Secret').value
@@ -784,13 +826,14 @@ async function login(register){
   if(!email||!el('Email').checkValidity()||password.length<8)throw Error('请填写邮箱和至少 8 位的登录密码。')
   if(secret.trim().length<10||secret===password)throw Error('同步口令至少 10 位，并且应与登录密码不同。')
   if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
+  if(register&&secret.trim().startsWith('SYR1-'))throw Error('恢复码仅用于登录已有账号')
   const auth=await request({project},register?'auth/v1/signup':'auth/v1/token?grant_type=password',{email,password})
   if(!auth.access_token && register){status('请打开最新的验证邮件，确认邮箱后回到拾忆点「登录并同步」。已确认过邮箱可以直接登录。');return}
   // Do not leave another account's password or consent in a bound login panel.
   el('Pass').value=el('Secret').value=''
   el('Consent').checked=false
   const s=tokens({...active,project},auth)
-  s.key=await derive(secret,s.binding)
+  s.key=secret.trim().startsWith('SYR1-')?await readRecoveryCode(secret,s.binding):await derive(secret,s.binding)
   // Read-only sign-in check precedes the first persisted session.
   const remote=await readMemoryCloud((name,args)=>request(s,'rest/v1/rpc/'+name,args,true),-1)
   s.capacityBytes=capacityFor(remote)
@@ -801,6 +844,7 @@ async function login(register){
   await sync()
 }
 async function logout(){
+  clearRecovery()
   const {project,binding,email,rev,base,conflicts}=active
   const old=active
   await save({project,binding,email,rev,base,conflicts})
@@ -833,10 +877,18 @@ async function perform(fn){
 }
 entry.onclick=()=>{render();panel.showModal()}
 el('Close').onclick=()=>panel.close()
-panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false;resetPrivateSite()})
+panel.addEventListener('close',()=>{el('Secret').value=el('Pass').value='';el('Consent').checked=false;resetPrivateSite();clearRecovery()})
 el('SignIn').onclick=()=>perform(()=>login(false))
 el('SignUp').onclick=()=>perform(()=>login(true))
 el('Forgot').onclick=()=>perform(forgotPassword)
+el('MakeRecovery').onclick=()=>perform(showRecovery)
+el('HideRecovery').onclick=clearRecovery
+el('CopyRecovery').onclick=async()=>{
+  const code=el('RecoveryCode').value
+  if(!code||el('RecoveryResult').hidden)return
+  try{if(phone)Handset.copy(code);else await navigator.clipboard.writeText(code);status('已复制恢复码，请妥善保存。')}
+  catch{status('复制失败，可以在恢复码栏手动选择复制。',true)}
+}
 el('Now').onclick=()=>perform(sync)
 el('Tasks').onchange=()=>{
   const on=el('Tasks').checked
