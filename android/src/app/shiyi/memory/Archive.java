@@ -8,7 +8,7 @@ import javax.crypto.*;
 import javax.crypto.spec.*;
 
 final class Archive {
-    static final int MAX=8*1024*1024;
+    static final int MAX=32*1024*1024;
     private static final byte[] MAGIC="SHIYI-A1".getBytes(StandardCharsets.US_ASCII);
 
     private static SecretKey key(char[] password,byte[] header)throws Exception{
@@ -27,7 +27,7 @@ final class Archive {
     }
 
     static byte[] pack(byte[] clear,char[] password)throws Exception{
-        if(clear.length>MAX)throw new IOException("手机备份超过八兆，未写入");
+        if(clear.length>MAX)throw new IOException("手机备份超过 32 MiB，未写入");
         byte[] header=new byte[36];
         new SecureRandom().nextBytes(header);
         System.arraycopy(MAGIC,0,header,0,MAGIC.length);
