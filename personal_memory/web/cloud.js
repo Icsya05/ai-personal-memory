@@ -373,6 +373,7 @@ async function request(s,path,body,auth=false){
   }finally{clearTimeout(timeout)}
 }
 function tokens(s,auth){
+  if(typeof auth?.user?.id!=='string'||!auth.user.id.trim())throw Error('登录信息不完整')
   const binding=s.project.split(':')[0]+'/'+auth.user.id
   if(s.binding&&s.binding!==binding)throw Error('本机库已绑定其他账号，请使用原账号。')
   if(!auth.access_token||!auth.refresh_token)throw Error('登录信息不完整')
@@ -404,9 +405,20 @@ function render(){
     el('ProjectSettings').open=true
   }
   el('Project').readOnly=!!active.project
-  if(active.email)el('Email').value=active.email
+  if(active.email&&!el('Email').value)el('Email').value=active.email
 }
-const rpcFor=s=>(name,body)=>request(s,'rest/v1/rpc/'+name,body,true)
+const rpcFor=s=>async(name,body)=>{
+  // Another window can sign out or disable tasks during fetch/merge/encryption.
+  // Native commit checks happen after upload. Check each sync request, including retries.
+  const current=await bridge('Session')
+  if(!current.key||!s.generation||current.generation!==s.generation||
+     current.binding!==s.binding||current.project!==s.project||
+     (name.startsWith('shiyi_task_')&&!current.taskEnabled)){
+    active=current
+    throw Error('账号或同步设置已变更，已停止本次同步。')
+  }
+  return request(s,'rest/v1/rpc/'+name,body,true)
+}
 async function syncMemories(){
   if(!active.key)return
   if(active.expires<Date.now()+90000)
@@ -509,15 +521,17 @@ async function login(register){
   if(active.binding && project.split(':')[0]!==active.binding.split('/')[0])throw Error('请使用本机绑定的项目。')
   const auth=await request({project},register?'auth/v1/signup':'auth/v1/token?grant_type=password',{email,password})
   if(!auth.access_token && register){status('请打开最新的验证邮件，确认邮箱后回到拾忆点「登录并同步」。已确认过邮箱可以直接登录。');return}
+  // Do not leave another account's password or consent in a bound login panel.
+  el('Pass').value=el('Secret').value=''
+  el('Consent').checked=false
   const s=tokens({...active,project},auth)
   s.key=await derive(secret,s.binding)
-  const remote=await rpcFor(s)('shiyi_read',{known:-1})
+  // Read-only sign-in check precedes the first persisted session.
+  const remote=await request(s,'rest/v1/rpc/shiyi_read',{known:-1},true)
   if(remote.rev)await crypt(s,remote.rev,remote.payload,false)
   if(remote.rev<(s.rev||0))throw Error('云端版本回退，已暂停同步。')
   s.base=s.base||{};s.rev=s.rev||0
   await save(s)
-  el('Pass').value=el('Secret').value=''
-  el('Consent').checked=false
   await sync()
 }
 async function logout(){

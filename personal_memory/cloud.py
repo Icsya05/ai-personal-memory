@@ -96,12 +96,15 @@ def dispatch(lib, verb, path, body):
         if verb == "GET" and path == "/cloud/session":
             return session(lib)
         if verb == "POST" and path == "/cloud/session":
-            old = session(lib)
-            if not body.get("binding") or old.get("binding",body["binding"]) != body["binding"]:
-                raise Problem(409, "本机记忆库已绑定其他账号")
-            if old.get("generation") != body.get("previous"):
-                raise Problem(409, "账号状态已变更，请刷新页面")
-            backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
+            # Different desktop processes have separate cloud_lock objects. Serialize
+            # the binding/generation check and atomic session replacement together.
+            with lib.vault.guard():
+                old = session(lib)
+                if not body.get("binding") or old.get("binding",body["binding"]) != body["binding"]:
+                    raise Problem(409, "本机记忆库已绑定其他账号")
+                if old.get("generation") != body.get("previous"):
+                    raise Problem(409, "账号状态已变更，请刷新页面")
+                backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
             return {"ok":True}
         if (verb,path) in (("GET","/cloud/tasks"),("POST","/cloud/taskcommit")):
             active=session(lib)

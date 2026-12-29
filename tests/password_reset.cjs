@@ -31,16 +31,21 @@ async function test(browser, mobile) {
   page.on('console', m=>{if(m.text().includes(token)||m.text().includes(password))errors.push('leak')})
   await page.addInitScript(phone=>{
     window.bridgeCalls=[]
-    const bridge=async path=>{
+    let session={}
+    const bridge=async (path,data)=>{
       bridgeCalls.push(path)
+      if(path.endsWith('session')){
+        if(data)session=structuredClone(data)
+        return structuredClone(session)
+      }
       if(path.endsWith('read'))return {records:[],stamp:'empty'}
       if(path.endsWith('commit'))return {ok:true}
       return {}
     }
-    window.api=bridge
+    window.api=(path,verb,data)=>bridge(path,data)
     if(phone){
       window.Handset={}
-      window.run=op=>bridge(op.toLowerCase())
+      window.run=(op,data)=>bridge(op.toLowerCase(),data)
     }
   },mobile)
   await page.route('**/*',async route=>{
