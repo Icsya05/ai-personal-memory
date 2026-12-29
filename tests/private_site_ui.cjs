@@ -79,4 +79,3 @@ async function run(browser,mobile){
  }finally{await ctx.close()}
 }
 ;(async()=>{const browser=await chromium.launch({channel:'msedge',headless:true});try{await run(browser,false);await run(browser,true)}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1})
-

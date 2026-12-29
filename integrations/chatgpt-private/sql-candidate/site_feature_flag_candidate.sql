@@ -15,4 +15,3 @@ end$$;
 revoke all on function public.shiyi_read(bigint) from public,anon;
 grant execute on function public.shiyi_read(bigint) to authenticated;
 commit;
-

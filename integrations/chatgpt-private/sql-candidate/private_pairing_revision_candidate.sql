@@ -238,4 +238,3 @@ grant execute on function public.shiyi_site_pair_create(text,bigint,jsonb),publi
 public.shiyi_site_projection_update(text,uuid,bigint,bigint,jsonb),public.shiyi_site_pair_revoke(text) to authenticated;
 grant execute on function public.shiyi_site_pair_claim(text,text),public.shiyi_site_recall(text,text,text) to anon,authenticated;
 commit;
-

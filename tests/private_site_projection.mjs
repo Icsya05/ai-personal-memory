@@ -48,4 +48,3 @@ test('refresh on verified ordinary sync, preserve approved ids and reject stale 
  await assert.rejects(connector.refresh());
  assert.equal(sent.length,2);
 });
-

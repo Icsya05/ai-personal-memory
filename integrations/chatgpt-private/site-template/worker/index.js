@@ -161,4 +161,3 @@ export default {async fetch(req,env){
     return await createHandler({store:createD1Store(env.DB),backend:createBackend(env.SHIYI_BACKEND_URL,env.SHIYI_PUBLISHABLE_KEY),key:env.SHIYI_SITE_KEY})(req);
   }catch{return err(503,'拾忆连接尚未配置。');}
 }};
-
