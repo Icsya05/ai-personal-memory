@@ -6,6 +6,25 @@
 
 例如你上次做题只在提示后完成了关键一步。下次换一个 AI，获准连接的助手也能查到这段记录，用你亲手做过的题给提示。你可以随时查看原文、修正记录、删除记忆或撤销授权。
 
+## 📘 第一次使用拾忆？从这里开始
+
+不需要会编程，也不需要先注册云服务器。先安装拾忆、记一条内容，再按自己正在使用的 AI 选择教程。
+
+- [新手入口：如何选择版本和平台](docs/guide/index.md)
+- [Windows 下载安装与第一次记录](docs/guide/windows.md)
+- [Android 下载安装与手机记忆库](docs/guide/android.md)
+- [注册、登录与手机/电脑加密同步](docs/guide/account-sync.md)
+- [长任务、资料链接与按需下载](docs/guide/long-tasks.md)
+- [Codex 接入教程](docs/guide/codex.md)
+- [DeepSeek Harness（DSH）接入教程](docs/guide/dsh.md)
+- [DSH Go 安卓接入教程](docs/guide/dsh-go.md)
+- [让 AI 自动调用拾忆与自定义调用规则](docs/guide/usage-rules.md)
+- [Claude Code、其他 MCP 客户端与 ChatGPT](docs/guide/other-clients.md)
+- [常见问题、撤销授权与备份](docs/guide/troubleshooting.md)
+- Word 手册将在对应正式版本通过渲染检查后同步发布。
+每篇包含实际操作、可复制配置示例、验收步骤和故障排查。教程按当前公开版本更新；未完成真实客户端验收的连接方式会标明预览或参考。
+
+
 ![拾忆桌面版，图中为虚构示例](docs/workspace.png)
 
 ### 长任务 · Windows 与 Android 预览
