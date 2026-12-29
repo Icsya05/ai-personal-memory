@@ -6,7 +6,7 @@ The intended flow: each eligible ChatGPT user creates their own private Site wit
 
 ## Candidate files
 
-- `sql-candidate/private_pairing_hardened_candidate.sql`: tested on isolated PostgreSQL WASM using synthetic auth claims; encrypts the selected projection with AES-256 PGP integrity protection and a separate Supabase Vault secret; requires secure key provisioning/rotation, a patched pgcrypto build, rate limits, real deployment privileges and actual auth behavior. It reads only ordinary vault revision, not ciphertext.
+- `sql-candidate/private_pairing_hardened_candidate.sql`: tested on isolated PostgreSQL WASM using synthetic auth claims; encrypts the selected projection with AES-256 PGP integrity protection and a separate Supabase Vault secret; requires secure key provisioning/rotation, a patched pgcrypto build, review of real deployment privileges and actual auth behavior. The candidate includes 60 successful recall calls per grant per minute, with a sanitized 429. Invalid cap attempts do not allocate grant rows. It reads only ordinary vault revision, not ciphertext.
 - `sql-candidate/site_feature_flag_candidate.sql`: legacy standalone feature flag only. **Do not apply this file to the combined capacity-16 release.** Its ordinary-read definition has been superseded by `supabase/capacity16-candidate.sql`, which reports Site availability dynamically, excludes OAuth clients, and preserves the legacy 4 MiB safety boundary. Apply the reviewed hardened pairing schema before the combined capacity migration.
 - `site-template/worker/index.js`: portable private Site handler. D1 capability storage encrypted per actor/instance; MCP tool is read-only. Use platform-generated Site-scoped identity, require actual owner-only Site audience, do not accept user-supplied identity headers at an untrusted public reverse proxy.
 - `site-template/drizzle/0000_private_site_links.sql`: D1 schema migration applied by Sites build workflow, not a request handler.
@@ -16,7 +16,7 @@ The intended flow: each eligible ChatGPT user creates their own private Site wit
 
 Use the official Plugin Creator/ChatGPT Sites workflow (https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites). Use the sanitized source in this directory. Keep the Site private to its owner; publish with MCP capability and D1 binding. Do not copy another person's private Site, runtime secrets or database. Supported personal plan requirements: https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites. Personal Sites plugins are not directly shareable to other personal accounts; every user creates and connects their own. Free/Go not supported by this Sites route.
 
-Set the following in that Site's protected environment configuration, never in source or chat:
+If the backend will host many accounts, also review the optional shared logical storage budget in supabase/shared-storage-budget-candidate.md before public registration. Set the following in that Site's protected environment configuration, never in source or chat:
 
 - `SHIYI_BACKEND_URL`: the trusted HTTPS Shiyi backend project origin, e.g. a matching configured Supabase origin.
 - `SHIYI_PUBLISHABLE_KEY`: its public publishable key (not a service role key).

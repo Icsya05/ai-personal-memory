@@ -516,6 +516,7 @@ async function request(s,path,body,auth=false){
     let data
     try{data=await response.json()}catch{throw Error('云端响应异常，请检查项目状态。')}
     if(!response.ok){
+      if(data.code==='P0001'&&data.message==='shiyi_shared_storage_budget')throw Error('共享云空间暂已达到总容量上限，本机数据保留不变。请稍后重试。');
       if(response.status===429)throw Error('请求次数过多，请稍后重试。')
       if(data.code==='PGRST202'||response.status===404)throw Error('请检查项目连接码和数据库安装脚本。')
       if(path.includes('refresh_token')||response.status===401)throw Error('登录已过期，请退出后重新登录。')

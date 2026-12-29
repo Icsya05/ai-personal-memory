@@ -72,14 +72,15 @@ export function createD1Store(db){
 }
 export function createBackend(url,apiKey,fetcher=fetch){
   const target=new URL(url);
-  if(target.protocol!=='https:'||!(/^[a-z0-9-]+\.supabase\.co$/.test(target.hostname))||
+  if(target.protocol!=='https:'||!(/^[a-z0-9]{20}\.supabase\.co$/.test(target.hostname))||
     target.port||target.username||target.password||target.search||target.hash||target.pathname!=='/')
       throw Error('Invalid configured backend');
-  if(typeof apiKey!=='string'||apiKey.length<10||apiKey.length>500||/\s/.test(apiKey))throw Error('Invalid public API key');
+  if(typeof apiKey!=='string'||!/^sb_publishable_[A-Za-z0-9_-]{12,200}$/.test(apiKey))throw Error('Expected a public publishable API key');
   async function rpc(name,body){
     const response=await fetcher(target.origin+'/rest/v1/rpc/'+name,{method:'POST',
       headers:{apikey:apiKey,'content-type':'application/json','accept':'application/json'},
       body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(10000)});
+    if(response.status===429){const e=Error('Recall request rate limited');e.code='rate_limited';throw e;}
     if(!response.ok)throw Error('Connection unavailable');
     return boundedJson(response,32768);
   }
@@ -128,7 +129,7 @@ export function createHandler({store,backend,key,clock=()=>Math.floor(Date.now()
         const secret=await open(await keyImport(key),actor,row.instance,row.sealed);
         const data=cleanEvidence(await backend.recall(secret,row.instance,args.query.trim()),secret);
         return rpcResult(id,{content:[{type:'text',text:JSON.stringify(data)}]});
-      }catch{return toolFail(id,'拾忆暂不可用或授权已撤销，请检查连接。');}
+      }catch(e){if(e?.code==='rate_limited')return toolFail(id,'拾忆读取频率达到上限，请稍后重试。');return toolFail(id,'拾忆暂不可用或授权已撤销，请检查连接。');}
     }
     if(!actor)return err(401,'请登录私人站点。');
     if(path==='/'&&req.method==='GET')return page();

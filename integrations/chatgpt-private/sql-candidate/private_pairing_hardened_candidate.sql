@@ -19,6 +19,8 @@ create table shiyi_remote_private.grants (
   code_expires timestamptz,
   cap_hash bytea unique,
   cap_expires timestamptz,
+  recall_window timestamptz,
+  recall_hits integer not null default 0 check(recall_hits between 0 and 60),
   primary key(owner,instance)
 );
 alter table shiyi_remote_private.grants enable row level security;
@@ -148,7 +150,7 @@ begin
   on conflict(owner,instance) do update set
     grant_id=excluded.grant_id,projection_revision=1,vault_revision=known,
     ids=excluded.ids,projection=excluded.projection,code_hash=excluded.code_hash,
-    code_expires=excluded.code_expires,cap_hash=null,cap_expires=null;
+    code_expires=excluded.code_expires,cap_hash=null,cap_expires=null,recall_window=null,recall_hits=0;
   return jsonb_build_object('code',code,'expires_in',600);
 end$$;
 
@@ -160,7 +162,7 @@ declare h bytea:=shiyi_remote_private.secret_digest(pair_code);
 begin
   if instance_id is null or instance_id !~ '^[a-f0-9]{32}$' then raise insufficient_privilege; end if;
   update shiyi_remote_private.grants g set code_hash=null,code_expires=null,
-    cap_hash=shiyi_remote_private.secret_digest(cap),cap_expires=now()+interval '30 days'
+    cap_hash=shiyi_remote_private.secret_digest(cap),cap_expires=now()+interval '30 days',recall_window=null,recall_hits=0
     where g.code_hash=h and g.instance=instance_id and g.code_expires>now()
     returning g.owner into claimed;
   if claimed is null then raise insufficient_privilege; end if;
@@ -213,6 +215,7 @@ create function shiyi_remote_private.recall(capability text, instance_id text, q
 language plpgsql security definer set search_path='' as $$
 declare h bytea:=shiyi_remote_private.secret_digest(capability);
         snapshot jsonb; sealed bytea; q text:=lower(btrim(query)); evidence jsonb; owner_id uuid; actual_rev bigint; shared_rev bigint; gid uuid; ver bigint;
+        minute_window timestamptz:=date_trunc('minute',clock_timestamp());
 begin
   if instance_id is null or instance_id !~ '^[a-f0-9]{32}$' then raise insufficient_privilege; end if;
   if q is null or char_length(q) not between 1 and 200 then raise invalid_parameter_value; end if;
@@ -220,9 +223,13 @@ begin
     where g.cap_hash=h and g.instance=instance_id and g.cap_expires>now();
   if owner_id is null then raise insufficient_privilege;end if;
   actual_rev:=shiyi_remote_private.require_vault_rev(owner_id,null);
-  select g.projection,g.vault_revision,g.grant_id,g.projection_revision into sealed,shared_rev,gid,ver from shiyi_remote_private.grants g
-    where g.cap_hash=h and g.instance=instance_id and g.cap_expires>now() and g.owner=owner_id for share;
-  if sealed is null then raise insufficient_privilege; end if;
+  -- A valid cap has a bounded fixed-minute allowance. Invalid random caps never allocate rows.
+  update shiyi_remote_private.grants g
+    set recall_window=minute_window,recall_hits=case when g.recall_window=minute_window then g.recall_hits+1 else 1 end
+    where g.cap_hash=h and g.instance=instance_id and g.cap_expires>now() and g.owner=owner_id
+      and (g.recall_window is distinct from minute_window or g.recall_hits<60)
+    returning g.projection,g.vault_revision,g.grant_id,g.projection_revision into sealed,shared_rev,gid,ver;
+  if sealed is null then raise sqlstate 'PT429' using message='recall rate limited or grant unavailable'; end if;
   if actual_rev<>shared_rev then raise serialization_failure;end if;
   snapshot:=shiyi_remote_private.open_projection(sealed,owner_id,instance_id,gid,ver,shared_rev);
   select coalesce(jsonb_agg(r),'[]'::jsonb) into evidence from (
