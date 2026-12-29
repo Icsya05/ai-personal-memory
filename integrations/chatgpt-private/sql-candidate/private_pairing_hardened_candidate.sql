@@ -1,6 +1,6 @@
 -- CANDIDATE for isolated role and transactional tests only. Do not deploy.
 -- Only explicitly approved projection; no native vault or key access.
--- Production still needs reviewed projection-at-rest protection, refresh/version
+-- Production still needs reviewed Vault key provisioning and rotation, refresh/version
 -- handling, abuse limits and actual Sites owner identity validation.
 begin;
 create schema shiyi_remote_private;
@@ -14,7 +14,7 @@ create table shiyi_remote_private.grants (
   projection_revision bigint not null default 1 check (projection_revision>0),
   vault_revision bigint not null check(vault_revision>0),
   ids text[] not null check (cardinality(ids) between 1 and 100),
-  projection jsonb not null check (jsonb_typeof(projection)='array' and octet_length(projection::text)<=262144),
+  projection bytea not null check (octet_length(projection) between 40 and 270000),
   code_hash bytea unique,
   code_expires timestamptz,
   cap_hash bytea unique,
@@ -79,6 +79,37 @@ begin
   return ids;
 end$$;
 
+-- Supabase Vault key must be provisioned by the administrator independently.
+-- The secret never belongs in migration source, browser, native app, or MCP.
+-- A reviewed key-rotation/backup procedure must retain old key until re-encryption.
+create function shiyi_remote_private.projection_key() returns text
+language plpgsql stable security definer set search_path='' as $$
+declare k text;
+begin
+  select decrypted_secret into strict k from vault.decrypted_secrets where name='shiyi_remote_projection_v1';
+  if k is null or k !~ '^[a-f0-9]{64}$' then raise insufficient_privilege;end if;
+  return k;
+exception when no_data_found or too_many_rows then raise insufficient_privilege;
+end$$;
+create function shiyi_remote_private.seal_projection(caller uuid, instance_id text, gid uuid, ver bigint, vrev bigint, records jsonb) returns bytea
+language sql volatile set search_path='' as $$
+select extensions.pgp_sym_encrypt(jsonb_build_object('owner',caller,'instance',instance_id,'grant_id',gid,
+  'projection_revision',ver,'vault_revision',vrev,'records',records)::text,
+  shiyi_remote_private.projection_key(),'cipher-algo=aes256,compress-algo=0,disable-mdc=0')
+$$;
+create function shiyi_remote_private.open_projection(cipher bytea, caller uuid, instance_id text, gid uuid, ver bigint, vrev bigint) returns jsonb
+language plpgsql stable set search_path='' as $$
+declare body jsonb;
+begin
+  body:=extensions.pgp_sym_decrypt(cipher,shiyi_remote_private.projection_key())::jsonb;
+  if body->>'owner' is distinct from caller::text or body->>'instance' is distinct from instance_id or
+     body->>'grant_id' is distinct from gid::text or body->>'projection_revision' is distinct from ver::text or
+     body->>'vault_revision' is distinct from vrev::text or jsonb_typeof(body->'records') is distinct from 'array' then
+    raise insufficient_privilege;
+  end if;
+  return body->'records';
+end$$;
+
 create function shiyi_remote_private.require_vault_rev(caller uuid, known bigint) returns bigint
 language plpgsql security definer set search_path='' as $$
 declare current_rev bigint;
@@ -95,6 +126,7 @@ language plpgsql security definer set search_path='' as $$
 declare caller uuid:=shiyi_remote_private.native_owner();
         selected text[]:=shiyi_remote_private.valid_projection(records);
         code text:=shiyi_remote_private.new_secret();
+        new_grant uuid:=gen_random_uuid();
 begin
   if instance_id is null or instance_id !~ '^[a-f0-9]{32}$' or cardinality(selected)=0 or known is null then
     raise invalid_parameter_value;
@@ -109,10 +141,12 @@ begin
     and (select count(*) from shiyi_remote_private.grants g where g.owner=caller)>=8 then
     raise invalid_parameter_value;
   end if;
-  insert into shiyi_remote_private.grants(owner,instance,vault_revision,ids,projection,code_hash,code_expires)
-    values(caller,instance_id,known,selected,records,shiyi_remote_private.secret_digest(code),now()+interval '10 minutes')
+  insert into shiyi_remote_private.grants(owner,instance,grant_id,vault_revision,ids,projection,code_hash,code_expires)
+    values(caller,instance_id,new_grant,known,selected,
+      shiyi_remote_private.seal_projection(caller,instance_id,new_grant,1,known,records),
+      shiyi_remote_private.secret_digest(code),now()+interval '10 minutes')
   on conflict(owner,instance) do update set
-    grant_id=gen_random_uuid(),projection_revision=1,vault_revision=known,
+    grant_id=excluded.grant_id,projection_revision=1,vault_revision=known,
     ids=excluded.ids,projection=excluded.projection,code_hash=excluded.code_hash,
     code_expires=excluded.code_expires,cap_hash=null,cap_expires=null;
   return jsonb_build_object('code',code,'expires_in',600);
@@ -161,7 +195,7 @@ begin
     raise insufficient_privilege;
   end if;
   if current_grant.projection_revision<>expected_version then raise serialization_failure;end if;
-  update shiyi_remote_private.grants g set projection=records,vault_revision=known,
+  update shiyi_remote_private.grants g set projection=shiyi_remote_private.seal_projection(caller,instance_id,expected_grant,expected_version+1,known,records),vault_revision=known,
     projection_revision=g.projection_revision+1
     where g.owner=caller and g.instance=instance_id;
   return jsonb_build_object('ok',true,'projection_revision',expected_version+1);
@@ -178,7 +212,7 @@ end$$;
 create function shiyi_remote_private.recall(capability text, instance_id text, query text) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare h bytea:=shiyi_remote_private.secret_digest(capability);
-        snapshot jsonb; q text:=lower(btrim(query)); evidence jsonb; owner_id uuid; actual_rev bigint; shared_rev bigint;
+        snapshot jsonb; sealed bytea; q text:=lower(btrim(query)); evidence jsonb; owner_id uuid; actual_rev bigint; shared_rev bigint; gid uuid; ver bigint;
 begin
   if instance_id is null or instance_id !~ '^[a-f0-9]{32}$' then raise insufficient_privilege; end if;
   if q is null or char_length(q) not between 1 and 200 then raise invalid_parameter_value; end if;
@@ -186,10 +220,11 @@ begin
     where g.cap_hash=h and g.instance=instance_id and g.cap_expires>now();
   if owner_id is null then raise insufficient_privilege;end if;
   actual_rev:=shiyi_remote_private.require_vault_rev(owner_id,null);
-  select g.projection,g.vault_revision into snapshot,shared_rev from shiyi_remote_private.grants g
+  select g.projection,g.vault_revision,g.grant_id,g.projection_revision into sealed,shared_rev,gid,ver from shiyi_remote_private.grants g
     where g.cap_hash=h and g.instance=instance_id and g.cap_expires>now() and g.owner=owner_id for share;
-  if snapshot is null then raise insufficient_privilege; end if;
+  if sealed is null then raise insufficient_privilege; end if;
   if actual_rev<>shared_rev then raise serialization_failure;end if;
+  snapshot:=shiyi_remote_private.open_projection(sealed,owner_id,instance_id,gid,ver,shared_rev);
   select coalesce(jsonb_agg(r),'[]'::jsonb) into evidence from (
     select jsonb_build_object('id',item->>'id','topic',item->>'topic',
       'text',left(item->>'text',800),'occurred_on',item->>'occurred_on') as r
