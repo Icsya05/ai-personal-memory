@@ -28,3 +28,11 @@
 #updateDialog p{margin:10px 0;line-height:1.6;overflow-wrap:anywhere}
 #updateDialog .line{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
 #updateDialog button[hidden]{display:none!important}
+/* A notice is deliberately nonmodal, and stays clear of the mobile navigation. */
+#updateNotice{position:fixed;inset:auto 18px 18px auto;margin:0;width:min(360px,calc(100vw - 36px));max-width:none;padding:0;z-index:50;background:var(--sy-card,#fff);color:var(--sy-ink,#30252d);border:1px solid var(--sy-line,#ded4c8);border-radius:12px;box-shadow:0 14px 44px #21182230}
+#updateNotice .fields{display:block;padding:16px 18px}
+#updateNotice h2{font-size:18px;line-height:1.4;margin:0 0 5px}
+#updateNotice p{margin:0;line-height:1.5;font-size:14px;overflow-wrap:anywhere}
+#updateNotice .actions{display:flex;justify-content:flex-end;gap:8px;padding:10px 18px 14px;border-top:1px solid var(--sy-line,#ded4c8)}
+#updateNotice .actions button{min-height:36px}
+@media(max-width:680px){#updateNotice{inset:auto 12px 78px auto;width:calc(100vw - 24px);max-width:360px}}

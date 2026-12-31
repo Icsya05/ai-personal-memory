@@ -51,3 +51,5 @@ nav{gap:3px;padding-inline:8px}nav button{padding:11px 1px;white-space:nowrap;fo
 .taskItems .taskMeta,.taskMeta,.taskChanges small{font-size:12px;color:#736991}
 .tMaterialFileResult{display:block;overflow-wrap:anywhere;word-break:break-word;margin-top:8px}
 .taskLocalFiles{display:grid;gap:8px;margin-top:8px}.taskLocalFile{flex-wrap:wrap;overflow-wrap:anywhere;word-break:break-word}.taskLocalFile span{flex:1 1 100%;min-width:0}.taskLocalFile button{font-size:13px}
+
+.taskProgressEvidence{display:grid;gap:.4rem;padding:.65rem .8rem;border:1px solid currentColor;border-color:rgba(130,130,150,.22);border-radius:8px;text-align:left}.taskProgressEvidence progress{display:block;width:100%;height:.6rem;accent-color:#8276ad}.taskProgressEvidence strong{font-size:.9rem}.taskProgressEvidence small{font-size:.78rem;opacity:.82}.taskProgressEvidence .line,.taskProgressEvidence .taskLine{justify-content:space-between}

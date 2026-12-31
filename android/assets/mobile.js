@@ -5,7 +5,7 @@ const waiting=new Map();
 let showingHistory=false, serial=0,mode='local',records=[],filter='',editing,role='',connection,stamp=0,tip;
 function notify(s){
   const box=el('message');
-  (document.querySelector('dialog[open]:last-of-type')||document.querySelector('dialog[open]')||document.body).append(box);
+  (document.querySelector('dialog[open]:not(#updateNotice):last-of-type')||document.querySelector('dialog[open]:not(#updateNotice)')||document.body).append(box);
   box.textContent=s;box.hidden=false;clearTimeout(tip);tip=setTimeout(()=>box.hidden=true,3500);
 }
 function run(action,args={}){
@@ -43,16 +43,18 @@ function clear(n){while(n.firstChild)n.removeChild(n.firstChild)}
 function clearVault(){
   el('vaultPassword').value=el('vaultRepeat').value='';
 }
-function chooseBackup(exporting,tasks=false){
+function chooseBackup(exporting,kind='memory'){
   const password=el('vaultPassword').value;
   if([...password.trim()].length<10)throw Error('请输入至少 10 个字符的密码。');
   if(exporting&&password!==el('vaultRepeat').value)throw Error('两次输入的密码不一致。');
-  if(!tasks&&!exporting&&connection)throw Error('恢复前请先停止本机 MCP。');
+  if(kind==='memory'&&!exporting&&connection)throw Error('恢复前请先停止本机 MCP。');
   clearVault();
-  if(tasks)Handset.taskArchive(exporting,password);else Handset.archive(exporting,password);
+  if(kind==='reference')Handset.referenceArchive(exporting,password);else if(kind==='task')Handset.taskArchive(exporting,password);else Handset.archive(exporting,password);
 }
-press('exportTasks',()=>chooseBackup(true,true));
-press('importTasks',()=>chooseBackup(false,true));
+press('exportTasks',()=>chooseBackup(true,'task'));
+press('importTasks',()=>chooseBackup(false,'task'));
+press('exportReferences',()=>chooseBackup(true,'reference'));
+press('importReferences',()=>chooseBackup(false,'reference'));
 press('exportVault',()=>chooseBackup(true));
 press('importVault',()=>chooseBackup(false));
 press('previousVault',()=>Handset.previous());
@@ -118,6 +120,22 @@ function edit(m){
   el('shareLine').hidden=mode==='pc';el('delete').hidden=fresh||locked;
   el('save').hidden=locked;el('ask').hidden=fresh;
   el('noteInfo').textContent=mode==='local'?'开启云同步后，本人记录也会同步到同账号设备。分享给 MCP 后，已启用的本机客户端可检索这条记录。':locked?'请在电脑端修改或删除。':'保存到电脑的当前连接，默认记录本人经历。';
+  el('taskBacklinks')?.remove();
+  if(mode==='local'&&m&&linkableMemory(m)){
+    const links=node('div','','line');
+    links.id='taskBacklinks';
+    el('noteInfo').after(links);
+    run('cloudTasks').then(state=>{
+      if(!links.isConnected||editing!==m||mode!=='local')return;
+      const ids=new Set((state.links||state.rows).filter(r=>r.kind==='link'&&r.ref_id===m.id).map(r=>r.task_id));
+      for(const task of state.rows.filter(r=>r.status&&ids.has(r.id))){
+        links.append(taskButton('所属长任务 · '+task.title,()=>{
+          if(!confirm('关闭记忆编辑并查看长任务？尚未保存的修改会丢失。'))return;
+          el('edit').close();taskOpenId=task.id;taskFilter='link';taskQuery='';tab('tasks');
+        }));
+      }
+    }).catch(error=>notify(error.message));
+  }
   el('edit').showModal();
 }
 function showFact(){
@@ -141,6 +159,7 @@ for(const [k,name] of Object.entries(types))el('kind').add(new Option(name,k));
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 document.querySelectorAll('.close').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 function backPage(){
+  if(typeof window.closeReferenceLibrary==='function'&&window.closeReferenceLibrary())return true;
   if(el("cloudPanel")?.open){el("cloudPanel").close();return true}
   for(const k of ['ai','taskEdit','taskDetail','edit'])if(el(k).open){el(k).close();return true}
   if(mode==='tasks'&&taskOpenId){openMobileTask('');return true}
@@ -166,18 +185,22 @@ function scanned(code){el('pair').value=code;el('pairBtn').click()}
 function stopped(){
   connection=null;el('server').hidden=true;el('start').hidden=false;
   el('scope').disabled=el('write').disabled=false;
+  el('taskAccess').disabled=el('referenceAccess').disabled=el('scope').value==='pc';
 }
 press('pairBtn',async()=>{
   const result=await run('pair',{code:el('pair').value.trim()});
   role=result.role;el('pair').value='';el('disconnect').hidden=false;stopped();tab('pc');
 });
 press('disconnect',async()=>{await run('disconnect');role='';stopped();el('disconnect').hidden=true;notify('已断开本机连接，电脑端可撤销配对码。')});
+el('scope').onchange=()=>{el('taskAccess').disabled=el('referenceAccess').disabled=el('scope').value==='pc'};
 press('start',async()=>{
-  connection=await run('start',{desktop:el('scope').value==='pc',write:el('write').checked});
+  const desktop=el('scope').value==='pc';
+  connection=await run('start',{desktop,write:el('write').checked,all_self:el('scope').value==='local_all',tasks:!desktop&&el('taskAccess').checked,references:!desktop&&el('referenceAccess').checked});
   el('url').textContent='http://127.0.0.1:'+connection.port+'/mcp';
-  el('start').hidden=true;el('server').hidden=false;el('scope').disabled=el('write').disabled=true;
+  el('start').hidden=true;el('server').hidden=false;el('scope').disabled=el('write').disabled=el('taskAccess').disabled=el('referenceAccess').disabled=true;
 });
 function copy(value){Handset.copy(value);notify('已复制')}
+mountMemoryRules(el('memoryRules'),copy,notify);
 press('copyToken',()=>copy('Bearer '+connection.token));
 press('copyUrl',()=>copy(el('url').textContent));
 press('stop',async()=>{await run('stop');stopped()});

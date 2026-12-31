@@ -6,7 +6,9 @@ semantic = os.environ.get("MEMORY_BUILD_EMBEDDINGS") == "1"
 
 
 def build(script, name, console):
-    analysis = Analysis([script], datas=[("personal_memory/web", "personal_memory/web"),
+    native = ["webview.platforms.winforms", "webview.platforms.edgechromium", "pystray._win32"] if script == "memory_desktop.py" else []
+    analysis = Analysis([script], hiddenimports=native, datas=[("personal_memory/web", "personal_memory/web"), ("memory.ico","personal_memory/web"),
+                                         ("docs/guide/shiyi-memory-rules.txt", "docs/guide"),
                                          *copy_metadata("mcp")],
                         binaries=collect_dynamic_libs("onnxruntime") if semantic else [],
                         excludes=["playwright", "tkinter", "pytest", "huggingface_hub", "sqlite_vec"]

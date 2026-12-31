@@ -2,6 +2,12 @@
 
 项目管理员在专用 Supabase 项目的 SQL Editor 里执行 setup.sql。可单独执行 check.sql 以临时身份验证权限和并发更新，测试数据会回滚。使用邮箱密码登录，保留邮箱确认。默认邮件服务只给组织成员发送验证邮件，对外开放需另配 SMTP。
 
+### preview.10 候选服务端升级（管理员）
+
+已运行 16 MiB 普通记忆及 V2 私人连接的项目，先核对真实迁移记录与权限。不要重复执行旧 `setup.sql`、`tasks.sql`、V2 或覆盖旧 feature flag。新版须依次审查并应用 [参考资料独立快照](references.sql)、[长任务远程接口](../integrations/chatgpt-private/sql-candidate/structured_task_v1.sql)、[参考资料远程接口](../integrations/chatgpt-private/sql-candidate/structured_reference_v1.sql)、[三域一次授权](../integrations/chatgpt-private/sql-candidate/whole_library_pairing_v1.sql)、[共享容量 v2](shared-storage-budget-v2-candidate.sql)。每一步确认事务成功、权限隔离，保持现有容量配置；全部完成后部署匹配的私人 Site Worker 和签名客户端。仅在隔离账号测试，不应使用真实用户资料作为迁移测试。若后续发布失败，暂停新功能入口，不删除数据库中的用户数据。
+
+新服务中普通记忆为 16 MiB、长任务和参考资料各 4 MiB 密文上限；参考资料同步需设备启用。跨账户免费项目采用 300 MiB 默认逻辑密文预算（保留已有配置），不是数据库磁盘配额；容量不足时拒绝增加、允许减量，不自动丢弃用户内容。旧设备不会写参考资料表。预览文件尚不等于实际生产部署，具体状态查看发布说明。
+
 ### 可选的长任务同步
 
 使用 0.7.0 预览版 4 时，在同一项目另执行 [tasks.sql](tasks.sql)。它使用独立的加密快照和按账号隔离的权限。旧版普通记忆客户端不会写入这张表。用户须在每台设备上单独选择「同步长任务」。普通库和任务库各有 4 MiB 密文限制。项目管理员无需接触用户的同步口令。详见[长任务说明](../docs/long-tasks.md)。

@@ -12,7 +12,7 @@ import webbrowser
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from uuid import uuid4
 
 from . import backup, cloud, context, index, phone, updates
@@ -23,7 +23,13 @@ from . import projects
 
 OWNER = {"user": "local", "app": "owner", "role": "owner"}
 WEB = Path(__file__).with_name("web")
-ASSETS = {"/projects.js": ("projects.js","text/javascript"), "/projects.css": ("projects.css","text/css"),
+RULES = WEB.parent.parent / "docs/guide/shiyi-memory-rules.txt"
+ASSETS = {"/reference-ui.js":("reference-ui.js","text/javascript"),"/reference-ui.css":("reference-ui.css","text/css"),
+          "/memory-rules.js": ("memory-rules.js","text/javascript"),
+          "/shiyi-memory-rules.txt": (RULES,"text/plain; charset=utf-8"),
+          "/task-corridor.webp": ("task-corridor.webp","image/webp"),
+          "/task-portrait.css": ("task-portrait.css","text/css"),
+          "/projects.js": ("projects.js","text/javascript"), "/projects.css": ("projects.css","text/css"),
           "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/cloud.js": ("cloud.js", "application/javascript"), "/cloud.css": ("cloud.css", "text/css"),
           "/vault.js": ("vault.js", "application/javascript"), "/update.js": ("update.js", "application/javascript"),
@@ -51,6 +57,10 @@ class Library(Store):
             db.execute("""CREATE TRIGGER IF NOT EXISTS purge_notion AFTER UPDATE OF deleted ON memories
                 WHEN NEW.deleted=1 BEGIN DELETE FROM notion_documents WHERE memory_id=NEW.id; END""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(workspace_grants)")}
+            if "task_access" not in columns:
+                db.execute("ALTER TABLE workspace_grants ADD COLUMN task_access INTEGER NOT NULL DEFAULT 0 CHECK(task_access IN (0,1))")
+            if "reference_access" not in columns:
+                db.execute("ALTER TABLE workspace_grants ADD COLUMN reference_access INTEGER NOT NULL DEFAULT 0 CHECK(reference_access IN (0,1))")
             if "last_used_at" not in columns:
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_used_at TEXT")
                 db.execute("ALTER TABLE workspace_grants ADD COLUMN last_tool TEXT")
@@ -66,6 +76,8 @@ class Library(Store):
                 BEGIN DELETE FROM restore_pending WHERE id=NEW.id; END""")
             projects.initialize(db)
             cloud.task_cloud.initialize(db)
+            from . import reference_archive
+            reference_archive.initialize(db)
             for table in backup.TABLES:
                 for op in ("INSERT","UPDATE","DELETE"):
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS vault_{table}_{op} AFTER {op} ON {table}
@@ -171,30 +183,32 @@ class Library(Store):
     def grants(self):
         with self.connection() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,name,role,scope,active,last_used_at,last_tool FROM workspace_grants")]
+                "SELECT id,name,role,scope,active,last_used_at,last_tool,reference_access,task_access FROM workspace_grants")]
 
     def apps_for(self, user):
         return {r["id"] for r in self.grants() if r["active"]}
 
     def authorize(self, token):
         with self.connection() as db:
-            row = db.execute("SELECT id,role,scope FROM workspace_grants WHERE active=1 AND digest=?",
+            row = db.execute("SELECT id,role,scope,reference_access,task_access FROM workspace_grants WHERE active=1 AND digest=?",
                              (digest(token),)).fetchone()
             if row is None:
                 raise Problem(403, "Connection has been revoked or is invalid")
-            return dict(user="local", app=row["id"], role=row["role"], scope=row["scope"])
+            return dict(user="local", app=row["id"], role=row["role"], scope=row["scope"],reference_access=bool(row["reference_access"]),task_access=bool(row["task_access"]))
 
     def grant(self, body):
         name = string(body, "name", 40)
         role = choice(body, "role", ("reader", "writer"), None)
         scope = choice(body, "scope", ("selected", "all_self"), None)
+        reference_access=body.get("reference_access",False);task_access=body.get("task_access",False)
+        if type(reference_access) is not bool or type(task_access) is not bool:raise Problem(400,"Invalid AI domain scope")
         app, token = uuid4().hex, secrets.token_urlsafe(32)
         with self.connection(write=True) as db:
             if db.execute("SELECT 1 FROM workspace_grants WHERE active=1 AND name=?", (name,)).fetchone():
                 raise Problem(409, "已有同名连接。若遗失旧配置，请取消并在 AI 连接列表撤销同名连接，再用原名重建并替换客户端配置。"
                                    "原记忆会保留，指定的记忆和长任务须重新授权。若要保留旧连接，请另取名称。")
-            db.execute("INSERT INTO workspace_grants (id,name,role,scope,digest) VALUES (?,?,?,?,?)",
-                       (app, name, role, scope, digest(token)))
+            db.execute("INSERT INTO workspace_grants (id,name,role,scope,digest,reference_access,task_access) VALUES (?,?,?,?,?,?,?)",
+                       (app, name, role, scope, digest(token),int(reference_access),int(task_access)))
         if getattr(sys, "frozen", False):
             command = Path(sys.executable).with_name("MemoryMCP.exe")
             stable = command.parent.parent / "MemoryMCP.exe"
@@ -229,21 +243,46 @@ class Library(Store):
                 return self.vault.dispatch(verb, path, data)
         if path == "/backup" or path.startswith("/backup/"):
             return self.vault.dispatch(verb, path, data)
+        if (verb,path) in (("GET","/references/archive"),("POST","/references/save"),("POST","/references/remove")):
+            from . import reference_archive
+            with self.connection(write=verb=="POST") as db:
+                if verb=="GET":
+                    db.execute("BEGIN")
+                    return reference_archive.read(db)
+                return reference_archive.save(db,data,remove=path.endswith("/remove"))
+        if (verb,path)==("GET","/references/catalog"):
+            from .reference_catalog import catalog
+            with self.connection() as db:
+                db.execute("BEGIN")
+                return catalog(db)
         if (verb, path) == ("GET", "/state"):
             with self.connection() as db:
+                db.execute("BEGIN")
                 tasks = projects.listing(db)
+                backlinks = projects.backlinks(db)
                 documents = {row["memory_id"]: dict(group=row["section"], body=row["body"],
                              properties=json.loads(row["properties"])) for row in db.execute("""
                     SELECT d.* FROM notion_documents d JOIN memories m ON m.id=d.memory_id
                     WHERE m.user_id=? AND m.deleted=0""", (OWNER["user"],))}
             return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path),
-                    "documents": documents, "projects":tasks, "backup_error": self.vault.error}
+                    "documents": documents, "projects":tasks, "task_links":backlinks, "backup_error": self.vault.error}
         if (verb, path) == ("GET", "/ping"):
             return {"ok": True}
         if (verb, path) == ("POST", "/recall"):
             return self.recall(OWNER, {"query": data.get("query"), "limit": 20})
         if (verb, path) == ("POST", "/connections"):
             return self.grant(data)
+        if verb=="POST" and path.startswith("/connections/") and path.endswith(("/references","/tasks")):
+            parts=path.split("/")
+            enabled=data.get("enabled")
+            if len(parts)!=4 or type(enabled) is not bool or set(data)!={"enabled"}:raise Problem(400,"Invalid AI domain scope")
+            field={"references":"reference_access","tasks":"task_access"}[parts[3]]
+            with self.connection(write=True) as db:
+                changed=db.execute(f"UPDATE workspace_grants SET {field}=? WHERE id=? AND active=1",(int(enabled),parts[2])).rowcount
+                if changed!=1:raise Problem(404,"Connection unavailable")
+                if field=="task_access" and not enabled:
+                    db.execute("DELETE FROM project_runs WHERE app=? AND task_id NOT IN (SELECT task_id FROM project_access WHERE app=?)",(parts[2],parts[2]))
+            return {"ok":True}
         if verb == "DELETE" and path.startswith("/connections/"):
             with self.connection(write=True) as db:
                 db.execute("UPDATE workspace_grants SET active=0,digest=NULL WHERE id=?", (path.split("/")[-1],))
@@ -308,7 +347,7 @@ def serve(path):
                 if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + key).encode()):
                     raise Problem(401, "请重新打开记忆库")
                 size = int(self.headers.get("Content-Length", 0))
-                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session","/cloud/taskcommit") else 65536
+                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session","/cloud/taskcommit","/cloud/tasklinkcommit","/cloud/referencecommit","/references/save") else 65536
                 if self.path in ("/projects/entry","/projects/extract"):
                     maximum = 17*1024*1024
                 if not 0 <= size <= maximum or self.headers.get("Transfer-Encoding"):
@@ -355,26 +394,61 @@ def serve(path):
     return server
 
 
+def _open_external(link):
+    edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
+    if os.name == "nt" and edge.is_absolute() and edge.is_file():
+        subprocess.Popen([str(edge), "--app=" + link])
+    else:
+        webbrowser.open(link)
+
+
+def _legacy_browser(server,instance=None):
+    """Recovery path for devices missing WebView2; not a hidden background window."""
+    _open_external(server.link)
+    if instance is not None:  # server is already serving on another thread
+        while time.monotonic() - server.last_seen < 600:
+            if instance.wait(1000):
+                _open_external(server.link)
+                server.last_seen=time.monotonic()
+    else:
+        server.timeout=3
+        while time.monotonic() - server.last_seen < 600:
+            server.handle_request()
+
+
 def main():
     parser = argparse.ArgumentParser()
     folder = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PersonalMemory"
     parser.add_argument("--db", type=Path, default=folder / "memory.sqlite3")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--browser", action="store_true",help="Use the legacy external browser if WebView2 is unavailable.")
     args = parser.parse_args()
     args.db.parent.mkdir(parents=True, exist_ok=True)
+    if os.name=="nt" and not args.no_browser:
+        from .desktop_background import DesktopInstance,run_windows
+        with DesktopInstance(args.db) as instance:
+            if not instance.primary:
+                return
+            with serve(args.db) as server:
+                thread=Thread(target=server.serve_forever,daemon=True)
+                thread.start()
+                try:
+                    if not args.browser:
+                        if run_windows(server,instance,args.db):
+                            return
+                        import ctypes
+                        ctypes.windll.user32.MessageBoxW(None,"WebView2 无法启动，已切换到兼容浏览器模式。此模式不支持关闭窗口后自动同步。","拾忆",0x40)
+                    _legacy_browser(server,instance)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            return
     with serve(args.db) as server:
         if args.no_browser:
             print(server.link, flush=True)
             server.serve_forever()
             return
-        edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
-        if os.name == "nt" and edge.is_absolute() and edge.is_file():
-            subprocess.Popen([str(edge), "--app=" + server.link])
-        else:
-            webbrowser.open(server.link)
-        server.timeout = 3
-        while time.monotonic() - server.last_seen < 600:
-            server.handle_request()
+        _legacy_browser(server)
 
 
 if __name__ == "__main__":

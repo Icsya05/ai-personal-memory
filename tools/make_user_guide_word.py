@@ -138,7 +138,7 @@ def put_table(rows):
 
 doc.add_paragraph('拾忆新手使用手册',style='Title')
 doc.add_paragraph('从下载安装，到跨设备同步和 AI 接入',style='Subtitle')
-doc.add_paragraph('面向 preview.9 预览版。请优先查看 Releases 与版本说明；尚未完成真实客户端验收的入口均会注明。')
+doc.add_paragraph('面向 preview.10 候选预览版。请优先查看 Releases 与版本说明；尚未完成真实客户端验收的入口均会注明。')
 doc.add_heading('按你的需要选择教程',2)
 for slug in sections:
     p=doc.add_paragraph(style='List Bullet');hyperlink(p,names[slug],anchor=anchors[slug])

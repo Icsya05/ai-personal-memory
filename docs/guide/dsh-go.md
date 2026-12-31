@@ -62,3 +62,12 @@ python3 /sdcard/Download/shiyi-dsh-go-setup.py
 实际真机已验证：保存个人偏好后，带主题的自然问题触发了 recall 并返回虚构记录。具体调用表现仍取决于模型、授权与问题表述。
 
 参考：[DSH Go 设置说明](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/guide/zh/10-settings.md)；[DSH Go 插件与 MCP 指南](https://github.com/ccch1mneyyy/dsh-Go/blob/main/docs/guide/zh/08-plugins.md)。
+
+
+## 6. 接续长任务（新版候选，尚待正式发布）
+
+在拾忆「连接」页，选择手机库，勾选「同时连接手机长任务」；希望 AI 创建或更新时再勾选「允许 AI 写入」。启动本机 MCP 后，在 DSH Go 刷新工具。能看到 task_open、task_milestones；写入模式还会出现 task_create、task_update、task_add_progress、task_set_milestone。AI 应先打开任务，再依据实际证据更新，不得把普通 task 类记忆当成真实任务。编辑冲突时重新打开任务。完成后到拾忆长任务页实际检查。若仍是旧版本，工具列表不会出现这些新工具；原始资料和私人标签不在这次本机任务授权范围。
+
+## 7. 连接知识笔记和完整记忆（新版候选）
+
+手机库新连接默认选「全部有效个人记忆」，并勾选读写、长任务、参考资料；可在启动前取消任何域或选择仅勾选记录。旧连接不会自动扩大权限。参考资料工具 reference_search、reference_read 查询正文与来源，reference_create/update/remove 只处理独立知识资料；已授权写入后仍须核对本机保存及云同步状态。

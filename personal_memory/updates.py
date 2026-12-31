@@ -223,7 +223,7 @@ class UpdateService:
     """Per-launch owner-only state with serial check/install actions."""
     def __init__(self,config,directory):
         from threading import Lock
-        self.directory=directory
+        self.directory=Path(directory)
         self.lock=Lock()
         self.pending=None
         self.current="unknown"
@@ -241,17 +241,32 @@ class UpdateService:
 
     def info(self):
         asset=self.pending
+        dismissed=None
+        try:
+            marker=self.directory/"dismissed-version.txt"
+            if marker.stat().st_size<=128:
+                dismissed=marker.read_text(encoding="ascii").strip()
+        except (OSError,UnicodeError):
+            pass
         return {"current":self.current,"enabled":bool(self.public),
                 "available":asset.version if asset else None,
-                "size":asset.size if asset else 0}
+                "size":asset.size if asset else 0,
+                "notice":bool(self.public and asset and asset.version!=dismissed)}
+
+    def dismiss(self):
+        # Store only the verified release version, never arbitrary client input.
+        from .backup import write_file
+        self.directory.mkdir(parents=True,exist_ok=True)
+        write_file(self.directory/"dismissed-version.txt",self.pending.version.encode("ascii"))
+        return self.info()
 
     def dispatch(self,verb,path,data):
         from .store import Problem
         if verb=="GET" and path=="/update/info" and not data:
             return self.info()
-        if verb!="POST" or path not in ("/update/check","/update/install"):
+        if verb!="POST" or path not in ("/update/check","/update/install","/update/dismiss"):
             raise Problem(404,"Update action not found")
-        if (path=="/update/check" and data) or (path=="/update/install" and (set(data)!={"version"} or not isinstance(data["version"],str))):
+        if (path=="/update/check" and data) or (path in ("/update/install","/update/dismiss") and (set(data)!={"version"} or not isinstance(data["version"],str))):
             raise Problem(400,"Invalid update action")
         if not self.public:
             raise Problem(503,"Current build has no update signing key")
@@ -264,6 +279,8 @@ class UpdateService:
                 return self.info()
             if not self.pending or data["version"]!=self.pending.version:
                 raise Problem(409,"Check and confirm the new version first")
+            if path=="/update/dismiss":
+                return self.dismiss()
             if os.name!="nt":
                 raise Problem(503,"Windows installation requires Windows")
             import subprocess

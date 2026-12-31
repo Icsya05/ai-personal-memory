@@ -6,17 +6,18 @@
 <title>拾忆 · 个人记忆库</title>
 <link rel="icon" href="/logo.svg">
 <link rel="stylesheet" href="/style.css">
-<script defer src="/app.js"></script>
-<link rel="stylesheet" href="/projects.css"><script defer src="/projects.js"></script>
+<script defer src="/memory-rules.js"></script><script defer src="/app.js"></script>
+<link rel="stylesheet" href="/projects.css"><link rel="stylesheet" href="/task-portrait.css"><script defer src="/projects.js"></script>
 <script defer src="/vault.js"></script><script defer src="/update.js"></script>
 <link rel="stylesheet" href="/cloud.css"><script defer src="/cloud.js"></script>
+<link rel="stylesheet" href="/reference-ui.css"><script defer src="/reference-ui.js"></script>
 </head>
 <body>
 <aside>
   <div class="brand"><img src="/logo.svg" width="34" alt="">拾忆<span>个人记忆库</span></div>
   <div class="side-scroll"><div class="caption first">记忆空间</div>
   <nav id="views" aria-label="记忆视图"></nav>
-  <nav><button id="taskNav" data-icon="plans">长任务<small></small></button></nav>
+  <nav><button id="taskNav" data-icon="plans">长任务<small></small></button><button id="referenceOpen" data-icon="plans">参考资料</button></nav>
   <div class="caption">资料分区</div>
   <nav id="sections" aria-label="资料分区"></nav>
   <div class="caption">分类</div>
@@ -73,6 +74,7 @@
     <div id="projects" hidden></div>
     <div id="links" hidden>
       <p>为每个 AI 单独创建一个本地 MCP 连接。关闭记忆库窗口后，授权仍然有效。</p>
+      <article class="guide" id="memoryRules"></article>
       <div id="grants"></div>
       <article class="guide"><h3>如何接入 AI</h3>
         <p>1　点击「添加连接」，选择它可以看的记忆和能否写入。</p>
@@ -111,9 +113,11 @@
     <div class="dialogHead"><h2>添加 AI 连接</h2><button class="icon close" type="button" data-icon="x" aria-label="关闭"></button></div>
     <div class="fields">
       <label>连接名称<input name="name" required maxlength="40" placeholder="例如，学习助手"></label>
-      <label>权限<select name="role"><option value="reader">只读</option><option value="writer">读取和写入</option></select></label>
-      <label>可检索范围<select name="scope"><option value="selected">仅指定的记忆和它自己写入的记忆</option><option value="all_self">全部有效的本人记忆，含未来新增</option></select></label>
+      <label>权限<select name="role"><option value="reader">只读</option><option value="writer" selected>读取和写入</option></select></label>
+      <label>可检索范围<select name="scope"><option value="selected">仅指定的记忆和它自己写入的记忆</option><option value="all_self" selected>全部有效的本人记忆，含未来新增</option></select></label>
       <small id="scopeHint"></small>
+      <label><input type="checkbox" name="task_access" checked> 同时连接全部当前及以后新增长任务</label>
+      <label><input type="checkbox" name="reference_access" checked> 同时连接参考资料（当前及以后新增的有效资料）</label>
       <small id="grantError" role="alert" hidden></small>
     </div>
     <div class="actions"><button type="button" class="close">取消</button><button class="primary">生成配置</button></div>
@@ -129,8 +133,8 @@
 <dialog id="pair"><div class="dialogHead"><h2>连接安卓手机</h2><button class="icon close" data-icon="x" aria-label="关闭"></button></div>
   <form id="pairForm"><div class="fields"><p>电脑与手机需在同一可信局域网内。保持此窗口所在的拾忆应用运行。退出服务或撤销后须重新配对。</p>
   <label>本机地址<select name="address" required></select></label>
-  <label>手机权限<select name="mobileRole"><option value="reader">只读</option><option value="writer">可读取和新增</option></select></label>
-  <label>范围<select name="mobileScope"><option value="selected">仅指定和手机写入的记忆</option><option value="all_self">全部有效的本人记忆（含未来新增）</option></select></label>
+  <label>手机权限<select name="mobileRole"><option value="reader">只读</option><option value="writer" selected>可读取和新增</option></select></label>
+  <label>范围<select name="mobileScope"><option value="selected">仅指定和手机写入的记忆</option><option value="all_self" selected>全部有效的本人记忆（含未来新增）</option></select></label>
   <small>这会在所选地址开放临时加密连接。请勿把配对码发给其他人。</small></div><div class="actions"><button class="primary">生成配对码</button></div></form>
   <div id="paired" hidden><div class="fields"><p>用手机拾忆的「连接电脑」扫描，或粘贴下方配对码。</p><canvas id="qr"></canvas><textarea readonly rows="3" id="pairCode"></textarea>
   <small>此码包含密钥，请妥善保管。连接最长 7 天，受电脑休眠、网络和防火墙影响。</small></div>

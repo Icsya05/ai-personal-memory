@@ -55,6 +55,7 @@ function taskEditor(t){
   for(const g of data.connections.filter(x=>x.active)){
     const l=node('label'),c=node('input');c.type='checkbox';c.name='readers';c.value=g.id;
     c.checked=t?.readers.includes(g.id)||false;
+    if(g.task_access){c.checked=true;c.disabled=true;}
     l.append(c,g.name+(g.role==='writer'?' · 可写入':' · 只读'));shares.append(l);
   }
   shares.append(node('small',shares.children.length===1?'先在「AI 连接」添加本机连接，随后可在这里授权。':'授权包括任务内全部资料。关联的个人记忆仍受原有权限限制。'));
@@ -69,7 +70,7 @@ function taskEditor(t){
     tInput('目标日期（可选）','target_on',t?.target_on,'date',10,false),
     tSelect('状态','status',taskStatus,t?.status||'active'),names,shares
   ],async(body,f)=>{
-    body.readers=new FormData(f).getAll('readers');
+    body.readers=[...new Set([...new FormData(f).getAll('readers'),...(t?.readers||[]).filter(id=>data.connections.some(g=>g.id===id&&g.task_access))])];
     if(t)Object.assign(body,{id:t.id,version:t.version});
     const saved=await api('/projects',t?'PATCH':'POST',body);
     taskId=saved.id;taskTerm='';taskFacets={};taskTab='all';
@@ -81,7 +82,61 @@ function directMaterialURL(value){
   try{const u=new URL((value||'').trim());return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')}
   catch{return false}
 }
+const taskFileMarker='【拾忆资料文件 v1】';
+const taskFileRoute='/projects/local-materials/';
+
+function taskFileEntry(id,row){
+  tDialog(row?'编辑资料文件':'登记资料文件',[
+    tInput('文件名（含扩展名）','title',row?.title,'text',120),
+    tInput('直接 HTTPS 下载地址（可选）','source',row?.source,'text',1000,false),
+    tInput('版本 / sha256:校验值（可选）','edition',row?.edition,'text',80,false),
+    tInput('日期','occurred_on',row?.occurred_on||today(),'date',10),
+    tInput('有效至（含当天，可选）','valid_until',row?.valid_until,'date',10,false),
+    node('small','支持目录第一层的 PDF、TXT、MD、DOCX。同步只带文件名、链接等清单信息。没有链接时，换设备需自行复制原文件。')
+  ],async values=>{
+    await api('/projects/entry',row?'PATCH':'POST',{...values,kind:'material',body:taskFileMarker,
+      task_id:id,id:row?.id,version:row?.version});
+    taskTerm='';taskFacets={};taskTab='material';
+  },row&&{warning:'移除这条资料登记？本机原文件保留。',act:()=>
+    api('/projects/entry','DELETE',{task_id:id,id:row.id,version:row.version})});
+}
+async function taskFileFolder(id){
+  const request=(endpoint,values={})=>api(taskFileRoute+endpoint,'POST',{task_id:id,...values});
+  const state=await request('list');
+  if(taskId!==id||view!=='projects')return;
+  const list=tBox('taskFields');
+  const hint=node('small','把准备共享给该任务的资料放进独立目录。获准 AI 可在本机读取已登记文件；路径和文件原件不参与同步。');
+  const field=tInput('本机目录的绝对路径','path',state.path||'','text',1024,false);
+  const refreshList=async info=>{
+    list.replaceChildren(node('small',info.bound
+      ?(info.folder_available?'已绑定目录。':'目录不可用，请重新绑定。'):'未绑定目录。'));
+    for(const row of info.files){
+      const status=node('small',row.local_present?'本机已有':row.source?'待下载':'本机缺少，无下载地址');
+      const actions=tBox('taskLine',tButton(row.title,()=>{
+        form.closest('dialog').close();taskFileEntry(id,row);
+      }),status);
+      if(info.folder_available&&row.source&&!row.local_present)actions.append(tButton('下载到目录',e=>
+        submit(e.currentTarget,async()=>{
+          await request('download',{id:row.id,version:row.version});
+          status.textContent='已下载到目录';
+        })));
+      list.append(actions);
+    }
+    if(info.next_offset!==null)list.append(tButton('下一页',e=>
+      submit(e.currentTarget,async()=>refreshList(await request('list',{offset:info.next_offset})))));
+    if(!info.files.length)list.append(node('small','还没有资料文件登记。'));
+  };
+  const form=tDialog('资料文件夹',[hint,field,tBox('taskLine',
+    tButton('解除目录绑定',e=>submit(e.currentTarget,async()=>{
+      await request('bind',{path:''});form.closest('dialog').close();await refresh();
+    })),tButton('登记资料文件',()=>{
+      form.closest('dialog').close();taskFileEntry(id);
+    })),list],async values=>request('bind',{path:values.path.trim()}));
+  await refreshList(state);
+}
+
 function taskEntry(kind,row){
+  if(kind==='material'&&row?.body===taskFileMarker){taskFileEntry(taskId,row);return;}
   const id=taskId,items=[tInput('标题','title',row?.title)];
   if(kind==='material'){
     const file=node('input');file.type='file';file.accept='.md,.txt,.pdf';
@@ -113,6 +168,7 @@ function taskEntry(kind,row){
     tInput('计划完成日期（可选）','due_on',row?.due_on,'date',10,false)));
   items.push(tInput(({milestone:'完成标准或说明',material:'资料正文',progress:'进展、卡点与下次起点',attempt:'问题与实际作答'})[kind],
     'body',row?.body,'area',kind==='material'?1500000:8000,kind!=='material'));
+  if(kind==='milestone')items.push(tInput('完成依据（标记完成时填写）','completion_evidence','','area',2000,false));
   if(kind==='attempt'){
     const states=['过程记录','独立完成','提示后完成','仍有疑问','看过答案'];
     items.push(tBox('tDimensions',
@@ -126,7 +182,7 @@ function taskEntry(kind,row){
       tInput('我当时怎么做的','approach',row?.approach,'area',2000,false),
       tInput('暴露的问题','gap',row?.gap,'area',2000,false));
   }
-  if(kind==='progress')items.push(tInput('下次从这里继续（可选）','next_step',row?.next_step,'area',320,false));
+  if(kind==='progress')items.push(tInput('下一步（可选）','next_step',row?.next_step,'area',320,false));
   items.push(tInput('记录日期','occurred_on',row?.occurred_on||today(),'date'));
   if(row){
     const category=tSelect('分类','newKind',{milestone:'里程碑',progress:'进度',attempt:'关键尝试',material:'资料'},kind);
@@ -151,6 +207,11 @@ function taskEntry(kind,row){
   }
   const form=tDialog((row?'编辑':'添加')+taskTypes[kind],items,async values=>{
     delete values.newKind;
+    const completion=(values.completion_evidence||'').trim();delete values.completion_evidence;
+    if(kind==='milestone'&&values.milestone_state==='done'){
+      if(row?.milestone_state!=='done'&&!completion)throw Error('请填写实际完成依据');
+      if(completion)values.body=values.body+'\n\n【完成依据】\n'+completion;
+    }
     if(kind==='material'&&!values.body?.trim()){
       if(!directMaterialURL(values.source))throw Error('请填写资料正文或直接 HTTPS 下载链接。');
       values.body='远程资料引用：使用时按需下载原文件。';
@@ -173,12 +234,13 @@ function taskEntry(kind,row){
   }
 }
 function taskLink(links){
+  const candidates=data.memories;
   const search=tInput('查找原有记忆','keyword','','search',120,false);
   const choices=node('select');choices.name='ref_id';choices.size=7;choices.required=true;
   const preview=node('small'),existing=new Set(links.map(x=>x.id));
   const update=()=>{
     const term=search.lastChild.value.toLowerCase().trim();choices.replaceChildren();
-    for(const r of data.memories){
+    for(const r of candidates){
       if(r.subject!=='self'||state(r)||existing.has(r.id)||r.occurred_on>today())continue;
       if(![r.topic,r.text,r.method].some(x=>x?.toLowerCase().includes(term)))continue;
       choices.add(new Option(r.topic+' · '+r.text.slice(0,60),r.id));
@@ -186,10 +248,12 @@ function taskLink(links){
     choices.selectedIndex=-1;preview.textContent=choices.length?'选择一条查看原文':'没有可关联的有效本人记忆';
   };
   search.lastChild.oninput=update;update();
-  choices.onchange=()=>preview.textContent=data.memories.find(x=>x.id===choices.value)?.text;
+  choices.onchange=()=>preview.textContent=candidates.find(x=>x.id===choices.value)?.text;
   const id=taskId;
   tDialog('关联已有记忆',[search,choices,preview,node('small','只关联一份原文。原记忆删除、过期或权限撤销后，AI 无法再从这里读到。')],async values=>{
-    await api('/projects/entry','POST',{task_id:id,kind:'link',occurred_on:today(),ref_id:values.ref_id});
+    const memory=candidates.find(m=>m.id===values.ref_id);
+    if(!memory)throw Error('请重新选择有效记忆');
+    await api('/projects/entry','POST',{task_id:id,kind:'link',occurred_on:today(),ref_id:memory.id,ref_version:memory.version});
     taskTerm='';taskFacets={};taskTab='link';
   });
 }
@@ -199,10 +263,19 @@ function taskBanner(title,subtitle,tag,action){
   if(action)panel.append(action);
   return panel;
 }
+function taskProgressView(stats){
+  const box=tBox('taskProgressEvidence');
+  if(!stats||!stats.total){box.append(node('small','未设置里程碑'));return box}
+  const bar=document.createElement('progress');bar.max=100;bar.value=stats.percent;
+  bar.setAttribute('aria-label','已确认里程碑完成比例');
+  box.append(tBox('taskLine',node('strong',stats.confirmed+'/'+stats.total+' 已确认完成'),node('span',stats.percent+'%')),bar);
+  if(stats.unverified)box.append(node('small',stats.unverified+' 项旧完成记录待核实'));
+  return box;
+}
 function taskCard(t){
   const card=tButton('',()=>chooseTask(t.id),'tCard');
   card.append(tBox('taskLine',node('span',taskStatus[t.status],'tBadge'),node('small',t.id)),
-    node('strong',t.title),node('p',t.goal),node('small',(t.target_on?t.target_on+' · ':'')+t.total+' 条内容　进入任务 →'));return card;
+    node('strong',t.title),node('p',t.goal),taskProgressView(t.milestone_progress),node('small',(t.target_on?t.target_on+' · ':'')+t.total+' 条内容　进入任务 →'));return card;
 }
 function taskRow(r,task){
   const linked=!!r.link_id,kind=linked?'link':r.kind;
@@ -227,14 +300,15 @@ function taskRow(r,task){
   };
   const b=tButton('',e=>submit(e.currentTarget,editRow),'tText');
   b.append(node('strong',r.title||r.topic),node('p',r.excerpt||r.preview||r.body||r.text));
-  if(r.next_step)b.append(node('p','下次继续　'+r.next_step,'tGap'));
+  if(r.next_step)b.append(node('p','下一步　'+r.next_step,'tGap'));
   if(r.approach)b.append(node('p','当时的做法　'+r.approach));
   if(r.gap)b.append(node('p','暴露的问题　'+r.gap,'tGap'));
   if(r.reason)b.append(node('small',r.reason));
   if(r.source)b.append(node('small',r.source));
   if(r.matched_term)b.append(node('small','资料中使用的名称 · '+r.matched_term));
   // Fetch only a saved owner material by its ID/version. Server never trusts an arbitrary URL parameter.
-  if(kind==='material'&&!expired&&r.version&&directMaterialURL(r.source)){
+  if(kind==='material'&&!expired&&r.version&&directMaterialURL(r.source)&&
+     ![r.body,r.preview,r.excerpt].includes(taskFileMarker)){
     const fileStatus=node('small','','tMaterialFileResult');
     const extract=tButton('下载并解压 ZIP',e=>submit(e.currentTarget,()=>fetchLocalFile(true)));
     const fetchLocalFile=async unpack=>{
@@ -279,6 +353,114 @@ function taskRow(r,task){
   }
   return row;
 }
+function taskDossier(task,result,turn){
+  const wrap=tBox('fdDossier'),left=tBox('fdPanel fdPhases'),right=tBox('fdRail');
+  const stats=tBox('fdMetrics'),meter=node('progress');
+  meter.max=100;meter.setAttribute('aria-label','有完成依据的里程碑比例');
+  const steps=node('ol','','fdSteps'),pager=tBox('fdPager'),status=node('p','','fdEmpty');
+  status.setAttribute('role','status');
+  let request=0,currentStats=result.milestone_progress;
+  const current=()=>taskTurn===turn&&taskId===task.id&&view==='projects'&&wrap.isConnected;
+  function showStats(data){
+    currentStats=data;
+    stats.replaceChildren(node('strong',String(data.confirmed),'fdNumber'),
+      node('span','/ '+data.total+' 项有据完成'));
+    if(data.unverified)stats.append(node('small',data.unverified+' 项完成记录待核实','fdReview'));
+    meter.hidden=!data.total;meter.value=data.percent??0;
+  }
+  showStats(currentStats);
+  async function openStage(stage){
+    const detail=await api('/projects/read','POST',{task_id:task.id,id:stage.id});
+    if(!current())return;
+    if(detail.version!==stage.version)throw Error('阶段已更新，请刷新后查看。');
+    const dialog=node('dialog','','taskDialog fdStageDialog');
+    const parts=detail.body.split(/\n\n(?:【完成依据】\n|完成或状态变更依据：)/);
+    const fields=tBox('taskFields',node('h2',detail.title),
+      node('small',stageLabel(stage)+(stage.due_on?' · 计划 '+stage.due_on:'')));
+    fields.append(node('p',parts[0]||detail.body));
+    if(stage.confirmed&&parts.length>1)fields.append(node('strong','完成依据'),node('p',parts.at(-1)));
+    else if(stage.milestone_state==='done')fields.append(node('p','这条完成记录尚无可核实的依据。'));
+    fields.append(tBox('fdActions',tButton('关闭',()=>dialog.close()),tButton('编辑阶段',()=>{
+      dialog.close();taskEntry('milestone',detail);
+    },'primary')));
+    dialog.append(fields);dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    document.body.append(dialog);dialog.showModal();
+  }
+  const stageLabel=r=>r.milestone_state==='done'?(r.confirmed?'有据完成':'完成待核实'):milestones[r.milestone_state];
+  async function page(offset=0,moveFocus=false){
+    const sequence=++request;
+    status.textContent='正在读取阶段…';
+    try{
+      const data=await api('/projects/milestone-page','POST',{task_id:task.id,offset});
+      if(!current()||sequence!==request)return;
+      if(offset&&!data.milestones.length){await page(0,moveFocus);return;}
+      showStats(data.progress);
+      steps.replaceChildren();pager.replaceChildren();
+      for(const stage of data.milestones){
+        const item=node('li','','fdStep');
+        const button=tButton('',e=>submit(e.currentTarget,()=>openStage(stage)),stage.confirmed?'isConfirmed':stage.milestone_state==='active'?'isActive':stage.milestone_state==='done'?'isReview':'');
+        const mark=node('span',stage.confirmed?'✓':stage.milestone_state==='active'?'↑':stage.milestone_state==='done'?'?':'–','fdMark');
+        mark.setAttribute('aria-hidden','true');
+        button.append(mark,node('strong',stage.title),node('small',stageLabel(stage)));
+        item.append(button);steps.append(item);
+      }
+      status.textContent=data.milestones.length?'':'尚未设置里程碑。';
+      if(offset||data.next_offset!==null){
+        const back=tButton('上一页',()=>page(Math.max(0,offset-data.page_size),true));
+        const forward=tButton('下一页',()=>page(data.next_offset,true));
+        back.disabled=offset===0;forward.disabled=data.next_offset===null;
+        pager.append(back,node('small','第 '+(Math.floor(offset/data.page_size)+1)+' / '+Math.ceil(data.progress.total/data.page_size)+' 页'),forward);
+      }
+      if(moveFocus)steps.querySelector('button')?.focus();
+    }catch(e){
+      if(current()&&sequence===request){steps.replaceChildren();pager.replaceChildren(tButton('重试',()=>page(offset)));status.textContent=e.message;}
+    }
+  }
+  const share=()=>openSummaryPreview('分享任务进度',['长任务进度',
+    currentStats.confirmed+' / '+currentStats.total+' 项有据完成'],[
+    ['附上任务名称','任务 · '+task.title],
+    ...(task.target_on?[['附上目标日期','目标日期 · '+task.target_on]]:[]),
+    ...(task.goal?[['附上任务目标','目标 · '+task.goal.slice(0,240)]]:[])
+  ]);
+  const headline=tBox('fdHeading',node('h2','里程碑路线'),tButton('分享进度',share));
+  left.append(headline,stats,meter,steps,status,pager);
+  const memory=tBox('fdPanel fdSources');
+  const linkData=result.linked_summary;
+  memory.append(tBox('fdHeading',node('h2','关联记忆'),node('small',linkData.total+' 条有效关联')));
+  for(const item of linkData.items){
+    memory.append(tButton(item.topic,()=>{
+      const record=data.memories.find(r=>r.id===item.id&&r.version===item.version&&!state(r));
+      if(record)edit(record);
+      else{toast('原记录已更新，请刷新后再看。');}
+    },'fdSourceRow'));
+  }
+  if(!linkData.total)memory.append(node('p','没有有效关联。','fdEmpty'));
+  if(linkData.total>linkData.items.length)memory.append(tButton('查看全部关联',()=>{
+    taskTerm='';taskFacets={};taskTab='link';renderProjects();
+  }));
+  const files=tBox('fdPanel fdSources');
+  const folder=tButton('管理目录',e=>submit(e.currentTarget,()=>taskFileFolder(task.id)));
+  const fileRows=tBox('fdSourceRows');
+  files.append(tBox('fdHeading',node('h2','本机资料'),folder),fileRows);
+  fileRows.append(node('p','正在核对目录…','fdEmpty'));
+  async function showFiles(){
+    try{
+      const list=await api('/projects/local-materials/list','POST',{task_id:task.id});
+      if(!current())return;
+      const state=!list.bound?'未绑定目录':list.folder_available?'本机目录已绑定':'目录不可用';
+      fileRows.replaceChildren(node('small',state));
+      for(const file of list.files.slice(0,3)){
+        const title=node('strong',file.title);
+        const availability=file.local_present?'本机已有':!list.folder_available?'未核对本机文件':file.source?'可按链接补齐':'需自行复制';
+        fileRows.append(tBox('fdFileRow',title,node('small',availability)));
+      }
+      if(!list.files.length)fileRows.append(node('p','没有有效的文件登记。','fdEmpty'));
+    }catch(e){if(current())fileRows.replaceChildren(node('p',e.message,'fdEmpty'),tButton('重试',showFiles));}
+  }
+  right.append(memory,files);wrap.append(left,right);
+  return {element:wrap,load:()=>{page();showFiles();}};
+}
+
 function taskHighlights(result){
   const box=tBox('tHighlights');
   const jump=async(id)=>{
@@ -287,12 +469,6 @@ function taskHighlights(result){
     if(requested===taskId&&view==='projects')taskEntry(r.kind,r);
   };
   const link=(label,id)=>tButton(label,e=>submit(e.currentTarget,()=>jump(id)));
-  if(result.milestones.length){
-    const section=tBox('tPanel',node('strong','阶段目标'));
-    for(const m of result.milestones)section.append(link(
-      milestones[m.milestone_state]+' · '+m.title+(m.due_on?'　'+m.due_on:''),m.id));
-    box.append(section);
-  }
   if(result.ability_changes.length){
     const section=tBox('tPanel',node('strong','能力变化'),node('small','按知识点和能力查看最近的卡点与后续作答'));
     for(const a of result.ability_changes){
@@ -413,12 +589,15 @@ async function renderProjects(){
     const top=tBox('taskLine',tButton('← 全部长任务',()=>chooseTask('')),node('span','','spacer'),
       tButton('任务设置',()=>taskEditor(t)),tButton('连接对话',()=>taskPrompt(t),'primary'));
     const hero=taskBanner(t.title,t.goal,taskStatus[t.status]+'    /    '+t.id+(t.target_on?'    /    目标日期 '+t.target_on:''));
+    hero.classList.add('fdHero','fdTaskHero');
+    const dossier=taskDossier(t,result,turn);
     const progress=result.progress;
     const latest=tBox('tLatest',node('small','当前进度'+(progress?'  ·  '+progress.occurred_on:'')),
-      node('strong',progress?.title||'还没有进度记录'),node('p',progress?.body||'记下做到哪一步，下次好接着继续。'));
-    if(progress?.next_step)latest.append(node('p','下次从这里继续 · '+progress.next_step,'tResumeTarget'));
+      node('strong',progress?.title||'还没有进度记录'),node('p',progress?.body||'暂无进度记录。'));
+    if(progress?.next_step)latest.append(node('p','下一步 · '+progress.next_step,'tResumeTarget'));
     const actions=tBox('taskLine',tButton('＋ 记录进度',()=>taskEntry('progress'),'primary'),
       tButton('记一次尝试',()=>taskEntry('attempt')),tButton('导入资料',()=>taskEntry('material')),
+      tButton('资料文件夹',e=>submit(e.currentTarget,()=>taskFileFolder(t.id))),
       tButton('加里程碑',()=>taskEntry('milestone')),tButton('关联记忆',()=>taskLink(result.linked)));
     const input=node('input');input.type='search';input.placeholder='搜知识点或做法 · 任务优先，同时查普通记忆';
     input.value=taskTerm;input.maxLength=500;
@@ -453,9 +632,10 @@ async function renderProjects(){
       tabs.append(tButton(v+' '+count,()=>{taskTab=k;renderProjects()},taskTab===k?'chosen':''));
     }
     const rows=taskTab==='archive'?archive:all.filter(x=>taskTab==='all'||x.kind===taskTab);
-    taskArea.replaceChildren(top,hero,latest,actions,taskHighlights(result),searchBar,tabs,
+    taskArea.replaceChildren(top,hero,dossier.element,latest,actions,taskHighlights(result),searchBar,tabs,
       node('small',taskCloudStatus,'taskCloudStatus'),
       ...rows.map(r=>taskRow(r,t)));
+    dossier.load();
     if(taskTab==='archive')taskArea.insertBefore(node('small','这些题默认不交给 AI。可打开原文，改为长期保留或自行删除。'),taskArea.querySelector('.taskRow'));
     if(!rows.length)taskArea.append(node('p',taskTerm?'任务和普通库均未查到证据，请尝试更短的关键词。':'这里还没有记录。','tEmpty'));
   }catch(e){if(turn===taskTurn){taskArea.replaceChildren(tButton('返回长任务',()=>chooseTask('')));report(e)}}

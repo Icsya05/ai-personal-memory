@@ -106,7 +106,8 @@ def dispatch(lib, verb, path, body):
                     raise Problem(409, "账号状态已变更，请刷新页面")
                 backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
             return {"ok":True}
-        if (verb,path) in (("GET","/cloud/tasks"),("POST","/cloud/taskcommit")):
+        if (verb,path) in (("GET","/cloud/tasks"),("POST","/cloud/taskcommit"),
+                           ("GET","/cloud/tasklinks"),("POST","/cloud/tasklinkcommit")):
             active=session(lib)
             if not active.get("key") or not active.get("taskEnabled") or (
                     verb=="POST" and active.get("generation")!=body.get("generation")):
@@ -114,8 +115,22 @@ def dispatch(lib, verb, path, body):
             with lib.connection(write=verb=="POST") as db:
                 if verb=="GET":
                     db.execute("BEGIN")
-                    return task_cloud.read(db)
+                    return task_cloud.read_links(db) if path.endswith("tasklinks") else task_cloud.read(db)
+                if path.endswith("tasklinkcommit"):
+                    return task_cloud.commit_links(db,body)
                 return task_cloud.commit(db,body)
+        if (verb,path) in (("GET","/cloud/references"),("GET","/cloud/referencestamp"),("POST","/cloud/referencecommit")):
+            from . import reference_archive
+            active=session(lib)
+            if not active.get("key") or not active.get("referenceEnabled") or (
+                verb=="POST" and active.get("generation")!=body.get("generation")):
+                raise Problem(409,"Reference sync disabled or account changed")
+            with lib.connection(write=verb=="POST") as db:
+                if verb=="GET":
+                    db.execute("BEGIN")
+                    state=reference_archive.read(db)
+                    return {"stamp":state["stamp"]} if path.endswith("stamp") else state
+                return reference_archive.commit(db,body)
         if verb == "GET" and path == "/cloud/stamp":
             with lib.connection() as db:
                 return {"stamp":db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]}

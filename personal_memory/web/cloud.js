@@ -33,7 +33,7 @@ async function readRecoveryCode(code,binding){
 }
 const LEGACY_CAPACITY=4*1024*1024, LARGE_CAPACITY=16*1024*1024
 const capacityFor=cloud=>cloud?.max_payload_bytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
-const sizeLimit=s=>s.capacityBytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
+const sizeLimit=s=>s.associations?2*1024*1024:s.capacityBytes===LARGE_CAPACITY?LARGE_CAPACITY:LEGACY_CAPACITY
 const clearLimit=s=>sizeLimit(s)*3/2
 async function readMemoryCloud(rpc,known){
   let cloud=await rpc('shiyi_read',{known})
@@ -222,7 +222,21 @@ async function exchange(s,records,rpc,commit){
 }
 // Task data never enters the ordinary memory envelope. Only these fields travel.
 const headerId=/^T[A-F0-9]{12}$/, entryId=/^[0-9a-f]{32}$/
+// A relation is an immutable add with a unique generation. Unlink tombstones
+// only that generation, so an explicit re-link can get a fresh identity.
+// Older parsers reject the L prefix before any write, including tombstones.
+const linkId=/^L[0-9a-f]{32}$/
 function taskRow(row){
+  if(linkId.test(row.id)){
+    if(row.deleted===true)return {id:row.id,deleted:true}
+    const {id,task_id,kind,ref_id,occurred_on,updated_at}=row
+    if(kind!=='link'||!headerId.test(task_id)||!entryId.test(ref_id)||
+      ![id,task_id,ref_id,occurred_on,updated_at].every(x=>typeof x==='string')||
+      !/^\d{4}-\d\d-\d\d$/.test(occurred_on)||occurred_on.startsWith('0000')||
+      !Number.isFinite(Date.parse(occurred_on))||new Date(occurred_on).toISOString().slice(0,10)!==occurred_on||
+      updated_at.length>64||!Number.isFinite(Date.parse(updated_at)))throw Error('任务关联格式无效')
+    return {id,task_id,kind,ref_id,occurred_on,updated_at}
+  }
   const header=headerId.test(row.id)
   if(!header&&!entryId.test(row.id))throw Error('长任务编号无效')
   if(row.deleted===true)return {id:row.id,deleted:true}
@@ -264,6 +278,7 @@ function taskRow(row){
 async function taskSnapshot(rows){
   const map=new Map(),hashes={}
   for(const r of rows){
+    if(linkId.test(r.id))throw Error("任务 v1 不能含关联")
     const row=taskRow(r)
     if(map.has(row.id))throw Error('长任务编号重复')
     map.set(row.id,row)
@@ -282,6 +297,7 @@ async function taskMerge(local,remote,base){
   for(const id of new Set([...local.map.keys(),...Object.keys(base)])){
     const here=local.map.get(id), there=remote.map.get(id)
     const lh=local.hashes[id],rh=remote.hashes[id]
+    if(linkId.test(id))continue // obsolete candidate base metadata cannot generate a v1 tombstone
     if(lh===rh||lh===base[id])continue
     if(!here){
       if(there&&!there.deleted&&rh!==base[id])retain(remote,there)
@@ -300,7 +316,7 @@ async function taskMerge(local,remote,base){
   for(const {parent,side} of forks.values()){
     const header=side.map.get(parent)
     if(!header||header.deleted)throw Error('无法保留冲突副本，已停止写入')
-    const children=[...side.map.values()].filter(r=>r.task_id===parent)
+    const children=[...side.map.values()].filter(r=>r.task_id===parent&&r.kind!=='link')
     const seed=await digest('task-copy/'+parent+'/'+side.hashes[parent]+'/'+children.map(r=>side.hashes[r.id]).sort().join('/'))
     const id='T'+seed.slice(0,12).toUpperCase()
     if(result.has(id))continue // idempotent retry after upload
@@ -312,6 +328,78 @@ async function taskMerge(local,remote,base){
     copies++
   }
   return {...await taskSnapshot([...result.values()]),copies}
+}
+// Match Python store.string and SQL task_v1_normalize_fields. New requests
+// arrive canonical. Never silently trim a legacy request: its sealed desired
+// projection still contains the original fields, so exact ack could never pass.
+function checkTaskInboxFields(record){
+  const space=/[\p{White_Space}\u001c-\u001f]/u;
+  for(const key of ['title','goal','body','next_step','evidence','occurred_on','target_on','due_on']){
+    if(!Object.hasOwn(record,key))continue;
+    const value=record[key];
+    if(typeof value!=='string'||(value&&(space.test(value[0])||space.test(value[value.length-1]))))throw Error('Noncanonical task field');
+  }
+}
+async function planTaskPendingWrites(rows,operations,rev){
+  if(!Array.isArray(operations)||!Number.isSafeInteger(rev)||rev<0)throw Error('Invalid task inbox');
+  const initial=await taskSnapshot(rows), map=new Map(initial.map), outcomes=[],touched=new Set();
+  const object=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>keys.includes(k));
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const validDay=x=>typeof x==='string'&&/^\d{4}-\d\d-\d\d$/.test(x)&&!x.startsWith('0000')&&
+      Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
+  const headerFor=id=>{const h=map.get(id);if(!headerId.test(id)||!h||h.deleted||h.task_id)throw Error('Task not found');return h};
+  for(const op of operations){
+    let outcome='conflict';
+    try{
+      if(!op||!uuidPattern.test(op.request_id)||!Number.isSafeInteger(op.base_rev)||op.base_rev<0||op.base_rev>rev||
+         typeof op.queued_at!=='string'||!Number.isFinite(Date.parse(op.queued_at)))throw Error('Invalid operation');
+      const stamp=new Date(op.queued_at).toISOString(),r=op.record;
+      checkTaskInboxFields(r);
+      if(op.operation==='create_task'){
+        if(!object(r,['title','goal','occurred_on','target_on','milestones'])||!validDay(r.occurred_on)||
+           !Array.isArray(r.milestones)||r.milestones.length>50)throw Error('Invalid plan');
+        const id='T'+(await digest('shiyi-task-create-v1/'+op.request_id)).slice(0,12).toUpperCase();
+        const requested=[taskRow({id,title:r.title,goal:r.goal,target_on:r.target_on,status:'active',updated_at:stamp})];
+        for(let i=0;i<r.milestones.length;i++){
+          const m=r.milestones[i];
+          checkTaskInboxFields(m);
+          if(!object(m,['title','body','milestone_state','due_on'])||!['planned','active'].includes(m.milestone_state))throw Error('Invalid milestone');
+          const mid=(await digest('shiyi-task-milestone-v1/'+op.request_id+'/'+i)).slice(0,32);
+          requested.push(taskRow({...m,id:mid,task_id:id,kind:'milestone',occurred_on:r.occurred_on,updated_at:stamp}));
+        }
+        // All-or-nothing. Never overwrite an existing task on a replay or collision.
+        if(requested.every(x=>same(map.get(x.id),x)))outcome='applied';
+        else if(requested.every(x=>!map.has(x.id))){for(const x of requested)map.set(x.id,x);outcome='applied'}
+      }else if(op.operation==='update_task'){
+        if(!object(r,['task_id','title','goal','status','target_on'])||Object.keys(r).length<2)throw Error('Invalid task update');
+        const h=headerFor(r.task_id),{task_id,...changes}=r;
+        const desired=taskRow({...h,...changes,updated_at:stamp});
+        if(same(h,desired))outcome='applied';
+        else if(op.base_rev===rev&&!touched.has(h.id)){map.set(h.id,desired);touched.add(h.id);outcome='applied'}
+      }else if(op.operation==='add_progress'){
+        if(!object(r,['task_id','title','body','occurred_on','next_step'])||!validDay(r.occurred_on))throw Error('Invalid progress');
+        const h=headerFor(r.task_id),id=op.request_id.replace(/-/g,'');
+        const desired=taskRow({...r,id,kind:'progress',updated_at:stamp});
+        if(same(map.get(id),desired))outcome='applied';
+        else if(h.status==='active'&&!map.has(id)){map.set(id,desired);outcome='applied'}
+      }else if(op.operation==='set_milestone'){
+        if(!object(r,['task_id','entry_id','milestone_state','evidence'])||!entryId.test(r.entry_id)||
+           !['planned','active','done'].includes(r.milestone_state))throw Error('Invalid milestone update');
+        const h=headerFor(r.task_id),m=map.get(r.entry_id),e=r.evidence??'';
+        if(!m||m.deleted||m.task_id!==h.id||m.kind!=='milestone'||typeof e!=='string'||Array.from(e).length>2000||
+           (r.milestone_state==='done'&&!e.trim()))throw Error('Invalid milestone evidence');
+        const suffix=e?'\n\n完成或状态变更依据：'+e:'';
+        if(m.updated_at===stamp&&m.milestone_state===r.milestone_state&&m.body.endsWith(suffix))outcome='applied';
+        else if(op.base_rev===rev&&h.status==='active'&&!touched.has(m.id)){
+          const desired=taskRow({...m,milestone_state:r.milestone_state,body:m.body+suffix,updated_at:stamp});
+          map.set(m.id,desired);touched.add(m.id);outcome='applied';
+        }
+      }
+    }catch{}
+    outcomes.push({request_id:op?.request_id,outcome});
+  }
+  const snapshot=await taskSnapshot([...map.values()]);
+  return {rows:[...snapshot.map.values()],outcomes};
 }
 async function exchangeTasks(s,state,rpc,commit){
   const local=await taskSnapshot(state.rows),base=state.base||{}
@@ -335,10 +423,302 @@ async function exchangeTasks(s,state,rpc,commit){
     const rows=[...next.map.values()].filter(r=>!r.deleted)
     const saved=Object.fromEntries(rows.map(r=>[r.id,next.hashes[r.id]]))
     const changed=!equal(local.hashes,saved)
-    if(!await commit({rev,rows,base:saved}))throw Error('本机长任务有新更改，稍后自动重试')
+    const deletedTasks=[...next.map.values()].filter(r=>r.deleted&&headerId.test(r.id)).map(r=>r.id)
+    if(!await commit({rev,rows,base:saved,deletedTasks}))throw Error('本机长任务有新更改，稍后自动重试')
     return {rev,changed,copies:next.copies}
   }
   throw Error('长任务正在另一台设备写入，稍后重试')
+}
+// A generation can only transition from live to retired. Absence is never an
+// unlink: old clients, restored backups and out-of-order parents omit edges.
+async function associationSnapshot(rows){
+  if(!Array.isArray(rows))throw Error('关联格式无效')
+  const map=new Map(),hashes={}
+  for(const r of rows){
+    if(!r||typeof r.id!=='string'||!linkId.test(r.id)||map.has(r.id))throw Error('关联编号无效')
+    const row=taskRow(r)
+    if(Object.keys(r).length!==Object.keys(row).length)throw Error('关联含额外字段')
+    map.set(row.id,row)
+  }
+  await Promise.all([...map].map(async([id,row])=>{hashes[id]=await digest(JSON.stringify(row))}))
+  return {map,hashes}
+}
+async function exchangeAssociations(s,state,rpc,commit,verify=async()=>true){
+  const transport={binding:s.binding+'/associations-v1',associations:true,key:s.key,allowCompression:true}
+  const local=await associationSnapshot(state.rows)
+  const tasks=new Set(state.deletedTasks||[]),memories=new Set(state.deletedMemories||[])
+  const retired=r=>!r.deleted&&(tasks.has(r.task_id)||memories.has(r.ref_id))
+  const known=state.base&&equal(local.hashes,state.base)&&!state.rows.some(retired)?state.rev:-1
+  for(let retry=0;retry<4;retry++){
+    const cloud=await rpc('shiyi_association_read',{known})
+    let rev=cloud.rev
+    if(!Number.isSafeInteger(rev)||rev<(state.rev||0))throw Error('关联版本回退')
+    if(rev===known&&!cloud.payload)return {rev,changed:false,publish:cloud.projection_pending===true}
+    const remote=await associationSnapshot(rev?await crypt(transport,rev,cloud.payload,false):[])
+    const result=new Map(remote.map)
+    for(const [id,row] of local.map){
+      const other=result.get(id)
+      if(other?.deleted)continue
+      if(other&&!row.deleted&&local.hashes[id]!==remote.hashes[id])throw Error('关联不可修改')
+      result.set(id,row)
+    }
+    for(const [id,row] of result)if(retired(row))result.set(id,{id,deleted:true})
+    // Retire duplicate generations deterministically on every replica.
+    const pairs=new Map()
+    for(const row of result.values()){
+      if(row.kind!=='link')continue
+      const pair=row.task_id+'/'+row.ref_id
+      const old=pairs.get(pair)
+      if(old){
+        const loser=old<row.id?row.id:old
+        result.set(loser,{id:loser,deleted:true})
+      }
+      if(!old||row.id<old)pairs.set(pair,row.id)
+    }
+
+    const rows=[...result.values()],{hashes:base}=await associationSnapshot(rows)
+    if(!equal(base,remote.hashes)){
+      const payload=await crypt(transport,rev+1,rows,true)
+      if(!await verify())throw Error('关联状态已变更')
+      const ack=await rpc('shiyi_association_put',{expected:rev,payload})
+      if(!ack.ok)continue
+      if(ack.rev!==rev+1)throw Error('关联版本回执异常')
+      rev=ack.rev
+    }
+    if(!await verify()||!await commit({rev,rows,base,expected:state.rev}))throw Error('本机关联已变化，稍后重试')
+    return {rev,changed:!equal(local.hashes,base),publish:true}
+  }
+  throw Error('另一台设备正在更改关联，稍后重试')
+}
+// Reference archive is a third, independent owner snapshot. Neither legacy
+// ordinary-only nor task-only clients can publish an empty replacement here.
+function referenceRow(r){
+  if(!r||typeof r!=='object'||!idPattern.test(r.id))throw Error('Invalid reference ID');
+  if(r.deleted===true){if(Object.keys(r).some(k=>!['id','deleted'].includes(k)))throw Error('Invalid reference tombstone');return {id:r.id,deleted:true}}
+  const limits={subject:10,topic:150,kind:30,text:8000,body:1500000,section:150,occurred_on:10,valid_until:10,updated_at:64};
+  if(Object.keys(r).some(k=>k!=='id'&&!Object.hasOwn(limits,k)))throw Error('Unexpected reference field');
+  const result={id:r.id};
+  for(const [field,max] of Object.entries(limits)){
+    const value=r[field]??'';
+    if(typeof value!=='string'||Array.from(value).length>max)throw Error('Invalid reference field '+field);
+    if(value)result[field]=value;
+  }
+  if(result.subject!=='reference'||!result.topic?.trim()||!['skill','goal','time','constraint','experience','decision','preference','unclassified','background','exercise','knowledge','task'].includes(result.kind)||!result.text?.trim()||!result.body?.trim()||
+     !result.updated_at||!Number.isFinite(Date.parse(result.updated_at)))throw Error('Invalid reference document');
+  for(const day of [result.occurred_on,result.valid_until]){
+    if(day&&(!/^\d{4}-\d\d-\d\d$/.test(day)||day.startsWith('0000')||!Number.isFinite(Date.parse(day))||
+      new Date(day).toISOString().slice(0,10)!==day))throw Error('Invalid reference date');
+  }
+  if(!result.occurred_on)throw Error('Missing reference date');
+  const privateTitle=/(?:登录密码|同步口令|恢复码|私钥|API.?密钥|身份证号?|银行卡|银行账号|验证码|account.?password|private.?key|access.?token)/iu;
+  const sensitive=/(?:密码|口令|密钥|token|password|secret)\s*[:=：]\s*\S{4,}|\bsk-[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._~-]{20,}/iu;
+  if(privateTitle.test(result.topic)||privateTitle.test(result.section||'')||[result.text,result.body,result.section].some(x=>sensitive.test(x||'')))throw Error('Credential in reference archive');
+  return result;
+}
+async function referenceSnapshot(rows){
+  if(!Array.isArray(rows))throw Error('Invalid reference archive');
+  const map=new Map(),hashes={};
+  for(const raw of rows){const row=referenceRow(raw);if(map.has(row.id))throw Error('Duplicate reference ID');map.set(row.id,row)}
+  await Promise.all([...map].map(async([id,row])=>{hashes[id]=await digest(JSON.stringify(row))}));
+  return {map,hashes};
+}
+async function referenceMerge(local,remote,base,restored){
+  const result=new Map(remote.map);let copies=0;
+  async function retain(row,hash){
+    if(!row||row.deleted)return;
+    const id=(await digest('reference-copy-v1/'+row.id+'/'+hash)).slice(0,32);
+    const copy=referenceRow({...row,id,topic:'离线副本 · '+Array.from(row.topic).slice(0,135).join('')});
+    if(result.has(id)){if(JSON.stringify(result.get(id))!==JSON.stringify(copy))throw Error('Reference conflict copy changed');return}
+    result.set(id,copy);copies++;
+  }
+  // Absence never deletes a reference. A backup is not an offline edit:
+  // existing cloud originals win, and historical deletions never upload.
+  for(const [id,here] of local.map){
+    const there=remote.map.get(id),lh=local.hashes[id],rh=remote.hashes[id];
+    if(Object.hasOwn(restored,id)){
+      if(!here.deleted&&!there&&!remote.map.has(restored[id]))result.set(id,here);
+      continue;
+    }
+    if(lh===rh||lh===base[id])continue;
+    if(!there||rh===base[id])result.set(id,here);
+    else if(here.deleted){await retain(there,rh);result.set(id,here)}
+    else await retain(here,lh);
+  }
+  return {...await referenceSnapshot([...result.values()]),copies};
+}
+async function exchangeReferences(s,state,rpc,commit){
+  const local=await referenceSnapshot(state.rows),base=state.base||{},restored=state.restored??{};
+  const known=!Object.keys(restored).length&&state.base!==null&&equal(local.hashes,base)?state.rev||0:-1;
+  for(let i=0;i<4;i++){
+    const cloud=await rpc('shiyi_reference_read',{known});
+    let rev=cloud.rev;
+    if(!Number.isSafeInteger(rev)||rev<0||rev<(state.rev||0))throw Error('Reference revision rolled back');
+    if(rev===known&&!cloud.payload)return {rev,copies:0,changed:false};
+    const transport={binding:s.binding+'/references-v1',key:s.key,allowCompression:true};
+    const remote=await referenceSnapshot(rev?await crypt(transport,rev,cloud.payload,false):[]);
+    const merged=await referenceMerge(local,remote,base,restored);
+    if(!equal(merged.hashes,remote.hashes)){
+      const payload=await crypt(transport,rev+1,[...merged.map.values()],true);
+      const ack=await rpc('shiyi_reference_put',{expected:rev,payload});
+      if(!ack?.ok)continue;
+      if(ack.rev!==rev+1)throw Error('Invalid reference CAS receipt');
+      rev=ack.rev;
+    }
+    const changed=!equal(local.hashes,merged.hashes);
+    if(!await commit({rev,rows:[...merged.map.values()],base:merged.hashes}))throw Error('Native reference state changed');
+    return {rev,changed,copies:merged.copies};
+  }
+  throw Error('Reference revision changed concurrently');
+}
+function referenceEligible(r,today){return !r.deleted&&r.occurred_on<=today&&(!r.valid_until||r.valid_until>=today)}
+function referenceProjectionRows(rows,today=localDate()){
+  return rows.map(referenceRow).filter(r=>referenceEligible(r,today));
+}
+async function planReferencePendingWrites(rows,operations,rev,today=localDate()){
+  if(!Array.isArray(operations)||!Number.isSafeInteger(rev)||rev<0||!dayPattern.test(today))throw Error('Invalid reference inbox');
+  const initial=await referenceSnapshot(rows),map=new Map(initial.map),outcomes=[],touched=new Set();
+  for(const op of operations){
+    let outcome='conflict';
+    try{
+      if(!op||!uuidPattern.test(op.request_id)||!['create','update','remove'].includes(op.operation)||
+         !Number.isSafeInteger(op.base_rev)||op.base_rev<0||op.base_rev>rev||
+         typeof op.queued_at!=='string'||!Number.isFinite(Date.parse(op.queued_at)))throw Error('Invalid reference operation');
+      const desired=referenceRow(op.record),id=desired.id,current=map.get(id);
+      if((op.operation==='remove')!==!!desired.deleted||(!desired.deleted&&desired.updated_at!==op.queued_at)||
+         (op.operation==='create'&&id!==op.request_id.replace(/-/g,''))||
+         (op.eligible_until!=null&&(!dayPattern.test(op.eligible_until)||op.eligible_until<today))||
+         (!desired.deleted&&!referenceEligible(desired,today)))throw Error('Invalid or expired reference target');
+      if(current&&JSON.stringify(current)===JSON.stringify(desired))outcome='applied';
+      else if(op.operation==='create'&&!current){map.set(id,desired);touched.add(id);outcome='applied'}
+      else if(op.operation!=='create'&&current&&referenceEligible(current,today)&&op.base_rev===rev&&!touched.has(id)){
+        map.set(id,desired);touched.add(id);outcome='applied';
+      }
+    }catch{}
+    outcomes.push({request_id:op?.request_id,outcome});
+  }
+  return {rows:[...map.values()],outcomes};
+}
+async function exchangeReferenceInbox(s,state,rpc,commit,verify){
+  const ensure=async()=>{if(typeof verify!=='function'||!await verify())throw Error('Reference account or stamp changed')};
+  const listing=await rpc('shiyi_site_reference_v1_list',{}),grants=listing?.grants,today=listing?.today;
+  if(!Array.isArray(grants)||!dayPattern.test(today))throw Error('Invalid reference grants or UTC date');
+  if(!grants.length)return {rev:state.rev,changed:false};
+  await ensure();
+  const local=await referenceSnapshot(state.rows),cloud=await rpc('shiyi_reference_read',{known:-1}),rev=cloud.rev;
+  if(!Number.isSafeInteger(rev)||rev<0||rev!==state.rev||!equal(local.hashes,state.base||{}))throw Error('Sync references first');
+  const transport={binding:s.binding+'/references-v1',key:s.key,allowCompression:true};
+  const remote=await referenceSnapshot(rev?await crypt(transport,rev,cloud.payload,false):[]);
+  if(!equal(local.hashes,remote.hashes))throw Error('Reference snapshot changed');
+  const pending=(await rpc('shiyi_site_reference_v1_pending',{}))?.operations;
+  if(!Array.isArray(pending))throw Error('Invalid reference inbox');
+  const plan=await planReferencePendingWrites([...remote.map.values()],pending,rev,today),next=await referenceSnapshot(plan.rows);
+  const changed=!equal(next.hashes,remote.hashes);let finalRev=rev;
+  if(changed){
+    const applied=new Set(plan.outcomes.filter(r=>r.outcome==='applied').map(r=>r.request_id));
+    const requests=pending.filter(r=>applied.has(r.request_id)).map(({request_id,grant_id,queued_at})=>({request_id,grant_id,queued_at}));
+    await ensure();
+    const payload=await crypt(transport,rev+1,plan.rows,true),ack=await rpc('shiyi_site_reference_v1_commit',{expected:rev,payload,requests});
+    if(!ack?.ok||ack.rev!==rev+1)throw Error('Reference inbox CAS failed');
+    finalRev=ack.rev;
+    if(!await commit({rev:finalRev,rows:plan.rows,base:next.hashes}))throw Error('Native reference commit not confirmed');
+  }
+  const projected=referenceProjectionRows(plan.rows,today);
+  for(const g of grants){
+    if(!uuidPattern.test(g.grant_id)||!idPattern.test(g.instance)||!['reader','writer'].includes(g.permission))throw Error('Invalid reference grant');
+    if(g.revision===finalRev&&g.published_on===today)continue;
+    await ensure();
+    const result=await rpc('shiyi_site_reference_v1_publish',{instance_id:g.instance,expected:g.grant_id,known:finalRev,rows:projected,projection_day:today});
+    if(!result?.ok||result.revision!==finalRev||result.count!==projected.length)throw Error('Reference projection not confirmed');
+  }
+  for(const outcome of plan.outcomes){
+    await ensure();
+    const op=pending.find(r=>r.request_id===outcome.request_id);
+    if(outcome.outcome==='applied'&&op.base_rev>=finalRev)continue;
+    await rpc('shiyi_site_reference_v1_ack',{request_id:outcome.request_id,known:finalRev,outcome:outcome.outcome});
+  }
+  return {rev:finalRev,changed};
+}
+// Remote task projection is strictly less than the owner's encrypted snapshot.
+// Excludes local labels, materials, exercise details, deleted rows and credentials.
+function taskProjectionRows(rows){
+  const headerFields=['id','title','goal','status','target_on','updated_at'];
+  const entryFields=['id','task_id','kind','title','body','occurred_on','next_step','milestone_state','due_on','updated_at'];
+  const credentials=/(?:密码|口令|密钥|token|password|secret)\s*[:=：]\s*\S{4,}|\bsk-[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._~-]{20,}/iu;
+  const privateTopic=/(?:登录密码|同步口令|恢复码|私钥|API.?密钥|身份证号?|银行卡|银行账号|验证码|password|private.?key|access.?token)/iu;
+  const safe=r=>!privateTopic.test(r.title)&&![r.goal,r.body,r.next_step].some(x=>credentials.test(x||''));
+  const take=(r,fields)=>Object.fromEntries(fields.filter(k=>r[k]!==undefined&&r[k]!=='').map(k=>[k,r[k]]));
+  const active=rows.map(taskRow).filter(r=>!r.deleted&&safe(r));
+  const headers=active.filter(r=>!r.task_id), ids=new Set(headers.map(r=>r.id));
+  return [...headers.map(r=>take(r,headerFields)),...active.filter(r=>ids.has(r.task_id)&&['progress','milestone'].includes(r.kind)).map(r=>take(r,entryFields))];
+}
+// Call only after completing regular task sync, and verify the current native
+// account/stamp around every durable step. The guarded CAS rechecks the exact
+// pending grant before writing; the SQL ack checks the resulting projection.
+async function exchangeTaskInbox(s,state,rpc,commit,verify){
+  const ensure=async()=>{if(typeof verify!=='function'||!await verify())throw Error('Task account or stamp changed')};
+  const grants=(await rpc('shiyi_site_task_v1_list',{}))?.grants;
+  if(!Array.isArray(grants))throw Error('Invalid task grants');
+  if(!grants.length)return {rev:state.rev,changed:false};
+  await ensure();
+  const local=await taskSnapshot(state.rows),cloud=await rpc('shiyi_task_read',{known:-1}),rev=cloud.rev;
+  if(!Number.isSafeInteger(rev)||rev<0||rev!==state.rev||!equal(local.hashes,state.base||{}))throw Error('Sync tasks first');
+  const transport={binding:s.binding+'/tasks-v1',key:s.key,allowCompression:true};
+  const remote=await taskSnapshot(rev?await crypt(transport,rev,cloud.payload,false):[]);
+  const liveHashes=Object.fromEntries([...remote.map.values()].filter(r=>!r.deleted).map(r=>[r.id,remote.hashes[r.id]]));
+  if(!equal(local.hashes,liveHashes))throw Error('Task snapshot changed');
+  const pending=(await rpc('shiyi_site_task_v1_pending',{}))?.operations;
+  if(!Array.isArray(pending))throw Error('Invalid task inbox');
+  const plan=await planTaskPendingWrites([...remote.map.values()],pending,rev);
+  const next=await taskSnapshot(plan.rows),changed=!equal(next.hashes,remote.hashes);
+  let finalRev=rev;
+  if(changed){
+    const applied=new Set(plan.outcomes.filter(r=>r.outcome==='applied').map(r=>r.request_id));
+    const requests=pending.filter(r=>applied.has(r.request_id)).map(({request_id,grant_id,queued_at})=>({request_id,grant_id,queued_at}));
+    await ensure();
+    const payload=await crypt(transport,rev+1,plan.rows,true);
+    const ack=await rpc('shiyi_site_task_v1_commit',{expected:rev,payload,requests});
+    if(!ack?.ok||ack.rev!==rev+1)throw Error('Task inbox CAS failed');
+    finalRev=ack.rev;
+    const rows=plan.rows.filter(r=>!r.deleted),base=Object.fromEntries(rows.map(r=>[r.id,next.hashes[r.id]]));
+    if(!await commit({rev:finalRev,rows,base}))throw Error('Native task commit not confirmed');
+  }
+  const projected=taskProjectionRows(plan.rows);
+  for(const g of grants){
+    if(!uuidPattern.test(g.grant_id)||!idPattern.test(g.instance)||!['reader','writer'].includes(g.permission))throw Error('Invalid task grant');
+    if(g.revision===finalRev)continue;
+    await ensure();
+    const result=await rpc('shiyi_site_task_v1_publish',{instance_id:g.instance,expected:g.grant_id,known:finalRev,rows:projected});
+    if(!result?.ok||result.revision!==finalRev||result.count!==projected.length)throw Error('Task projection not confirmed');
+  }
+  for(const outcome of plan.outcomes){
+    await ensure();
+    const op=pending.find(r=>r.request_id===outcome.request_id);
+    if(outcome.outcome==='applied'&&op.base_rev>=finalRev)continue;
+    await rpc('shiyi_site_task_v1_ack',{request_id:outcome.request_id,known:finalRev,outcome:outcome.outcome});
+  }
+  return {rev:finalRev,changed};
+}
+// Site sees only pairs already visible through BOTH projections. No ordinary
+// content is embedded in a task or sent through this third publication.
+async function publishAssociations(session,ordinary,tasks,links,rpc,verify){
+  if(!links.rev||!session.rev||!session.taskEnabled)return
+  if(!equal((await associationSnapshot(links.rows)).hashes,links.base||{})||
+     !equal((await taskSnapshot(tasks.rows)).hashes,tasks.base||{}))throw Error('请先同步任务与关联')
+  const taskGrants=(await rpc('shiyi_site_task_v1_list',{})).grants
+  if(!taskGrants.length)return
+  const grants=(await rpc('shiyi_site_v2_list',{})).grants
+  const visibleTasks=new Set(taskProjectionRows(tasks.rows).filter(r=>!r.task_id).map(r=>r.id))
+  for(const t of taskGrants){
+    const g=grants.find(x=>x.grant_id===t.grant_id&&x.instance===t.instance)
+    if(!g||g.vault_revision!==session.rev||t.revision!==tasks.rev)continue
+    const allowed=new Set(accountProjectionBatches(ordinary.records,g).batches.flat().map(r=>r.id))
+    const pairs=links.rows.filter(r=>!r.deleted&&visibleTasks.has(r.task_id)&&allowed.has(r.ref_id))
+      .map(({task_id,ref_id})=>({task_id,ref_id}))
+    if(!await verify())throw Error('请先同步关联')
+    const ack=await rpc('shiyi_site_association_v1_publish',{instance_id:g.instance,expected:g.grant_id,
+      vault_rev:session.rev,task_revision:tasks.rev,link_rev:links.rev,pairs})
+    if(!ack?.ok||ack.revision!==links.rev)throw Error('关联发布待确认')
+  }
 }
 // Shared owner UI candidate: explicit selection of active local records only.
 // The integration MUST pass cloudRead's owner-only output (desktop masks non-self).
@@ -379,6 +759,52 @@ function makeProjection(records,selected,today=localDate(),{dropMissing=false}={
   if(encoder.encode(JSON.stringify(result)).length>240*1024)throw Error('授权文字较多，请减少本次选择。');
   return result;
 }
+// V2 projection preparation. Only used by explicitly authorized account-wide grants;
+// V1 grants keep their fixed scope. Batch size is a transport bound, not a record-count cap.
+const ACCOUNT_PROJECTION_BATCH_BYTES=224*1024;
+const ACCOUNT_PROJECTION_MAX_BYTES=16*1024*1024;
+function accountProjectionBatches(records,grant,today=localDate()){
+  if(!Array.isArray(records)||!grant||!['all_self','selected'].includes(grant.scope)||!dayPattern.test(today))
+    throw Error('Invalid account projection scope');
+  const makeIds=xs=>{
+    if(!Array.isArray(xs)||xs.some(id=>!idPattern.test(id))||new Set(xs).size!==xs.length)
+      throw Error('Invalid account projection IDs');
+    return new Set(xs);
+  };
+  const selected=grant.scope==='selected'?makeIds(grant.ids):null;
+  const excluded=makeIds(grant.excluded??[]),seen=new Set(),batches=[];
+  // A record explicitly about credentials, identity numbers or payment details is
+  // not an ordinary memory. The final owner scope preview remains authoritative.
+  const privateTopic=/(?:登录密码|同步口令|恢复码|私钥|API.?密钥|身份证号?|银行卡|银行账号|学号|验证码|password|private.?key|access.?token)/iu;
+  const credentialText=/(?:密码|口令|密钥|token|password|secret)\s*[:=：]\s*\S{4,}|\bsk-[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._~-]{20,}/iu;
+  let batch=[],batchBytes=2,totalBytes=0,count=0;
+  for(const r of records){
+    if(!r||typeof r!=='object'||!idPattern.test(r.id)||r.deleted||r.superseded||r.restoring||
+       (r.subject!==undefined&&r.subject!=='self')||excluded.has(r.id)||(selected&&!selected.has(r.id)))continue;
+    if(typeof r.topic!=='string'||!r.topic.trim()||Array.from(r.topic).length>150||
+       typeof r.text!=='string'||!r.text.trim()||Array.from(r.text).length>8000||
+       !dayPattern.test(r.occurred_on)||r.occurred_on>today||
+       (r.valid_until&&(!dayPattern.test(r.valid_until)||r.valid_until<today))||
+       privateTopic.test(r.topic)||credentialText.test(r.text))continue;
+    if(seen.has(r.id))throw Error('Duplicate account projection ID');
+    seen.add(r.id);
+    const record={id:r.id,topic:r.topic,text:r.text,occurred_on:r.occurred_on,valid_until:r.valid_until||null,
+      kind:typeof r.kind==='string'&&r.kind.length<=30?r.kind:'unclassified'};
+    // Method/fact labels are useful for queries and write conflict checks, not credentials.
+    if(typeof r.method==='string'&&r.method.length<=300&&!credentialText.test(r.method))record.method=r.method;
+    if(typeof r.fact_key==='string'&&/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(r.fact_key)&&r.fact_key.length<=80)record.fact_key=r.fact_key;
+    const bytes=encoder.encode(JSON.stringify(record)).length;
+    if(bytes+2>ACCOUNT_PROJECTION_BATCH_BYTES)throw Error('Account projection record exceeds transport size');
+    if(batch.length&&batchBytes+1+bytes>ACCOUNT_PROJECTION_BATCH_BYTES){
+      batches.push(batch);totalBytes+=batchBytes;batch=[];batchBytes=2;
+    }
+    batchBytes+=bytes+(batch.length?1:0);batch.push(record);count++;
+  }
+  if(batch.length){batches.push(batch);totalBytes+=batchBytes}
+  if(totalBytes>ACCOUNT_PROJECTION_MAX_BYTES)throw Error('Account projection exceeds cloud byte capacity');
+  return {batches,count,totalBytes};
+}
+
 const activeAccount=s=>!!(s?.key&&s.access&&typeof s.binding==='string'&&s.binding&&typeof s.generation==='string'&&s.generation);
 const sameAccount=(a,b)=>activeAccount(b)&&a.binding===b.binding&&a.generation===b.generation&&a.rev===b.rev;
 const validateInstance=id=>{if(typeof id!=='string'||!idPattern.test(id))throw Error('私人站点连接编号格式不正确。');return id;};
@@ -459,7 +885,109 @@ function makeNativeConnector({getSession,getVerified,read,readStamp,rpc,date=loc
 }
 
 
-if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks,projectionChoices,makeProjection,makeNativeConnector,makeRecoveryCode,readRecoveryCode};return}
+// Plan remote AI operations against an already synchronized owner snapshot.
+// This is a pure reviewable merge; the bridge still checks the stamp and account.
+function planPendingWrites(records,operations,rev,today=localDate()){
+  if(!Array.isArray(records)||!Array.isArray(operations)||!Number.isSafeInteger(rev)||rev<1)throw Error('Invalid pending write input');
+  const byId=new Map(records.map(r=>[r.id,r])),touched=new Set(),changes=[],outcomes=[];
+  const normal=r=>accountProjectionBatches([r],{scope:'all_self'},today).batches.flat()[0];
+  for(const o of operations){
+    let outcome='conflict';
+    const record=o?.record,id=record?.id,existing=byId.get(id);
+    if(!o||!idPattern.test(id)||!['append','replace','delete'].includes(o.operation)||!Number.isSafeInteger(o.base_rev)||o.base_rev>rev||touched.has(id)){
+      outcomes.push({request_id:o?.request_id,outcome});continue;
+    }
+    touched.add(id);
+    const current=existing?normal(existing):null,desired=o.operation==='delete'?null:normal({...record,subject:'self'});
+    if(o.operation==='delete'){
+      if(!existing||existing.deleted)outcome='applied';
+      else if(o.base_rev===rev&&current){changes.push({id,deleted:true});outcome='applied'}
+    }else if(desired){
+      if(current&&JSON.stringify(current)===JSON.stringify(desired))outcome='applied';
+      else if(o.operation==='append'&&!existing){
+        changes.push({...desired,subject:'self'});outcome='applied';
+      }else if(o.operation==='replace'&&o.base_rev===rev&&current){
+        changes.push({...desired,subject:'self'});outcome='applied';
+      }
+    }
+    outcomes.push({request_id:o.request_id,outcome});
+  }
+  return {changes,outcomes};
+}
+
+function makeV2Connector({getSession,getVerified,read,readStamp,rpc,date=localDate}){
+  async function verify(session,stamp){
+    const current=await getSession(),proof=getVerified();
+    if(!sameAccount(session,current)||!Number.isSafeInteger(session.rev)||session.rev<1||
+      proof?.generation!==session.generation||proof.stamp!==stamp||await readStamp()!==stamp)
+      throw Error('Sync changed; refresh before publishing AI records');
+  }
+  async function current(){
+    const session=await getSession();
+    if(!activeAccount(session))throw Error('Sign in and sync first');
+    const snapshot=await read();await verify(session,snapshot.stamp);return {session,snapshot};
+  }
+  function scopeOf(request){
+    if(!request||!['all_self','selected'].includes(request.scope)||!['reader','writer'].includes(request.permission))
+      throw Error('Invalid AI grant scope');
+    if(request.scope==='selected'&&(!Array.isArray(request.ids)||!request.ids.length))throw Error('Select records');
+    return {scope:request.scope,permission:request.permission,...(request.scope==='selected'?{ids:[...request.ids]}:{})};
+  }
+  function plan(session,snapshot,request){
+    const scope=scopeOf(request);
+    return {binding:session.binding,generation:session.generation,rev:session.rev,stamp:snapshot.stamp,
+      ...scope,projection:accountProjectionBatches(snapshot.records,scope,date())};
+  }
+  async function preview(request){const {session,snapshot}=await current();return plan(session,snapshot,request)}
+  async function upload(session,snapshot,instance,scope,projection,expected){
+    validateInstance(instance);await verify(session,snapshot.stamp);
+    const pending=await rpc(session,'shiyi_site_v2_begin',{instance_id:instance,known:session.rev,access_scope:scope.scope,access_permission:scope.permission,expected});
+    if(!uuidPattern.test(pending?.upload))throw Error('Invalid projection staging receipt');
+    for(let part=0;part<projection.batches.length;part++){
+      await verify(session,snapshot.stamp);
+      const reply=await rpc(session,'shiyi_site_v2_chunk',{upload:pending.upload,part,records:projection.batches[part]});
+      if(!reply?.ok)throw Error('Projection chunk not accepted');
+    }
+    await verify(session,snapshot.stamp);
+    const result=await rpc(session,'shiyi_site_v2_publish',{upload:pending.upload,parts:projection.batches.length,record_count:projection.count});
+    if(!result?.ok||result.count!==projection.count)throw Error('Projection publish not confirmed');
+    return result;
+  }
+  async function create(instance,previous,consent){
+    if(consent!==true||!previous)throw Error('Confirm AI access first');
+    const {session,snapshot}=await current(),fresh=plan(session,snapshot,previous);
+    if(JSON.stringify(fresh)!==JSON.stringify(previous))throw Error('Preview changed; confirm again');
+    const result=await upload(session,snapshot,instance,fresh,fresh.projection,null);
+    if(!/^[a-f0-9]{64}$/.test(result.code))throw Error('Invalid pairing code');
+    return {code:'v2-'+result.code};
+  }
+  async function list(session){
+    const data=await rpc(session,'shiyi_site_v2_list',{});
+    if(!Array.isArray(data?.grants)||data.grants.length>8)throw Error('Invalid AI grants');
+    return data.grants.map(g=>{
+      validateInstance(g.instance);
+      if(!uuidPattern.test(g.grant_id)||!Number.isSafeInteger(g.vault_revision)||g.vault_revision<1)
+        throw Error('Invalid AI grant state');
+      scopeOf(g);return g;
+    });
+  }
+  async function refresh(){
+    const {session,snapshot}=await current();let changed=0;
+    for(const grant of await list(session)){
+      if(grant.vault_revision===session.rev)continue;
+      if(grant.vault_revision>session.rev)throw Error('Sync newer revision first');
+      const scope=scopeOf(grant),projection=accountProjectionBatches(snapshot.records,scope,date());
+      await upload(session,snapshot,grant.instance,scope,projection,grant.grant_id);changed++;
+    }
+    return changed;
+  }
+  return {preview,create,refresh,list:async()=>list(await getSession()),revoke:async instance=>{
+    validateInstance(instance);const session=await getSession();if(!activeAccount(session))throw Error('Sign in first');
+    const r=await rpc(session,'shiyi_site_v2_revoke',{instance_id:instance});if(!r?.ok)throw Error('Revoke unconfirmed');return true;
+  }};
+}
+
+if(typeof document==='undefined'){module.exports={exchange,derive,exchangeTasks,exchangeAssociations,publishAssociations,projectionChoices,makeProjection,accountProjectionBatches,makeNativeConnector,makeV2Connector,planPendingWrites,planTaskPendingWrites,taskProjectionRows,exchangeTaskInbox,exchangeReferences,referenceRow,referenceProjectionRows,planReferencePendingWrites,exchangeReferenceInbox,makeRecoveryCode,readRecoveryCode};return}
 const phone=typeof Handset!=='undefined'
 if(phone)window.validateTaskRow=taskRow
 const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
@@ -481,6 +1009,10 @@ panel.innerHTML='<div class="syncTop"><h2>账号与同步</h2><button id="syncCl
   '<section class="taskOpt"><label class="agree"><input id="syncTasks" type="checkbox">同步长任务</label>'+
   '<p>本机所有长任务、进度、作答、别名、资料文字和删除会单独加密同步。原文件、关联关系、对话编号和 AI 授权留在本机。各设备分别开启，关闭后云端副本仍保留。</p>'+
   '<p id="syncTaskInfo" role="status"></p></section>'+
+  '<section class="taskOpt"><label class="agree"><input id="syncReferences" type="checkbox">同步参考资料</label>'+
+  '<p>知识笔记和参考正文使用独立加密存档（4 MiB）；不会变成个人事实，不含原始私人属性或凭证。关闭后保留本地资料及已有云端副本。</p>'+
+  '<p id="syncReferenceInfo" role="status"></p></section>'+
+
   '<details id="syncRecovery"><summary>忘记同步口令？查看恢复码</summary><p>仍登录的可信设备可在重新验证账号后生成恢复码。它等同于同步口令，请保存在密码管理器或离线安全位置，不要分享。邮箱可找回账号密码，但不能单独解密记忆。</p>'+
   '<label>重新输入账号登录密码<input id="syncRecoveryPass" type="password" autocomplete="off"></label>'+
   '<div class="syncButtons"><button id="syncMakeRecovery">验证并显示恢复码</button></div>'+
@@ -501,7 +1033,7 @@ function status(msg,warning=false){
   entry.classList.toggle('syncWarning',warning)
   entry.title=warning?'同步未完成，打开查看原因':msg
 }
-let active={},busy=false,wakePending=false,last=0,dirtyTimer,verified,siteProjectionReady=false,recoveryTimer
+let active={},busy=false,wakePending=false,last=0,dirtyTimer,verified,siteProjectionReady=false,siteV2Ready=false,siteTaskReady=false,siteReferenceReady=false,recoveryTimer
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
   const match=projectPattern.exec(s.project)
@@ -549,6 +1081,8 @@ function render(){
   el('Login').hidden=!!active.key
   el('Account').textContent=active.email||''
   el('Tasks').checked=!!(active.key&&active.taskEnabled)
+  el('References').checked=!!(active.key&&active.referenceEnabled)
+  if(!el('References').checked)el('ReferenceInfo').textContent='参考资料 · 未开启云同步'
   if(!el('Tasks').checked)el('TaskInfo').textContent='仅本机 · 未开启长任务同步'
   document.dispatchEvent(new CustomEvent('task-sync-status',{detail:el('TaskInfo').textContent}))
   el('Capacity').textContent=active.payloadSize?'云端密文 '+(active.payloadSize/1048576).toFixed(2)+' / '+(sizeLimit(active)/1048576)+' MiB'+(active.compressed?' · 已压缩':''):''
@@ -572,12 +1106,15 @@ const rpcFor=s=>async(name,body)=>{
   const current=await bridge('Session')
   if(!current.key||!s.generation||current.generation!==s.generation||
      current.binding!==s.binding||current.project!==s.project||
-     (name.startsWith('shiyi_task_')&&!current.taskEnabled)){
+     ((name.startsWith('shiyi_association_')||name.startsWith('shiyi_site_association_')||name.startsWith('shiyi_task_')||(name.startsWith('shiyi_site_task_v1_')&&!['shiyi_site_task_v1_list','shiyi_site_task_v1_revoke'].includes(name)))&&!current.taskEnabled)||
+     ((name.startsWith('shiyi_reference_')||(name.startsWith('shiyi_site_reference_v1_')&&!['shiyi_site_reference_v1_list','shiyi_site_reference_v1_revoke'].includes(name)))&&!current.referenceEnabled)){
     active=current
     throw Error('账号或同步设置已变更，已停止本次同步。')
   }
   const result=await request(s,'rest/v1/rpc/'+name,body,true)
-  if(name==='shiyi_read')siteProjectionReady=result?.site_projection_ready===true
+  if(name==='shiyi_reference_read')siteReferenceReady=result?.site_reference_v1_ready===true;
+  if(name==='shiyi_task_read')siteTaskReady=result?.site_task_v1_ready===true;
+  if(name==='shiyi_read'){siteProjectionReady=result?.site_projection_ready===true;siteV2Ready=result?.site_v2_ready===true}
   return result
 }
 // Owner-controlled private ChatGPT sharing. Isolated candidate; no public plugin needed.
@@ -586,35 +1123,58 @@ const privateSite=makeNativeConnector({
   read:()=>bridge('Read'),readStamp:async()=>(await bridge('Stamp')).stamp,
   rpc:(session,name,body)=>rpcFor(session)(name,body)
 })
+const privateSiteV2=makeV2Connector({
+  getSession:()=>bridge('Session'),getVerified:()=>verified,read:()=>bridge('Read'),
+  readStamp:async()=>(await bridge('Stamp')).stamp,rpc:(session,name,body)=>rpcFor(session)(name,body)
+})
 const siteBox=document.createElement('details')
 siteBox.id='shiyiPrivateSite'
 siteBox.innerHTML='<summary>ChatGPT 私人插件（预览）</summary>'+
-  '<p>Plus / Pro 等支持私人 Sites 的计划可连接。仅共享你主动勾选的本人记忆；不共享登录密码、同步口令、原文件或整库。不要选择健康、支付、凭证等敏感信息。临时有效期记录与未来日期记录暂不支持分享到私人插件。</p>'+
+  '<p>Plus / Pro 等支持私人 Sites 的计划可连接。新版支持全部当前及未来有效普通记忆、长任务和参考资料，也可以自选范围。不共享登录密码、同步口令、原始文件或私密属性。</p>'+
   '<p id="siteStatus" role="status">打开此项并加载授权。</p>'+
   '<button id="siteLoad" type="button">加载授权记录与连接</button><div id="siteGrants"></div>'+
+  '<div id="siteV2Mode" hidden><label>读取范围<select id="siteScope"><option value="all_self" selected>全部普通记忆（含未来新增）</option><option value="selected">自行选择记录</option></select></label>'+
+  '<label>权限<select id="sitePermission"><option value="writer" selected>读写</option><option value="reader">只读</option></select></label>'+
+  '<label class="agree"><input id="siteIncludeTasks" type="checkbox" checked disabled> 长任务（现在与未来的任务、里程碑、进度及与已授权记忆的关联）</label>'+
+  '<label class="agree"><input id="siteIncludeReferences" type="checkbox" checked disabled> 参考资料（现在与未来的有效知识笔记、全文）</label><p id="siteExtraInfo"></p></div>'+
   '<label>私人站点连接编号<input id="siteInstance" autocomplete="off" maxlength="32" spellcheck="false" placeholder="来自自己的私人站点"></label>'+
   '<label>搜索可分享的记录<input id="siteSearch" autocomplete="off" placeholder="主题或关键词"></label>'+
   '<p id="siteSelected">已选择 0 条</p><div id="siteChoices"></div>'+
   '<button id="sitePreview" type="button">预览所选记忆</button><div id="sitePreviewRows"></div>'+
-  '<label class="agree"><input id="siteConsent" type="checkbox">我确认将预览记录提供给自己的私人 ChatGPT 插件；站点可读取这些选中内容，授权最多30天。同一条记录后续编辑会自动更新共享内容；删除、改成有限期或不再有效会停止共享。可随时在拾忆本页撤销，其余记忆保持独立加密。</label>'+
+  '<label class="agree"><input id="siteConsent" type="checkbox"><span id="siteConsentText">我确认将预览记录提供给自己的私人 ChatGPT 插件；站点可读取这些选中内容，授权最多30天。同一条记录后续编辑会自动更新共享内容；删除、改成有限期或不再有效会停止共享。可随时在拾忆本页撤销，其余记忆保持独立加密。</span></label>'+
   '<button id="siteCreate" type="button" disabled>生成一次性配对码</button>'+
   '<label>配对码（10 分钟有效）<input id="siteCode" autocomplete="off" readonly spellcheck="false" placeholder="在自己的私人站点中粘贴，不要发送给他人"></label>'+
   '<button id="siteCopy" type="button" disabled>复制配对码</button>'
 el('Active').append(siteBox)
 const siteEl=id=>siteBox.querySelector('#site'+id)
-let siteRows=[],siteSelected=new Set(),sitePreviewValue=null,siteBusy=false,siteAccount='',siteAutoMark=null
+const siteFull=()=>siteV2Ready&&siteEl('Scope').value==='all_self';
+const legacyConsent=siteEl('ConsentText').textContent;
+let siteRows=[],siteSelected=new Set(),sitePreviewValue=null,siteExtraPreview=null,sitePreviewEpoch=0,siteBusy=false,siteAccount='',siteAutoMark=null
 const siteInfo=s=>{siteEl('Status').textContent=s}
 function clearSitePreview(){
-  sitePreviewValue=null;siteEl('PreviewRows').replaceChildren()
+  sitePreviewValue=null;siteExtraPreview=null;sitePreviewEpoch++;siteEl('PreviewRows').replaceChildren()
   siteEl('Consent').checked=false;siteEl('Create').disabled=true
   siteEl('Code').value='';siteEl('Copy').disabled=true
 }
 function resetPrivateSite(){
   siteRows=[];siteSelected.clear();clearSitePreview();siteEl('Choices').replaceChildren()
   siteEl('Grants').replaceChildren();siteEl('Instance').value='';siteEl('Search').value=''
+  siteEl('IncludeTasks').checked=true;siteEl('IncludeReferences').checked=true
   siteEl('Selected').textContent='已选择 0 条';siteBox.open=false;siteAccount=''
 }
 function drawSiteChoices(){
+  siteEl('V2Mode').hidden=!siteV2Ready;
+  siteEl('IncludeTasks').disabled=!(siteV2Ready&&siteTaskReady&&active.taskEnabled);
+  siteEl('IncludeReferences').disabled=!(siteV2Ready&&siteReferenceReady&&active.referenceEnabled);
+  siteEl('ExtraInfo').textContent=(siteEl('IncludeTasks').disabled||siteEl('IncludeReferences').disabled)?'灰色选项尚未开启对应同步或服务器接口；可在启用后为原连接补充授权。':'可取消任一资料库；勾选范围会随同步持续更新。';
+  if(siteV2Ready){
+    siteEl('ConsentText').textContent='我同意此私人 GPT 连接使用所选权限。全部范围含现在与以后新增的普通有效记忆，以及上方勾选的长任务和参考资料；写入会随拾忆同步生效，可随时撤销。登录密码、同步密钥与原文件不属于此权限。';
+  }else siteEl('ConsentText').textContent=legacyConsent;
+  if(siteFull()){
+    siteEl('Choices').replaceChildren();
+    siteEl('Selected').textContent='全部 '+siteRows.length+' 条当前普通记忆，未来新增自动纳入';
+    return;
+  }
   const q=siteEl('Search').value.trim().toLocaleLowerCase()
   const matching=siteRows.filter(r=>!q||(r.topic+' '+r.text).toLocaleLowerCase().includes(q))
   const root=siteEl('Choices');root.replaceChildren()
@@ -622,7 +1182,7 @@ function drawSiteChoices(){
     const label=document.createElement('label');label.className='siteChoice'
     const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=siteSelected.has(r.id)
     checkbox.onchange=()=>{
-      if(checkbox.checked&&siteSelected.size>=100){checkbox.checked=false;siteInfo('一次最多选择100条；可缩小范围后重选。');return}
+      if(!siteV2Ready&&checkbox.checked&&siteSelected.size>=100){checkbox.checked=false;siteInfo('一次最多选择100条；可缩小范围后重选。');return}
       if(checkbox.checked)siteSelected.add(r.id);else siteSelected.delete(r.id)
       clearSitePreview();siteEl('Selected').textContent='已选择 '+siteSelected.size+' 条'
     }
@@ -633,16 +1193,84 @@ function drawSiteChoices(){
   if(!matching.length){const p=document.createElement('p');p.textContent='没有匹配的有效本人记录。';root.append(p)}
   siteEl('Selected').textContent='已选择 '+siteSelected.size+' 条'
 }
+async function taskGrantAction(g,enable){
+  if(!siteTaskReady)throw Error('长任务连接暂未启用。');
+  const session=await bridge('Session');
+  if(enable){
+    if(!session.taskEnabled)throw Error('请先开启长任务同步。');
+    // An ordinary-memory pairing does not itself authorize existing or future tasks.
+    if(!window.confirm('允许此 AI 连接读取所有当前及以后新增的长任务、里程碑和进度（'+(g.permission==='writer'?'并可创建和更新':'仅查看')+'）？原始资料、标签和同步密钥不包含在此授权中。'))return;
+    const reply=await rpcFor(session)('shiyi_site_task_v1_authorize',{instance_id:g.instance,expected:g.grant_id,access_permission:g.permission});
+    if(!reply?.ok)throw Error('长任务授权未确认。');
+    await syncTasks();
+    await syncStructuredTaskInbox();
+  }else{
+    const reply=await rpcFor(session)('shiyi_site_task_v1_revoke',{instance_id:g.instance,expected:g.grant_id});
+    if(!reply?.ok)throw Error('长任务授权撤销未确认。');
+  }
+  drawSiteGrants(await listSiteGrants());
+  siteInfo(enable?'长任务已连接。':'长任务已断开，普通记忆连接不受影响。');
+}
+async function referenceGrantAction(g,enable){
+  if(!siteReferenceReady)throw Error('参考资料连接暂未启用。');
+  const session=await bridge('Session');
+  if(enable){
+    if(!session.referenceEnabled)throw Error('请先开启参考资料同步。');
+    const state=await bridge('References'),count=referenceProjectionRows(state.rows).length;
+    if(!window.confirm('允许此 AI 连接读取 '+count+' 份当前有效参考资料及以后新增的有效资料'+(g.permission==='writer'?'，并可创建、修改或按要求删除':'（只读）')+'？不包含私人凭证或原始属性。'))return;
+    const reply=await rpcFor(session)('shiyi_site_reference_v1_authorize',{instance_id:g.instance,expected:g.grant_id,access_permission:g.permission});
+    if(!reply?.ok)throw Error('参考资料授权未确认。');
+    await syncReferences();await syncReferenceInbox();
+  }else{
+    const reply=await rpcFor(session)('shiyi_site_reference_v1_revoke',{instance_id:g.instance,expected:g.grant_id});
+    if(!reply?.ok)throw Error('参考资料授权撤销未确认。');
+  }
+  drawSiteGrants(await listSiteGrants());
+  siteInfo(enable?'参考资料已连接。':'参考资料已断开，其他连接不受影响。');
+}
 function drawSiteGrants(grants){
   const root=siteEl('Grants');root.replaceChildren()
   for(const g of grants){
     const row=document.createElement('div');row.className='siteGrant'
     const info=document.createElement('span')
-    info.textContent='连接 '+g.instance.slice(0,8)+'… · '+g.ids.length+' 条 · '+(g.linked?'已配对':'待配对')
+    info.textContent='连接 '+g.instance.slice(0,8)+' · '+(g.scope==='all_self'?'全部普通记忆':(g.count??g.ids.length)+' 条')+' · '+(g.permission==='writer'?'读写 · ':'')+(g.linked?'已连接':'待配对')
     const button=document.createElement('button');button.type='button';button.textContent='撤销此授权'
-    button.onclick=()=>siteAction(async()=>{await privateSite.revoke(g.instance);drawSiteGrants(await privateSite.list());siteInfo('已撤销此连接，远程插件之后不可读取。')})
-    row.append(info,button);root.append(row)
+    button.onclick=()=>siteAction(async()=>{await (g.scope?privateSiteV2:privateSite).revoke(g.instance);drawSiteGrants(await listSiteGrants());siteInfo('已撤销此连接，远程插件之后不可读取。')})
+    row.append(info,button);
+    if(g.scope&&siteTaskReady){
+      const task=document.createElement('button');task.type='button';
+      task.textContent=g.taskGrant?'关闭长任务权限':'连接长任务';
+      task.dataset.taskGrant=g.grant_id;
+      task.disabled=!active.taskEnabled&&!g.taskGrant;
+      task.onclick=()=>siteAction(async()=>taskGrantAction(g,!g.taskGrant));
+      row.append(task);
+    }
+    if(g.scope&&siteReferenceReady){
+      const reference=document.createElement('button');reference.type='button';
+      reference.textContent=g.referenceGrant?'关闭参考资料权限':'连接参考资料';
+      reference.dataset.referenceGrant=g.grant_id;
+      reference.disabled=!active.referenceEnabled&&!g.referenceGrant;
+      reference.onclick=()=>siteAction(async()=>referenceGrantAction(g,!g.referenceGrant));
+      row.append(reference);
+    }
+    root.append(row)
   }
+}
+async function listSiteGrants(){
+  const old=await privateSite.list();
+  if(!siteV2Ready)return old;
+  const current=await privateSiteV2.list();
+  if(siteTaskReady){
+    const tasks=(await rpcFor(await bridge('Session'))('shiyi_site_task_v1_list',{}))?.grants;
+    if(!Array.isArray(tasks))throw Error('长任务授权列表无效。');
+    for(const g of current)g.taskGrant=tasks.find(t=>t.grant_id===g.grant_id);
+  }
+  if(siteReferenceReady){
+    const refs=(await rpcFor(await bridge('Session'))('shiyi_site_reference_v1_list',{}))?.grants;
+    if(!Array.isArray(refs))throw Error('参考资料授权列表无效。');
+    for(const g of current)g.referenceGrant=refs.find(r=>r.grant_id===g.grant_id);
+  }
+  return [...old,...current];
 }
 async function siteAction(action){
   if(siteBusy||busy){siteInfo('正在同步，请稍候再试。');return}
@@ -657,32 +1285,78 @@ async function siteAction(action){
 }
 siteEl('Load').onclick=()=>siteAction(async()=>{
   const snapshot=await bridge('Read')
-  siteRows=projectionChoices(snapshot.records)
+  siteRows=siteV2Ready?accountProjectionBatches(snapshot.records,{scope:'all_self'}).batches.flat():projectionChoices(snapshot.records)
   const allowed=new Set(siteRows.map(r=>r.id))
   siteSelected=new Set([...siteSelected].filter(id=>allowed.has(id)))
   clearSitePreview();drawSiteChoices()
-  try{drawSiteGrants(await privateSite.list());siteInfo('选择需要共享的记录；现有连接可以随时撤销。')}
+  try{drawSiteGrants(await listSiteGrants());siteInfo(siteV2Ready?'选择权限后预览，现有连接可以随时撤销。':'选择需要共享的记录；现有连接可以随时撤销。')}
   catch{siteInfo('当前服务器尚未安装私人插件接口；记录不会自动上传。')}
 })
+siteEl('Scope').onchange=()=>{clearSitePreview();drawSiteChoices()};
+siteEl('Permission').onchange=clearSitePreview;
+siteEl('IncludeTasks').onchange=siteEl('IncludeReferences').onchange=clearSitePreview;
 siteEl('Search').oninput=drawSiteChoices
 siteEl('Instance').oninput=clearSitePreview
 siteEl('Preview').onclick=()=>siteAction(async()=>{
   clearSitePreview()
-  sitePreviewValue=await privateSite.preview([...siteSelected])
-  for(const r of sitePreviewValue.records){
+  const epoch=sitePreviewEpoch;
+  const preview=siteV2Ready?await privateSiteV2.preview({scope:siteEl('Scope').value,permission:siteEl('Permission').value,ids:[...siteSelected]}):await privateSite.preview([...siteSelected])
+  const session=await bridge('Session'),extra={binding:session.binding,generation:session.generation,instance:siteEl('Instance').value.trim(),task:null,reference:null};
+  if(siteV2Ready&&!siteEl('IncludeTasks').disabled&&siteEl('IncludeTasks').checked){
+    const state=await bridge('Tasks'),records=taskProjectionRows(state.rows);
+    extra.task={stamp:state.stamp,count:records.filter(r=>!r.task_id).length};
+  }
+  if(siteV2Ready&&!siteEl('IncludeReferences').disabled&&siteEl('IncludeReferences').checked){
+    const state=await bridge('References');
+    extra.reference={stamp:state.stamp,count:referenceProjectionRows(state.rows).length};
+  }
+  if(epoch!==sitePreviewEpoch)throw Error('授权选择已改变，请重新预览。');
+  sitePreviewValue=preview;siteExtraPreview=extra;
+  const rows=siteV2Ready?sitePreviewValue.projection.batches.flat():sitePreviewValue.records;
+  if(siteV2Ready){const p=document.createElement('p');p.textContent='本次授权 '+rows.length+' 条当前记录'+(siteFull()?'，以及未来新增的普通记忆。':'。');siteEl('PreviewRows').append(p)}
+  if(extra.task){const p=document.createElement('p');p.textContent='长任务：'+extra.task.count+' 项当前有效任务，含里程碑、进度和未来新增。';siteEl('PreviewRows').append(p)}
+  if(extra.reference){const p=document.createElement('p');p.textContent='参考资料：'+extra.reference.count+' 份当前有效资料，含全文和未来新增。';siteEl('PreviewRows').append(p)}
+  for(const r of rows.slice(0,siteV2Ready?250:100)){
     const p=document.createElement('p');p.textContent=r.topic+' · '+r.occurred_on+'：'+r.text
     siteEl('PreviewRows').append(p)
   }
   siteInfo('请检查预览内容，勾选同意后生成配对码。')
 })
 siteEl('Consent').onchange=()=>{siteEl('Create').disabled=!(sitePreviewValue&&siteEl('Consent').checked)}
+async function verifySiteExtras(extra){
+  const session=await bridge('Session');
+  if(!extra||session.binding!==extra.binding||session.generation!==extra.generation||
+      (extra.task&&(!session.taskEnabled||!siteTaskReady||(await bridge('Tasks')).stamp!==extra.task.stamp))||
+      (extra.reference&&(!session.referenceEnabled||!siteReferenceReady||(await bridge('References')).stamp!==extra.reference.stamp)))
+    throw Error('同步范围或资料已改变，请重新预览。');
+  return session;
+}
 siteEl('Create').onclick=()=>siteAction(async()=>{
   if(!sitePreviewValue||!siteEl('Consent').checked)return
-  const result=await privateSite.create(siteEl('Instance').value.trim(),sitePreviewValue,true)
+  const preview=sitePreviewValue,extra=siteExtraPreview,isV2=siteV2Ready,epoch=sitePreviewEpoch;
+  const instance=siteEl('Instance').value.trim();
+  if(isV2){
+    if(!extra||extra.instance!==instance)throw Error('连接编号已改变，请重新预览。');
+    await verifySiteExtras(extra);
+    if(epoch!==sitePreviewEpoch||!siteEl('Consent').checked)throw Error('授权选择已改变，请重新预览。');
+  }
+  const result=await (isV2?privateSiteV2:privateSite).create(instance,preview,true)
+  siteEl('Consent').checked=false;siteEl('Create').disabled=true;sitePreviewValue=null;siteExtraPreview=null;
+  let extrasFailed=false;
+  if(isV2&&(extra.task||extra.reference)){
+    try{
+      const session=await verifySiteExtras(extra);
+      const receipt=await rpcFor(session)('shiyi_site_v2_authorize_domains',{instance_id:instance,pair_code:result.code.slice(3),include_tasks:!!extra.task,include_references:!!extra.reference});
+      if(!receipt?.ok||!uuidPattern.test(receipt.grant_id))throw Error('附加资料库授权未确认。');
+      if(extra.task)try{await syncTasks();await syncStructuredTaskInbox()}catch{extrasFailed=true}
+      if(extra.reference)try{await syncReferences();await syncReferenceInbox()}catch{extrasFailed=true}
+    }catch{extrasFailed=true}
+  }
+  const current=await bridge('Session');
+  if(isV2&&(current.binding!==extra.binding||current.generation!==extra.generation))throw Error('账户已切换，配对码不再显示。');
   siteEl('Code').value=result.code;siteEl('Copy').disabled=false
-  siteEl('Consent').checked=false;siteEl('Create').disabled=true;sitePreviewValue=null
-  siteInfo('配对码已生成，在自己的私人站点粘贴并连接；不必发送给 AI 聊天。')
-  try{drawSiteGrants(await privateSite.list())}catch{}
+  siteInfo(extrasFailed?'普通记忆配对码已生成；部分附加资料库尚未完成授权或同步，可在连接列表中查看并补充。':'配对码已生成，在自己的私人站点粘贴并连接；不必发送给 AI 聊天。')
+  try{drawSiteGrants(await listSiteGrants())}catch{}
 })
 siteEl('Copy').onclick=async()=>{
   try{await navigator.clipboard.writeText(siteEl('Code').value);siteInfo('已复制一次性配对码。')}
@@ -696,7 +1370,7 @@ async function refreshPrivateSiteAfterSync(){
   if(siteAutoMark?.binding===active.binding&&siteAutoMark.rev===active.rev&&now-siteAutoMark.time<300000)return
   siteAutoMark={binding:active.binding,rev:active.rev,time:now}
   try{
-    const updated=await privateSite.refresh()
+    const updated=await privateSite.refresh()+(siteV2Ready?await privateSiteV2.refresh():0)
     if(updated&&siteBox.open)siteInfo('已更新私人插件授权记录。')
   }catch{
     if(siteBox.open)siteInfo('私人插件暂未更新，普通记忆同步不受影响。')
@@ -704,6 +1378,38 @@ async function refreshPrivateSiteAfterSync(){
 }
 
 
+async function syncRemoteAIWrites(){
+  if(!siteV2Ready||!verified||verified.generation!==active.generation||!active.rev)return;
+  const session=await bridge('Session'),snapshot=await bridge('Read');
+  if(!sameAccount(session,active)||verified.stamp!==snapshot.stamp)return;
+  const data=await rpcFor(session)('shiyi_site_v2_pending',{});
+  if(!Array.isArray(data?.operations)||!data.operations.length)return;
+  const plan=planPendingWrites(snapshot.records,data.operations,session.rev);
+  if(plan.changes.length){
+    const current=await bridge('Session');
+    if(!sameAccount(session,current)||(await bridge('Stamp')).stamp!==snapshot.stamp)throw Error('Account or memory changed');
+    const receipt=await bridge('Commit',{changes:plan.changes,stamp:snapshot.stamp,generation:session.generation});
+    if(!receipt?.ok)throw Error('Memory changed during AI write');
+    verified=undefined;
+    await syncMemories();
+    if(!verified||verified.generation!==active.generation)await syncMemories();
+  }
+  if(!verified||verified.generation!==active.generation||verified.stamp!==(await bridge('Stamp')).stamp)return;
+  await privateSiteV2.refresh();
+  for(const result of plan.outcomes){
+    const op=data.operations.find(o=>o.request_id===result.request_id);
+    // An applied receipt must follow a newer durable ordinary vault and projection.
+    if(result.outcome==='applied'&&active.rev<=op.base_rev)continue;
+    await rpcFor(active)('shiyi_site_v2_ack',{request_id:result.request_id,known:active.rev,outcome:result.outcome});
+  }
+  if(plan.changes.length){await refreshOrdinaryViews();siteAutoMark=null}
+}
+async function refreshOrdinaryViews(){
+  if(!phone)return refresh()
+  await reloadRows()
+  // Ordinary revisions may arrive independently of an unchanged task snapshot.
+  await refreshTasks()
+}
 async function syncMemories(){
   if(!active.key)return
   if(active.expires<Date.now()+90000)
@@ -734,7 +1440,7 @@ async function syncMemories(){
   }
   if(next!==active)await save(next)
   if(!changed)verified={stamp,generation:active.generation}
-  if(changed)await (phone?reloadRows():refresh())
+  if(changed)await refreshOrdinaryViews()
   last=Date.now()
 }
 let checkedTasks
@@ -756,31 +1462,155 @@ async function syncTasks(){
     return ack.ok
   })
   if(stamp!==undefined)checkedTasks={stamp,rev:result.rev,generation:active.generation}
-  if(result.changed){
+  // Android rotates its task stamp even on an upload-only commit.
+  if(result.changed||(phone&&stamp!==state.stamp)){
     if(phone)await refreshTasks()
     else await refresh()
   }
   if(result.copies)el('TaskInfo').dataset.copies=' · 已保留离线副本'
   return result.rev
 }
+async function syncAssociations(){
+  const session=await bridge('Session')
+  if(!sameAccount(session,active)||!session.taskEnabled)throw Error('请重新同步长任务')
+  const state=await bridge('Tasklinks'),ordinary=await bridge('Read')
+  state.deletedMemories=ordinary.records.filter(r=>r.deleted&&!r.restoring).map(r=>r.id)
+  const verify=async()=>{
+    const current=await bridge('Session')
+    return sameAccount(session,current)&&current.taskEnabled&&ordinary.stamp===(await bridge('Stamp')).stamp&&
+      state.stamp===(await bridge(phone?'Taskstamp':'Stamp')).stamp
+  }
+  const result=await exchangeAssociations(session,state,rpcFor(session),async data=>{
+    const ack=await bridge('Tasklinkcommit',{...data,stamp:state.stamp,ordinaryStamp:ordinary.stamp,generation:session.generation})
+    return ack.ok
+  },verify)
+  if(result.changed){
+    if(phone)await refreshTasks()
+    else await refresh()
+  }
+  return result.publish?result.rev:0
+}
+async function syncStructuredTaskInbox(){
+  if(!siteTaskReady||!active.taskEnabled)return {rev:checkedTasks?.rev,changed:false};
+  const session=await bridge('Session'),state=await bridge('Tasks');
+  let stamp=state.stamp;
+  const verify=async()=>{
+    const current=await bridge('Session');
+    return sameAccount(session,current)&&current.taskEnabled&&(await bridge(phone?'Taskstamp':'Stamp')).stamp===stamp;
+  };
+  const result=await exchangeTaskInbox(session,state,rpcFor(session),async data=>{
+    const ack=await bridge('Taskcommit',{...data,stamp,generation:session.generation});
+    if(!ack?.ok)return false;
+    stamp=ack.stamp;
+    checkedTasks={stamp,rev:data.rev,generation:session.generation};
+    verified=undefined;
+    return true;
+  },verify);
+  if(result.changed){
+    if(phone)await refreshTasks();
+    else await refresh();
+  }
+  return result;
+}
+let checkedReferences;
+async function syncReferences(){
+  const session=await bridge('Session'),rpc=rpcFor(session);
+  if(checkedReferences?.generation===session.generation){
+    const stamp=(await bridge('Referencestamp')).stamp;
+    if(stamp===checkedReferences.stamp){
+      const remote=await rpc('shiyi_reference_read',{known:checkedReferences.rev});
+      if(remote.rev===checkedReferences.rev)return checkedReferences.rev;
+    }
+  }
+  checkedReferences=undefined;
+  const state=await bridge('References');let stamp=state.stamp;
+  const result=await exchangeReferences(session,state,rpc,async data=>{
+    const ack=await bridge('Referencecommit',{...data,stamp:state.stamp,generation:session.generation});
+    if(!ack?.ok)return false;stamp=ack.stamp;return true;
+  });
+  checkedReferences={stamp,rev:result.rev,generation:session.generation};
+  if(result.changed){
+    verified=undefined;
+    if(typeof window.refreshReferenceLibrary==='function')await window.refreshReferenceLibrary();
+  }
+  if(result.copies)el('ReferenceInfo').dataset.copies=' · 已保留离线副本';
+  return result.rev;
+}
+async function syncReferenceInbox(){
+  if(!siteReferenceReady||!active.referenceEnabled)return {rev:checkedReferences?.rev,changed:false};
+  const session=await bridge('Session'),state=await bridge('References');let stamp=state.stamp;
+  const verify=async()=>{
+    const current=await bridge('Session');
+    return sameAccount(session,current)&&current.referenceEnabled&&(await bridge('Referencestamp')).stamp===stamp;
+  };
+  const result=await exchangeReferenceInbox(session,state,rpcFor(session),async data=>{
+    const ack=await bridge('Referencecommit',{...data,stamp,generation:session.generation});
+    if(!ack?.ok)return false;
+    stamp=ack.stamp;checkedReferences={stamp,rev:data.rev,generation:session.generation};verified=undefined;
+    return true;
+  },verify);
+  if(result.changed&&typeof window.refreshReferenceLibrary==='function')await window.refreshReferenceLibrary();
+  return result;
+}
 async function sync(){
   if(!active.key)return
+  const warnings=[];
+  let associationRev
+  if(active.referenceEnabled)el('ReferenceInfo').textContent='参考资料待同步 · 正在连接';
   if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 正在连接'
   try{await syncMemories()}catch(error){
     if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 请检查账号和普通记忆同步状态'
     throw error
   }
+  try{await syncRemoteAIWrites()}catch(e){if(siteBox.open)siteInfo('AI 写入待同步，普通记忆未受影响。')}
   if(active.taskEnabled){
     try{
-      const rev=await syncTasks()
+      let rev=await syncTasks()
+      if(siteTaskReady){
+        try{rev=(await syncStructuredTaskInbox()).rev??rev}catch{if(siteBox.open)siteInfo('AI 长任务写入待同步；已保存的长任务不会丢失。')}
+      }
       el('TaskInfo').textContent='长任务已同步 · 版本 '+rev+(el('TaskInfo').dataset.copies||'')
+      try{associationRev=await syncAssociations()}catch{
+        el('TaskInfo').textContent+=' · 关联待同步'
+        warnings.push('长任务关联待同步')
+      }
     }catch(error){
       el('TaskInfo').textContent='长任务待同步 · '+(error instanceof TypeError?'连接失败':error.message)
-      throw Error('普通记忆已同步。'+el('TaskInfo').textContent)
+      warnings.push(el('TaskInfo').textContent)
     }
   }
-  status('已同步 · '+new Date().toLocaleTimeString()+' · 打开时自动更新')
+  if(active.referenceEnabled){
+    try{
+      let rev=await syncReferences();
+      if(siteReferenceReady){
+        try{rev=(await syncReferenceInbox()).rev??rev}catch{if(siteBox.open)siteInfo('AI 参考资料写入待同步；已经保存的资料未丢失。')}
+      }
+      el('ReferenceInfo').textContent='参考资料已同步 · 版本 '+rev+(el('ReferenceInfo').dataset.copies||'');
+    }catch(error){
+      el('ReferenceInfo').textContent='参考资料待同步 · '+(error instanceof TypeError?'连接失败':error.message);
+      warnings.push(el('ReferenceInfo').textContent);
+    }
+  }
+  status(warnings.length?'普通记忆已同步。'+warnings.join('；'):'已同步 · '+new Date().toLocaleTimeString(),warnings.length>0)
+  if(associationRev&&siteTaskReady&&siteV2Ready){
+    try{
+      // A successful task/association commit can advance the desktop vault stamp.
+      // Recheck the ordinary domain before projecting the intersection.
+      if(!verified||verified.stamp!==(await bridge('Stamp')).stamp)await syncMemories()
+    }catch{verified=undefined}
+  }
   await refreshPrivateSiteAfterSync()
+  if(associationRev&&siteTaskReady&&siteV2Ready&&verified?.generation===active.generation){
+    try{
+      const session=await bridge('Session'),ordinary=await bridge('Read')
+      const tasks=await bridge('Tasks'),links=await bridge('Tasklinks')
+      const verify=async()=>sameAccount(session,active)&&sameAccount(session,await bridge('Session'))&&
+        session.taskEnabled&&links.rev===associationRev&&links.stamp===tasks.stamp&&
+        tasks.stamp===(await bridge(phone?'Taskstamp':'Stamp')).stamp&&
+        verified?.generation===session.generation&&verified.stamp===ordinary.stamp&&ordinary.stamp===(await bridge('Stamp')).stamp
+      if(await verify())await publishAssociations(session,ordinary,tasks,links,rpcFor(session),verify)
+    }catch{if(siteBox.open)siteInfo('私人插件的长任务关联待同步。')}
+  }
 }
 async function forgotPassword(){
   const project=el('Project').value.trim(),email=el('Email').value.trim()
@@ -848,10 +1678,11 @@ async function login(register){
 }
 async function logout(){
   clearRecovery()
-  const {project,binding,email,rev,base,conflicts}=active
+  const {project,binding,email,rev,base,conflicts,taskEnabled,referenceEnabled}=active
   const old=active
-  await save({project,binding,email,rev,base,conflicts})
-  siteProjectionReady=false;siteAutoMark=null
+  await save({project,binding,email,rev,base,conflicts,taskEnabled,referenceEnabled})
+  checkedReferences=undefined;checkedTasks=undefined
+  siteProjectionReady=false;siteV2Ready=false;siteTaskReady=false;siteReferenceReady=false;siteAutoMark=null
   status('已退出，记忆仍保存在本机。')
   try{await request(old,'auth/v1/logout?scope=local',{},true)}
   catch{status('本机已退出，云端会话未能撤销。')}
@@ -859,7 +1690,7 @@ async function logout(){
 async function perform(fn){
   if(busy)return
   busy=true
-  el('Tasks').disabled=true
+  el('Tasks').disabled=el('References').disabled=true
   panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=true)
   try{
     const work=async()=>{
@@ -874,9 +1705,9 @@ async function perform(fn){
     const offline=e instanceof TypeError||e.name==='AbortError'
     status(offline?(active.key?'连接失败，本机数据保留。联网后将自动重试。':'连接失败，请检查网络和项目连接码。'):e.message,!!active.key)
   }finally{
-    busy=false;el('Tasks').disabled=false;render()
+    busy=false;el('Tasks').disabled=el('References').disabled=false;render()
     panel.querySelectorAll('.syncButtons button').forEach(b=>b.disabled=false)
-    if(wakePending){wakePending=false;queueMicrotask(wake)}
+    if(wakePending){const background=wakePending==='background';wakePending=false;queueMicrotask(()=>wake(background))}
   }
 }
 entry.onclick=()=>{render();panel.showModal()}
@@ -904,19 +1735,32 @@ el('Tasks').onchange=()=>{
     await sync()
   })
 }
+el('References').onchange=()=>{
+  const on=el('References').checked;
+  perform(async()=>{
+    if(!active.key)return;
+    await save({...active,referenceEnabled:on});
+    checkedReferences=undefined;el('ReferenceInfo').dataset.copies='';
+    await sync();
+  })
+};
 el('Compress').onchange=()=>perform(async()=>{
   if(!active.key||active.compressed)return
   await save({...active,allowCompression:el('Compress').checked})
   await sync()
 })
 el('Exit').onclick=()=>perform(logout)
-function wake(){
-  if(document.hidden||!active.key)return
-  if(busy){wakePending=true;return}
+function wake(background=false){
+  // Windows embedded window explicitly stays alive while in the notification area.
+  // Ordinary browser/Android hidden events must still not initiate sync.
+  const hiddenAllowed=background===true&&!phone
+  if((document.hidden&&!hiddenAllowed)||!active.key)return
+  if(busy){wakePending=hiddenAllowed?'background':wakePending||true;return}
   perform(sync)
 }
 addEventListener('focus',wake)
 addEventListener('shiyi-resume',wake)
+addEventListener('shiyi-background-pulse',()=>{if(!phone)wake(true)})
 addEventListener('online',wake)
 addEventListener('offline',()=>{if(active.key)status('暂时离线，联网后将自动同步。',true)})
 document.addEventListener('visibilitychange',wake)

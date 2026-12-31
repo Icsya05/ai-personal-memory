@@ -24,6 +24,15 @@ public class SyncProbe {
                 return taskFile==null?saved:Files.exists(taskFile)?Files.readAllBytes(taskFile):null;
             }
         });
+        engine.tasks=tasks;
+        Path refFile=taskFile==null?null:taskFile.resolveSibling("references-fixture.json");
+        ReferenceStore references=new ReferenceStore(new ReferenceStore.Disk(){
+            byte[] saved;
+            public byte[] load()throws IOException{return refFile==null?saved:Files.exists(refFile)?Files.readAllBytes(refFile):null;}
+            public void save(byte[] data)throws IOException{if(refFile==null)saved=data;else Files.write(refFile,data);}
+        });
+        engine.references=references;
+
         byte[] archive=null;
         char[] password="only-fake-records".toCharArray();
         String line;
@@ -44,6 +53,8 @@ public class SyncProbe {
                     }else if(op.equals("restoreTasks")){
                         tasks.restore(tasks.preview(archive,password));
                         out.println("{}");
+                    }else if(op.equals("cloudTasklinkcommit")){
+                        out.println(engine.commitAssociations(req.getJSONObject("args")));
                     }else if(op.startsWith("cloudTask")||op.equals("taskSave")||op.equals("taskRemove")){
                         out.println(tasks.run(op,req.getJSONObject("args")));
                     }else out.println(engine.run(op,req.getJSONObject("args")));

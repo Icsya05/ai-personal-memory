@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
-<link rel="stylesheet" href="mobile.css"><script src="mobile.js" defer></script><script src="tasks.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><script src="update.js" defer></script><title>拾忆</title></head><body>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="mobile.css"><script defer src="memory-rules.js"></script><script src="mobile.js" defer></script><script src="tasks.js" defer></script><link rel="stylesheet" href="cloud.css"><script src="cloud.js" defer></script><script src="update.js" defer></script><title>拾忆</title><link rel="stylesheet" href="reference-ui.css"><script defer src="reference-ui.js"></script></head><body>
 <header><span class="logo">◈</span><strong>拾忆</strong><small id="status">保存在手机</small></header>
 <main id="library">
 <div class="sky"><div class="sun"></div><i></i><i></i><i></i>
@@ -25,15 +25,18 @@
 <label>导出时重复密码<input id="vaultRepeat" type="password" autocomplete="off" maxlength="256"></label>
 <div class="line"><button id="exportVault" class="primary">导出加密副本</button><button id="importVault">从文件恢复</button></div>
 <div class="line"><button id="exportTasks">导出长任务</button><button id="importTasks">恢复长任务</button></div>
+<div class="line"><button id="exportReferences">导出参考资料</button><button id="importReferences">恢复参考资料</button></div>
 <p>普通记忆自动保留上一次修改前的版本，卸载或清除数据会丢失。恢复前请先停止本机 MCP。</p>
 <button id="previousVault">查看上一个版本</button></article>
 <article><h3>dsh-Go · 本机 MCP</h3><p>在 dsh-Go 本地引擎添加 Streamable HTTP 服务器。手机库仅分享逐条勾选的内容。电脑库会分享本次配对授权的所有本人记忆。切换库前先停止连接。</p>
-<select id="scope"><option value="local">手机库 · 已勾选的记忆</option><option value="pc">电脑库 · 本次配对范围</option></select>
-<label><input type="checkbox" id="write"> 允许 dsh-Go 新增记忆</label>
+<select id="scope"><option value="local_all" selected>手机库 · 全部有效个人记忆</option><option value="local">手机库 · 已勾选的记忆</option><option value="pc">电脑库 · 本次配对范围</option></select>
+<label><input type="checkbox" id="write" checked> 允许 AI 写入</label>
+<label><input type="checkbox" id="taskAccess" checked> 同时连接手机长任务（当前及新增任务、里程碑和进度）</label><label><input type="checkbox" id="referenceAccess" checked> 同时连接手机参考资料（当前及新增有效资料）</label><p>勾选后 AI 可读长任务；同时允许写入时可创建和更新。原始资料及私人标签不在本次授权范围。</p>
 <button id="start" class="primary">启动本机服务</button>
 <div id="server" hidden><p>服务器地址</p><code id="url"></code><button id="copyUrl">复制地址</button><p>请求头名称填 Authorization，值用下方按钮复制，包含 Bearer 前缀。请勿发送给别人。</p><button id="copyToken">复制请求头的值</button>
 <button id="stop">停止并撤销</button></div>
 <p>请保持拾忆在后台运行。系统结束进程或重新启动后，需要更新地址和令牌。</p></article>
+<article id="memoryRules"></article>
 <article><h3>ChatGPT 与模型 API</h3><p>打开一条记忆，点「交给 AI」。你可以分享给 ChatGPT，或用自己的 API 密钥发给 GPT 或 DeepSeek。每次只发送你预览的这一条和问题。密钥不写入记忆库。</p></article>
 <article><h3>关于拾忆 · 0.7.0 预览版 4</h3><p>手机记录保存在应用私有目录，卸载会清除它们。扫码使用 ZXing 3.5.3，© ZXing Authors，Apache License 2.0。</p><details><summary>开源许可</summary><pre id="license">
                                  Apache License
@@ -238,7 +241,7 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 </pre></details></article></main>
-<nav><button data-tab="local" class="active">手机记忆</button><button data-tab="tasks">长任务</button><button data-tab="pc">电脑记忆</button><button data-tab="settings">连接</button></nav>
+<nav><button data-tab="local" class="active">手机记忆</button><button data-tab="tasks">长任务</button><button data-tab="pc">电脑记忆</button><button data-tab="settings">连接</button><button id="referenceOpen">资料</button></nav>
 <dialog id="edit"><div class="line"><h2 id="editTitle"></h2><button class="close">关闭</button></div>
 <label>主题<input id="topic" maxlength="150"></label>
 <label>内容<textarea id="text" rows="6" maxlength="8000"></textarea></label>

@@ -68,7 +68,10 @@ def main():
             shutil.copyfile(ROOT / "tools" / name,tools / name)
         web = work / "personal_memory/web"
         web.mkdir(parents=True)
-        for name in ("cloud.js", "cloud.css", "methods.json", "transfer.json", "update.js", "update-config.json"):
+        guide = work / "docs/guide"
+        guide.mkdir(parents=True)
+        shutil.copyfile(ROOT / "docs/guide/shiyi-memory-rules.txt", guide / "shiyi-memory-rules.txt")
+        for name in ("reference-ui.js","reference-ui.css","memory-rules.js","cloud.js", "cloud.css", "methods.json", "transfer.json", "update.js", "update-config.json"):
             shutil.copyfile(ROOT / "personal_memory/web" / name, web / name)
         env = {**os.environ, "SHIYI_STORE_PASSWORD": secrets.token_urlsafe(24)}
         env.pop("SHIYI_DEFAULT_PROJECT_FILE", None)

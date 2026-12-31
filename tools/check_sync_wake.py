@@ -1,5 +1,8 @@
 """Foreground wake checks with the shared panel and a synthetic RPC service."""
 import base64
+import os
+from contextlib import nullcontext
+from unittest.mock import patch
 import threading
 import tempfile
 from pathlib import Path
@@ -143,6 +146,13 @@ def run(browser, directory, phone):
         page.evaluate("(name)=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});dispatchEvent(new Event(name))}",resume)
         page.wait_for_timeout(300)
         assert len(calls)==before, "hidden page sent a sync request"
+        want=calls.count("shiyi_read")+1
+        page.evaluate("dispatchEvent(new Event('shiyi-background-pulse'))")
+        if phone:
+            page.wait_for_timeout(300)
+            assert len(calls)==before, "Android hidden page must ignore desktop heartbeat"
+        else:
+            wait_repeat("shiyi_read",want,"desktop tray heartbeat did not sync")
         expect(page.locator("#syncNow")).to_be_enabled()
         want=calls.count("shiyi_read")+1
         page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
@@ -173,9 +183,14 @@ def run(browser, directory, phone):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="shiyi-auto-") as tmp, sync_playwright() as pw:
-        browser=pw.chromium.launch(channel="msedge",headless=True)
+        binary=os.getenv("SHIYI_TEST_CHROMIUM")
+        browser=pw.chromium.launch(executable_path=binary,headless=True,args=["--no-sandbox","--disable-dev-shm-usage","--disable-gpu"]) if binary else pw.chromium.launch(channel="msedge",headless=True)
         try:
-            run(browser,Path(tmp),False)
-            run(browser,Path(tmp),True)
+            # The cloud harness uses only ephemeral synthetic credentials. Do not
+            # replace DPAPI in application code or in actual Windows acceptance.
+            fixture=patch("personal_memory.backup.protect",side_effect=lambda data,decrypt=False:data) if sys.platform!="win32" and binary else nullcontext()
+            with fixture:
+                run(browser,Path(tmp),False)
+                run(browser,Path(tmp),True)
         finally:
             browser.close()

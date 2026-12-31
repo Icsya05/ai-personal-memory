@@ -70,7 +70,7 @@ history.replaceState(null,'','/');
 function toast(msg){
   clearTimeout(toastTimer);
   const box=$('#toast');
-  (document.querySelector('dialog[open]')||document.body).append(box);
+  (document.querySelector('dialog[open]:not(#updateNotice)')||document.body).append(box);
   box.textContent=msg; box.hidden=false;
   toastTimer=setTimeout(()=>box.hidden=true,3500);
 }
@@ -83,7 +83,7 @@ async function api(path,method='GET',body){
     if (result.error.includes('fact labels')) throw Error('事实标签可使用小写英文、数字和点、横线或下划线分隔。');
     throw Error(result.error);
   }
-  if(method!=='GET'&&!path.startsWith('/cloud/')&&!path.startsWith('/update/')&&!['/projects/view','/projects/read','/projects/extract','/projects/labels','/projects/handoff'].includes(path))dispatchEvent(new Event('shiyi-write'));
+  if(method!=='GET'&&!path.startsWith('/cloud/')&&!path.startsWith('/update/')&&!['/projects/view','/projects/read','/projects/extract','/projects/labels','/projects/handoff','/projects/milestone-page','/projects/local-materials/list'].includes(path))dispatchEvent(new Event('shiyi-write'));
   return result;
 }
 function report(err){toast(err instanceof TypeError?'连接中断，请重新打开记忆库。':err.message)}
@@ -129,31 +129,120 @@ function earlierProfileRecord(record){
   return latest&&latest.occurred_on!==previous?.occurred_on?latest:null;
 }
 
+function openSummaryPreview(title,lines,optional=[]){
+  const dialog=node('dialog','','fdShare taskDialog');
+  const text=node('textarea');text.readOnly=true;text.rows=7;text.setAttribute('aria-label','待分享文字');
+  const status=node('p','');status.setAttribute('role','status');
+  const options=node('div','','fdShareOptions');
+  const checks=optional.map(([label,value])=>{
+    const checkbox=node('input');checkbox.type='checkbox';
+    const field=node('label');field.append(checkbox,label);options.append(field);
+    return [checkbox,value];
+  });
+  const update=()=>{
+    text.value=[...lines,...checks.filter(([box])=>box.checked).map(([,value])=>value)].join('\n');
+    status.textContent='';
+  };
+  for(const [checkbox] of checks)checkbox.onchange=update;
+  update();
+  const close=node('button','关闭');close.onclick=()=>dialog.close();
+  const copy=node('button','复制摘要','primary');
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(text.value);status.textContent='已复制摘要。';}
+    catch{status.textContent='无法访问剪贴板，可选中文字手动复制。';}
+  };
+  const titleNode=node('h2',title);titleNode.id='fd-share-title';dialog.setAttribute('aria-labelledby',titleNode.id);
+  dialog.append(titleNode,node('p','请核对即将复制的内容。只包含下方预览中的字段。'),
+    options,text,status,node('div','','fdActions'));
+  dialog.lastChild.append(close,copy);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);dialog.showModal();
+}
+
+// The overview is an explicitly designated background record, not an inferred score.
+function isPersonalOverview(r){
+  return r.kind==='background'&&(r.fact_key==='profile.global.overview'||
+    r.topic==='个人概览｜新对话入口');
+}
+
+const portraitLabel=kind=>kind==='skill'?'能力观察':kinds[kind];
+let portraitKind='',portraitPage=0;
 function portrait(rows){
   const box=$('#portrait');
   box.replaceChildren();
-  box.hidden=true;
-  if(view!=='profile'||related)return;
-  const current=rows.filter(r=>r.subject==='self'&&!state(r)&&r.occurred_on<=today()&&profileFields.includes(r.kind));
-  if(!current.length)return;
-  box.hidden=false;
-  const header=node('div','','profileHead');
-  const history=node('button','查看历史');
-  history.onclick=()=>go('history');
-  header.append(node('b','当前画像'),node('span','每项显示最近一条有效记录，点击可核对原文'),history);
-  box.append(header);
-  const grid=node('div','','profileGrid');
-  for(const kind of profileFields){
-    const r=current.filter(r=>r.kind===kind).sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on))[0];
-    if(!r)continue;
-    const card=node('button','','profileItem');
-    card.append(node('span',kinds[kind]+' · '+r.topic,'tag '+kind),node('b',r.text),
-      node('small',r.valid_until?'有效至 '+r.valid_until+'（含当天）':'记录于 '+r.occurred_on));
-    card.onclick=()=>edit(r);
-    grid.append(card);
+  box.hidden=view!=='profile'||Boolean(related);
+  if(box.hidden)return;
+  const current=rows.filter(r=>r.subject==='self'&&!r.deleted&&!r.restoring&&!state(r)&&r.occurred_on<=today()&&profileFields.includes(r.kind))
+    .sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on)||b.updated_at.localeCompare(a.updated_at)||a.id.localeCompare(b.id));
+  const byKind=new Map();
+  for(const r of current){
+    if(!byKind.has(r.kind))byKind.set(r.kind,[]);
+    byKind.get(r.kind).push(r);
   }
-  box.append(grid);
+  const filters=node('div','','fdFilters');
+  filters.setAttribute('role','group');filters.setAttribute('aria-label','画像分类');
+  const cards=node('div','','fdProfileRecords');
+  const history=node('button','查看历史');history.onclick=()=>go('history');
+  const share=node('button','分享画像摘要');
+  const sourced=current.filter(fromNotion).length;
+  share.onclick=()=>openSummaryPreview('分享画像摘要',['画像记录摘要','有效本人记录 '+current.length+' 条'],
+    byKind.size?[['附上类别统计',profileFields.filter(k=>byKind.has(k)).map(k=>portraitLabel(k)+' '+byKind.get(k).length+' 条').join(' · ')]]:[]);
+  const hero=node('div','','fdHero fdProfileHero');
+  const metrics=node('div','','fdMetrics');
+  metrics.append(node('strong',String(current.length),'fdNumber'),node('span','条当前有效本人记录'));
+  const actions=node('div','','fdActions');actions.append(history,share);
+  const heading=node('div');
+  heading.append(node('h2','当前画像'),metrics,node('p',sourced?'其中 '+sourced+' 条有 Notion 导入出处':'点击记录可查看时间和保存来源'));
+  hero.append(heading,actions);
+  function paint(){
+    if(portraitKind&&!byKind.has(portraitKind))portraitKind='';
+    const visible=portraitKind?byKind.get(portraitKind):current, size=6;
+    portraitPage=Math.min(portraitPage,Math.max(0,Math.ceil(visible.length/size)-1));
+    filters.replaceChildren();
+    for(const [kind,label,count] of [
+      ['', '全部',current.length],...profileFields.filter(k=>byKind.has(k)).map(k=>[k,portraitLabel(k),byKind.get(k).length])
+    ]){
+      const button=node('button',label+' '+count);
+      button.setAttribute('aria-pressed',String(kind===portraitKind));
+      button.onclick=()=>{portraitKind=kind;portraitPage=0;paint();filters.querySelector('[aria-pressed="true"]')?.focus();};
+      filters.append(button);
+    }
+    cards.replaceChildren();
+    if(!visible.length)cards.append(node('p','当前筛选下没有有效的本人记录。','fdEmpty'));
+    for(const r of visible.slice(portraitPage*size,(portraitPage+1)*size)){
+      const card=node('button','','fdRecord');
+      const origin=fromNotion(r)?'Notion 导入':r.app==='owner'?'我记录的':source(r)||'来源未记录';
+      card.append(node('span',portraitLabel(r.kind)+' · '+r.topic,'fdRecordLabel'),
+        node('strong',r.text),node('small',r.occurred_on+' · '+origin+(r.valid_until?' · 有效至 '+r.valid_until:'')));
+      card.onclick=()=>edit(r);
+      cards.append(card);
+    }
+    if(visible.length>size){
+      const page=node('div','','fdPager');
+      const previous=node('button','上一页'),next=node('button','下一页');
+      previous.disabled=portraitPage===0;next.disabled=(portraitPage+1)*size>=visible.length;
+      previous.onclick=()=>{portraitPage--;paint();cards.firstElementChild?.focus()};
+      next.onclick=()=>{portraitPage++;paint();cards.firstElementChild?.focus()};
+      page.append(previous,node('small','第 '+(portraitPage+1)+' / '+Math.ceil(visible.length/size)+' 页'),next);
+      cards.append(page);
+    }
+  }
+  // Keep the entry used by AI visible without mixing it into evidence or sharing it by default.
+  const overview=current.find(isPersonalOverview);
+  box.append(hero);
+  if(overview){
+    const panel=node('section','','fdOverview');
+    const label=node('small','个人概览 · 初步印象');
+    const title=node('h3','个人概览');
+    const body=node('p',overview.text,'fdOverviewText');
+    const open=node('button','查看或编辑概览');
+    open.onclick=()=>edit(overview);
+    panel.append(label,title,body,node('small',overview.occurred_on+' · '+(source(overview)||'来源未记录')+' · 可随记录更新'),open);
+    box.append(panel);
+  }
+  box.append(filters,cards);paint();
 }
+
 function render(){
   const connecting=view==='connect',tasks=view==='projects';
   $('#taskNav').classList.toggle('active',tasks);
@@ -291,6 +380,17 @@ function edit(m){
   baseline.querySelector('p').textContent=earlier?.text||'';
   baseline.querySelector('small').textContent=earlier?'记录于 '+earlier.occurred_on+' · 记录者 '+source(earlier)+
     ' · AI 可见范围由授权决定。':'';
+  $('#taskBacklinks')?.remove();
+  const linkedTasks=(data.task_links?.[m?.id]||[]).map(id=>data.projects.find(t=>t.id===id)).filter(Boolean);
+  if(linkedTasks.length){
+    const links=node('div','','taskLine');
+    links.id='taskBacklinks';
+    links.append(node('small','所属长任务'));
+    for(const task of linkedTasks)links.append(tButton(task.title,()=>{
+      if(discard()){editor.close();chooseTask(task.id)}
+    }));
+    $('#source').after(links);
+  }
   $('#editTitle').textContent=m?'编辑记忆':'新建记忆';
   $('#save').textContent=m?'保存修改':'保存记忆';
   share(); editor.showModal();
@@ -348,7 +448,17 @@ function connections(){
         await api('/connections/'+g.id,'DELETE'); await refresh(); toast('已撤销连接');
       });
     };
-    row.append(icon('plug',22),detail,node('div','','spacer'),del); box.append(row);
+    const refs=node('button',g.reference_access?'关闭参考资料':'连接参考资料');
+    refs.onclick=()=>{
+      if(!g.reference_access&&!confirm('允许 '+g.name+' 读取当前及未来有效参考资料'+(g.role==='writer'?'并写入':'')+'？不包含凭证与私人原始属性。'))return;
+      submit(refs,async()=>{await api('/connections/'+g.id+'/references','POST',{enabled:!g.reference_access});await refresh();toast('参考资料权限已更新')});
+    };
+    const tasks=node('button',g.task_access?'关闭全部长任务':'连接全部长任务');
+    tasks.onclick=()=>{
+      if(!g.task_access&&!confirm('允许 '+g.name+' 读取当前及未来全部长任务'+(g.role==='writer'?'并写入':'')+'？'))return;
+      submit(tasks,async()=>{await api('/connections/'+g.id+'/tasks','POST',{enabled:!g.task_access});await refresh();toast('长任务权限已更新')});
+    };
+    row.append(icon('plug',22),detail,node('div','','spacer'),tasks,refs,del); box.append(row);
   }
 }
 function hint(){
@@ -370,7 +480,10 @@ $('#grantForm').onsubmit=e=>{
   submit(e.submitter,async()=>{
     grantError.hidden=true;
     try{
-      config=await api('/connections','POST',Object.fromEntries(new FormData(e.target)));
+      const fields=Object.fromEntries(new FormData(e.target));
+      fields.reference_access=e.target.elements.reference_access.checked;
+      fields.task_access=e.target.elements.task_access.checked;
+      config=await api('/connections','POST',fields);
     }catch(error){
       if(error instanceof TypeError)throw error;
       grantError.textContent=error.message;
@@ -381,6 +494,17 @@ $('#grantForm').onsubmit=e=>{
   });
 };
 $('#secret').onclose=()=>{config=null;$('#config').value=''};
+mountMemoryRules($('#memoryRules'), async text=>{
+  try{
+    await navigator.clipboard.writeText(text);
+    toast('已复制通用规则');
+  }catch{
+    const preview=$('#memoryRules textarea');
+    preview.hidden=false;
+    preview.select();
+    toast('请按 Ctrl+C 复制规则');
+  }
+},toast);
 $('#copy').onclick=async()=>{
   try{await navigator.clipboard.writeText($('#config').value);toast('配置已复制')}
   catch{$('#config').select();toast('请按 Ctrl+C 复制')}
@@ -396,15 +520,15 @@ $('#refresh').onclick=()=>refresh().then(()=>toast('已刷新')).catch(report);
 $('#connect').onclick=()=>go('connect');
 $('#new').onclick=()=>edit(null);
 document.onkeydown=e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]')){
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]:not(#updateNotice)')){
     e.preventDefault(); if(view==='connect'||view==='projects')go('all'); query.focus();
   }
 };
-window.onfocus=()=>{if(!document.querySelector('dialog[open]'))refresh().catch(report)};
+window.onfocus=()=>{if(!document.querySelector('dialog[open]:not(#updateNotice)'))refresh().catch(report)};
 async function watch(){
   try{
     const ping=await api('/ping');
-    if(!document.hidden&&!document.querySelector('dialog[open]')&&ping.revision!==data.revision)
+    if(!document.hidden&&!document.querySelector('dialog[open]:not(#updateNotice)')&&ping.revision!==data.revision)
       await refresh();
   }catch(e){report(e)}
   finally{setTimeout(watch,document.hidden?30000:4000)}

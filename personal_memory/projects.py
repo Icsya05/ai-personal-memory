@@ -8,7 +8,7 @@ from itertools import zip_longest
 from datetime import date
 from uuid import uuid4
 
-from . import index, practice, task_labels, teaching, prerequisites as foundations
+from . import index, local_materials, practice, task_labels, teaching, prerequisites as foundations
 from .store import Problem, string, choice, day, now
 
 EXTRA_FIELDS = ("milestone_state","due_on","edition","valid_until")
@@ -63,6 +63,7 @@ def initialize(db):
     if not any(r["name"]=="target_on" for r in db.execute("PRAGMA table_info(projects)")):
         db.execute("ALTER TABLE projects ADD COLUMN target_on TEXT NOT NULL DEFAULT ''")
     practice.initialize(db)
+    local_materials.initialize(db)
     db.execute("""CREATE INDEX IF NOT EXISTS project_dates
                   ON project_entries(task_id,kind,occurred_on DESC,updated_at DESC)""")
     db.execute("""CREATE TABLE IF NOT EXISTS project_access(
@@ -75,8 +76,13 @@ def initialize(db):
         WHEN NEW.deleted=1 OR NEW.subject!='self' BEGIN
           DELETE FROM project_entries WHERE ref_id=NEW.id;
         END""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS move_project_link AFTER UPDATE OF id ON memories
-        WHEN OLD.id!=NEW.id BEGIN UPDATE project_entries SET ref_id=NEW.id WHERE ref_id=OLD.id; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS unlink_pending_project AFTER INSERT ON memories
+        WHEN NEW.deleted=1 OR NEW.subject!='self' BEGIN
+          DELETE FROM project_entries WHERE ref_id=NEW.id;
+        END""")
+    # Recovery copies are different memories. Do not retarget a historical
+    # association to a new ID after a cloud deletion.
+    db.execute("DROP TRIGGER IF EXISTS move_project_link")
     db.execute("""CREATE TRIGGER IF NOT EXISTS revoke_project AFTER UPDATE OF active ON workspace_grants
         WHEN NEW.active=0 BEGIN
           DELETE FROM project_runs WHERE app=NEW.id;
@@ -134,6 +140,8 @@ def content(data):
         raise Problem(413,"单份资料最多 1000 页，请分章导入")
     if kind=="material" and data.get("source"):
         out["source"]=string(data,"source",1000)
+    if kind=="material" and out["body"]==local_materials.MARKER:
+        local_materials.validate_manifest(out)
     if kind=="attempt":
         out["stage"]=choice(data,"stage",STAGES,"过程记录")
         out["review"]=choice(data,"review",("normal","keep","resolved","archive"),"normal")
@@ -151,6 +159,7 @@ def validate(data):
         ids.add(row["id"])
         check_row(row,fields(row))
     entries=set()
+    memory_ids={m["id"] for m in data["memories"]}
     refs={m["id"] for m in data["memories"] if m["subject"]=="self" and not m["deleted"]}
     for row in data["project_entries"]:
         if row["task_id"] not in ids or row["id"] in entries or not re.fullmatch("[0-9a-f]{32}",row["id"]):
@@ -160,7 +169,11 @@ def validate(data):
         string(row,"source_id",200)
         check_row(row,content(row))
         if row["ref_id"] and row["ref_id"] not in refs:
-            raise ValueError()
+            # A task snapshot can arrive before the ordinary one. The edge
+            # remains invisible until a matching current self record exists.
+            if (not re.fullmatch("[0-9a-f]{32}",row["ref_id"])
+                    or row["ref_id"] in memory_ids):
+                raise ValueError()
 
 
 def check_row(row,values):
@@ -189,9 +202,11 @@ def project(db,row):
 
 
 def task(db,ident,client=OWNER):
-    row=db.execute("SELECT * FROM projects WHERE id=?",(ident,)).fetchone()
+    row=db.execute("SELECT * FROM projects WHERE id=? AND user_id=?",(ident,client["user"])).fetchone()
     if row is None or (client["role"]!="owner" and not db.execute(
-            "SELECT 1 FROM project_access WHERE task_id=? AND app=?",(ident,client["app"])).fetchone()):
+            """SELECT 1 FROM workspace_grants g WHERE g.id=? AND g.active=1 AND
+                (g.task_access=1 OR EXISTS(SELECT 1 FROM project_access a WHERE a.task_id=? AND a.app=g.id))""",
+            (client["app"],ident)).fetchone()):
         raise Problem(404,"任务不存在或未授权")
     result=dict(row)
     result.pop("user_id")
@@ -202,12 +217,65 @@ def task(db,ident,client=OWNER):
     return result
 
 
+# Completion is a claim with evidence, not a prediction from elapsed time.
+MILESTONE_EVIDENCE = "\n\n【完成依据】\n"
+MILESTONE_AI_EVIDENCE = "\n\n完成或状态变更依据："
+
+def completion_evidence(body):
+    if not isinstance(body,str) or body.startswith("【AI 建议】\n"):
+        return False
+    parts=re.split(r"\n\n(?:【完成依据】\n|完成或状态变更依据：)",body)
+    return len(parts)>1 and bool(parts[0].strip() and parts[-1].strip())
+
+MILESTONE_SUGGESTION = "【AI 建议】\n"
+MILESTONE_ACTUAL = """task_id=? AND kind='milestone' AND occurred_on<=?
+    AND substr(body,1,?)<>?"""
+
+
+def milestone_progress(db,ident):
+    total=confirmed=unverified=0
+    args=(ident,date.today().isoformat(),len(MILESTONE_SUGGESTION),MILESTONE_SUGGESTION)
+    for r in db.execute(f"SELECT milestone_state,body FROM project_entries WHERE {MILESTONE_ACTUAL}",args):
+        total+=1
+        if r["milestone_state"]=="done":
+            if completion_evidence(r["body"]):confirmed+=1
+            else:unverified+=1
+    return dict(total=total,confirmed=confirmed,unverified=unverified,
+                percent=(confirmed*100+total//2)//total if total else None)
+
+
+def owner_milestone_page(lib,ident,offset):
+    if type(offset) is not int or not 0<=offset<=100000:
+        raise Problem(400,"里程碑页码无效")
+    size=4
+    with lib.connection() as db:
+        db.execute("BEGIN")
+        task(db,ident)
+        stats=milestone_progress(db,ident)
+        args=(ident,date.today().isoformat(),len(MILESTONE_SUGGESTION),MILESTONE_SUGGESTION,size+1,offset)
+        rows=db.execute(f"""SELECT id,version,title,milestone_state,due_on,occurred_on,body
+            FROM project_entries WHERE {MILESTONE_ACTUAL}
+            ORDER BY due_on='',due_on,occurred_on,id LIMIT ? OFFSET ?""",args).fetchall()
+    result=[]
+    for row in rows[:size]:
+        entry=dict(row)
+        body=entry.pop("body")
+        entry["confirmed"]=entry["milestone_state"]=="done" and completion_evidence(body)
+        result.append(entry)
+    return dict(progress=stats,milestones=result,page_size=size,next_offset=offset+size if len(rows)>size else None)
+
+
+
 def listing(db,client=OWNER):
-    return [dict(r) for r in db.execute("""SELECT p.id,title,goal,status,target_on,p.version,p.updated_at,
+    rows = [dict(r) for r in db.execute("""SELECT p.id,title,goal,status,target_on,p.version,p.updated_at,
         (SELECT count(*) FROM project_entries e WHERE e.task_id=p.id) AS total
         FROM projects p WHERE ? OR EXISTS(
-            SELECT 1 FROM project_access a WHERE a.task_id=p.id AND a.app=?)
+            SELECT 1 FROM workspace_grants g WHERE g.id=? AND g.active=1 AND
+            (g.task_access=1 OR EXISTS(SELECT 1 FROM project_access a WHERE a.task_id=p.id AND a.app=g.id)))
         ORDER BY p.status='active' DESC,p.updated_at DESC""",(client["role"]=="owner",client["app"]))]
+    if client["role"]=="owner":
+        for row in rows:row["milestone_progress"]=milestone_progress(db,row["id"])
+    return rows
 
 
 def resume_focus(db,header,entry,version,part,today):
@@ -537,28 +605,43 @@ def read_material(lib,client,run,entry,part,entry_version=None):
                 raise Problem(409,"接续条目已修改，请从最新记录重新连接")
             if row["kind"]=="attempt" and practice.excluded(row,today):
                 raise Problem(404,"接续条目不可用，请重新选择任务内的题目")
-        pages=row["body"].split("\f")
-        if page>len(pages) or start>=max(1,len(pages[page-1])):
-            raise Problem(404,"该段落不存在")
-        text=pages[page-1]
-        nxt=f"{page}.{section+4}" if start+2800<len(text) else (f"{page+1}.1" if page<len(pages) else None)
-        result=dict(id=row["id"],title=row["title"],kind=row["kind"],source=row["source"],
-                    occurred_on=row["occurred_on"],part=part,excerpt=text[start:start+2800],
-                    next_part=nxt,pages=len(pages))
-        result.update({k:row[k] for k in EXTRA_FIELDS if row[k]})
-        if row["kind"]=="attempt":
-            result.update(stage=row["stage"],approach=row["approach"],gap=row["gap"])
-            if row["method"]:
-                result["method"]=row["method"]
-        return result
+        if row["kind"]!="material" or row["body"]!=local_materials.MARKER:
+            pages=row["body"].split("\f")
+            if page>len(pages) or start>=max(1,len(pages[page-1])):
+                raise Problem(404,"该段落不存在")
+            text=pages[page-1]
+            nxt=f"{page}.{section+4}" if start+2800<len(text) else (f"{page+1}.1" if page<len(pages) else None)
+            result=dict(id=row["id"],title=row["title"],kind=row["kind"],source=row["source"],
+                        occurred_on=row["occurred_on"],part=part,excerpt=text[start:start+2800],
+                        next_part=nxt,pages=len(pages))
+            result.update({k:row[k] for k in EXTRA_FIELDS if row[k]})
+            if row["kind"]=="attempt":
+                result.update(stage=row["stage"],approach=row["approach"],gap=row["gap"])
+                if row["method"]:
+                    result["method"]=row["method"]
+            return result
+    return local_materials.read(lib,client,run,entry,entry_version,part)
+
+
+def backlinks(db):
+    """Owner UI only. Resolve both ends in the same SQLite snapshot."""
+    where,args=index.scope(OWNER,date.today().isoformat(),None,None)
+    rows=db.execute(f"""SELECT e.task_id,m.id FROM project_entries e
+        JOIN projects p ON p.id=e.task_id AND p.user_id=e.user_id
+        JOIN memories m ON m.id=e.ref_id AND m.user_id=e.user_id
+        WHERE e.kind='link' AND {where} ORDER BY p.updated_at DESC""",args)
+    result={}
+    for task_id,memory_id in rows:
+        result.setdefault(memory_id,[]).append(task_id)
+    return result
 
 
 def linked(db,client,ident,query=""):
     where,args=index.scope(client,date.today().isoformat(),None,None)
     args.update(task=ident)
     sql=f"""SELECT e.id AS link_id,e.version AS link_version,m.id,m.text,m.kind,m.topic,
-             m.occurred_on,m.method FROM project_entries e JOIN memories m ON m.id=e.ref_id
-             WHERE e.task_id=:task AND {where}"""
+             m.occurred_on,m.method,m.version FROM project_entries e JOIN memories m ON m.id=e.ref_id AND m.user_id=e.user_id
+             WHERE e.task_id=:task AND e.kind='link' AND {where}"""
     if query:
         keys=sorted(index.terms(query))[:64]
         if not keys:
@@ -585,9 +668,10 @@ def context(db,client,header,query,facets=None,explain=False):
     today=date.today().isoformat()
     result=dict(task=header,progress=None,attempts=[],materials=[],history=[],
                 linked=linked(db,client,ident,query))
-    result["milestones"]=[dict(r) for r in db.execute("""SELECT id,title,milestone_state,due_on
-        FROM project_entries WHERE task_id=? AND kind='milestone' AND occurred_on<=? AND milestone_state!='done'
-        ORDER BY milestone_state='active' DESC,due_on='',due_on,updated_at DESC,id LIMIT 2""",(ident,today))]
+    result["milestones"]=[dict(r) for r in db.execute(f"""SELECT id,title,milestone_state,due_on
+        FROM project_entries WHERE {MILESTONE_ACTUAL} AND milestone_state!='done'
+        ORDER BY milestone_state='active' DESC,due_on='',due_on,updated_at DESC,id LIMIT 2""",
+        (ident,today,len(MILESTONE_SUGGESTION),MILESTONE_SUGGESTION))]
     row=db.execute("""SELECT id,title,body,occurred_on,next_step FROM project_entries
         WHERE task_id=? AND kind='progress' AND occurred_on<=?
         ORDER BY occurred_on DESC,updated_at DESC LIMIT 1""",(ident,today)).fetchone()
@@ -667,6 +751,10 @@ def inspect_task(lib,ident,query,facets=None):
     with lib.connection() as db:
         db.execute("BEGIN")
         result=context(db,OWNER,task(db,ident),query,facets)
+        result["milestone_progress"]=milestone_progress(db,ident)
+        links=linked(db,OWNER,ident) if query else result["linked"]
+        result["linked_summary"]=dict(total=len(links),items=[
+            {k:r[k] for k in ("id","version","topic","occurred_on")} for r in links[:4]])
         if not query:
             result["entries"]=[dict(r) for r in db.execute("""
                 SELECT e.id,kind,title,substr(body,1,220) AS preview,source,approach,gap,stage,
@@ -687,14 +775,28 @@ def writable(header,client):
 def save_entry(db,client,header,data,old=None):
     writable(header,client)
     values=content(data)
+    if values["kind"]=="material" and values["body"]==local_materials.MARKER and client["role"]!="owner":
+        raise Problem(403,"仅本人可登记本机资料文件。")
+    if values["kind"]=="milestone" and values["milestone_state"]=="done":
+        if (not completion_evidence(values["body"]) or
+            (old and old["milestone_state"]!="done" and old["body"]==values["body"])):
+            raise Problem(400,"请提供实际完成依据，不能把计划直接标记完成")
     ident=header["id"]
     if old and "link" in (old["kind"],values["kind"]):
         raise Problem(400,"请单独添加或解除关联")
     if values["kind"]=="link":
         where,args=index.scope(client,date.today().isoformat(),None,None)
         args["ref"]=values["ref_id"]
-        if not db.execute(f"SELECT 1 FROM memories m WHERE m.id=:ref AND {where}",args).fetchone():
+        if client["role"]!="owner":
+            _task_writer(db,client)
+        memory=db.execute(f"SELECT m.version FROM memories m WHERE m.id=:ref AND {where}",args).fetchone()
+        if not memory:
             raise Problem(404,"请选择仍有效且可访问的本人记忆")
+        if client["role"]!="owner" and data.get("ref_version") is None:
+            raise Problem(409,"请先通过 recall 核对记忆，再填写 ref_version")
+        if data.get("ref_version") is not None and (type(data["ref_version"]) is not int
+                or memory["version"]!=data["ref_version"]):
+            raise Problem(409,"记忆已更新，请重新核对原文")
         other=db.execute("SELECT id FROM project_entries WHERE task_id=? AND ref_id=?",
                          (ident,values["ref_id"])).fetchone()
         if other:
@@ -811,6 +913,115 @@ def record(lib,client,run,data):
         return result
 
 
+def _task_writer(db,client):
+    # Check again in the write transaction, not only when the MCP is opened.
+    if client["role"]!="writer" or not db.execute(
+        "SELECT 1 FROM workspace_grants WHERE id=? AND role='writer' AND active=1",
+        (client["app"],)).fetchone():
+        raise Problem(403,"Write access required")
+
+
+def create_from_ai(lib,client,data):
+    """Create a real task, granting only its originating writer access."""
+    source=string(data,"source_id",200)
+    occurred=day(data,"occurred_on")
+    raw=data.get("milestones",[])
+    if not isinstance(raw,list) or len(raw)>50:
+        raise Problem(400,"Provide at most 50 milestones per request")
+    req=fields(data)
+    ident="T"+sha256((client["app"]+"\0"+source).encode()).hexdigest()[:12].upper()
+    prefix="create:"+sha256(source.encode()).hexdigest()+":"
+    entries=[]
+    for i,item in enumerate(raw):
+        if not isinstance(item,dict) or set(item)-{"title","body","milestone_state","due_on"}:
+            raise Problem(400,"Invalid milestone fields")
+        if item.get("milestone_state")=="done":
+            raise Problem(400,"Create a milestone before marking it done with evidence")
+        entry=dict(item,kind="milestone",occurred_on=occurred,
+                   source_id=prefix+str(i))
+        entries.append((entry,content(entry)))  # Validate all before any write.
+    with lib.connection(write=True) as db:
+        _task_writer(db,client)
+        old=db.execute("SELECT 1 FROM projects WHERE id=?",(ident,)).fetchone()
+        if old:
+            header=task(db,ident,client)
+            if any(header.get(k)!=v for k,v in req.items() if k!="label_rules"):
+                raise Problem(409,"Creation request conflicts with existing task; use task_update")
+            for entry,expected in entries:
+                prior=db.execute("SELECT * FROM project_entries WHERE task_id=? AND app=? AND source_id=?",
+                                 (ident,client["app"],entry["source_id"])).fetchone()
+                if not prior or any(prior[k]!=v for k,v in expected.items()):
+                    raise Problem(409,"Creation request conflicts with existing milestone")
+            count=db.execute("SELECT count(*) FROM project_entries WHERE task_id=? AND app=? AND kind='milestone' AND substr(source_id,1,?)=?",
+                             (ident,client["app"],len(prefix),prefix)).fetchone()[0]
+            if count!=len(entries):
+                raise Problem(409,"Creation request conflicts with existing milestones")
+            # Additional milestones may have been appended since creation.
+            return {"task_id":ident,"created":False,"version":header["version"],
+                    "status":"saved","milestones":len(entries)}
+        header=manage(db,"POST",dict(req,readers=[client["app"]]),new_id=ident)
+        # A newly created task is active; paused/done tasks do not accept writes.
+        for entry,_ in entries:
+            save_entry(db,client,header,entry)
+        from .backup import snapshot
+        snapshot(db)
+        return {"task_id":ident,"created":True,"version":header["version"],
+                "status":"saved","milestones":len(entries)}
+
+
+def update_from_ai(lib,client,ident,version,changes):
+    """Optimistic edit of an explicitly accessible task; never change its shares."""
+    if not changes or set(changes)-{"title","goal","status","target_on"}:
+        raise Problem(400,"Provide task fields to update")
+    with lib.connection(write=True) as db:
+        _task_writer(db,client)
+        header=task(db,ident,client)
+        check_version(header,{"version":version})
+        owner=task(db,ident)
+        result=manage(db,"PATCH",dict(owner,**changes))
+        from .backup import snapshot
+        snapshot(db)
+        return {"task_id":ident,"version":result["version"],"status":"saved"}
+
+
+def list_milestones(lib,client,ident,offset=0):
+    if type(offset) is not int or not 0<=offset<=2**31-1:
+        raise Problem(400,"Invalid offset")
+    with lib.connection() as db:
+        header=task(db,ident,client)
+        rows=[dict(r) for r in db.execute(
+            "SELECT id,title,body,milestone_state,due_on,version FROM project_entries WHERE task_id=? AND kind='milestone' AND occurred_on<=? ORDER BY rowid LIMIT 21 OFFSET ?",
+            (ident,date.today().isoformat(),offset))]
+        for row in rows:
+            if len(row["body"])>600:
+                row["body"]=row["body"][:600]
+                row["body_truncated"]=True
+        return {"task_id":ident,"version":header["version"],"milestones":rows[:20],
+                "next_offset":offset+20 if len(rows)>20 else None}
+
+
+def set_milestone_from_ai(lib,client,ident,entry_id,version,state,evidence):
+    if state=="done" and not evidence.strip():
+        raise Problem(400,"Mark done only with concrete completion evidence")
+    if len(evidence)>2000:
+        raise Problem(400,"Evidence too long")
+    with lib.connection(write=True) as db:
+        _task_writer(db,client)
+        header=task(db,ident,client)
+        writable(header,client)
+        old=db.execute("SELECT * FROM project_entries WHERE task_id=? AND id=? AND kind='milestone'",
+                       (ident,entry_id)).fetchone()
+        check_version(old,{"version":version})
+        body=old["body"]
+        if evidence.strip():
+            body+="\n\n完成或状态变更依据："+evidence.strip()
+        result=save_entry(db,client,header,dict(kind="milestone",title=old["title"],body=body,
+            occurred_on=old["occurred_on"],due_on=old["due_on"],milestone_state=state),old)
+        from .backup import snapshot
+        snapshot(db)
+        return {**result,"task_id":ident,"status":"saved","milestone_state":state}
+
+
 def extract(data):
     try:
         raw=base64.b64decode(string(data,"file",16*1024*1024),validate=True)
@@ -887,6 +1098,8 @@ def material_file_action(lib,data,extract=False):
 
 
 def dispatch(lib,verb,path,data):
+    if verb=="POST" and path.startswith("/projects/local-materials/"):
+        return local_materials.dispatch(lib,path,data)
     if (verb,path) in (("POST","/projects/material-download"),("POST","/projects/material-extract")):
         return material_file_action(lib,data,extract=path.endswith("extract"))
     if (verb,path)==("POST","/projects/labels"):
@@ -898,6 +1111,8 @@ def dispatch(lib,verb,path,data):
         return extract(data)
     if (verb,path)==("POST","/projects/handoff"):
         return handoff_preview(lib,data,date.today())
+    if (verb,path)==("POST","/projects/milestone-page"):
+        return owner_milestone_page(lib,string(data,"task_id",32),data.get("offset",0))
     if (verb,path)==("POST","/projects/view"):
         return inspect_task(lib,string(data,"task_id",32),data.get("query",""),data.get("facets"))
     if (verb,path)==("POST","/projects/read"):
@@ -918,6 +1133,9 @@ def dispatch(lib,verb,path,data):
                     return dict(old)
                 check_version(old,data)
             if verb=="DELETE":
+                if old["kind"]=="link":
+                    from .task_cloud import remember_unlink
+                    remember_unlink(db,old["id"])
                 db.execute("DELETE FROM project_search WHERE entry=?",(old["id"],))
                 db.execute("DELETE FROM project_entries WHERE id=?",(old["id"],))
                 return {"removed":True}
@@ -930,11 +1148,11 @@ def dispatch(lib,verb,path,data):
         snapshot(db)
         return result
 
-def manage(db,verb,data):
+def manage(db,verb,data,*,new_id=None):
     if verb not in ("POST","PATCH","DELETE"):
         raise Problem(400,"操作无效")
     if verb=="POST":
-        ident="T"+uuid4().hex[:12].upper()
+        ident=new_id or "T"+uuid4().hex[:12].upper()
         version=1
     else:
         ident=string(data,"id",32)
@@ -965,5 +1183,6 @@ def manage(db,verb,data):
     db.execute("DELETE FROM project_access WHERE task_id=?",(ident,))
     db.executemany("INSERT INTO project_access VALUES (?,?)",((ident,a) for a in set(readers)))
     db.execute("""DELETE FROM project_runs WHERE task_id=? AND app NOT IN
-               (SELECT app FROM project_access WHERE task_id=?)""",(ident,ident))
+               (SELECT app FROM project_access WHERE task_id=?) AND app NOT IN
+               (SELECT id FROM workspace_grants WHERE active=1 AND task_access=1)""",(ident,ident))
     return task(db,ident)

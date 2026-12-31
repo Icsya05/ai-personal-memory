@@ -17,9 +17,42 @@
   const close=document.createElement('button');close.textContent='关闭';close.type='button';
   const row=document.createElement('div');row.className='line';row.append(check,install,close);
   dialog.append(heading,version,status,row);document.body.append(dialog);
-  let latest=null,busy=false,enabled=false;
+  // Native code returns notice=true only for a verified eligible release that
+  // has not been dismissed. A nonmodal prompt never blocks offline startup.
+  const notice=document.createElement('dialog');
+  notice.id='updateNotice';notice.setAttribute('aria-labelledby','updateNoticeTitle');
+  const noticeTitle=document.createElement('h2');noticeTitle.id='updateNoticeTitle';noticeTitle.textContent='有新版本';
+  const noticeText=document.createElement('p');
+  const later=document.createElement('button');later.type='button';later.textContent='稍后';
+  const details=document.createElement('button');details.type='button';details.className='primary';details.textContent='查看更新';
+  const noticeActions=document.createElement('div');noticeActions.className='actions';noticeActions.append(later,details);
+  const noticeBody=document.createElement('div');noticeBody.className='fields';noticeBody.append(noticeTitle,noticeText);
+  notice.append(noticeBody,noticeActions);document.body.append(notice);
+  let latest=null,busy=false,enabled=false,noticeReady=false,shown=null;
+  function maybeNotice(){
+    if(!enabled||!latest||!noticeReady||shown===latest||dialog.open||notice.open||
+       document.querySelector('dialog[open]'))return;
+    noticeText.textContent='拾忆 '+latest+' 已发布。';
+    try{
+      const previous=document.activeElement;
+      notice.show();shown=latest;
+      // A notice should not interrupt someone typing in search or a form.
+      if(previous?.matches?.('input,textarea,select,[contenteditable="true"]'))previous.focus({preventScroll:true})
+    }catch(e){}
+  }
+  async function dismissNotice(){
+    const release=latest;
+    noticeReady=false;
+    if(notice.open)notice.close();
+    if(!release)return;
+    try{await call('dismiss',{version:release})}catch(e){}
+  }
+  later.onclick=dismissNotice;
+  details.onclick=async()=>{await dismissNotice();await button.onclick()};
+  // A startup notice deferred by login or another dialog gets a second chance.
+  document.addEventListener('close',maybeNotice,true);
   function paint(data){
-    enabled=!!data.enabled;latest=data.available||null;
+    enabled=!!data.enabled;latest=enabled&&data.available||null;noticeReady=!!(latest&&data.notice);
     version.textContent='当前版本：'+data.current;
     check.disabled=!enabled||busy;
     install.hidden=!latest;install.disabled=busy;
@@ -31,16 +64,25 @@
     if(busy||!enabled)return;
     busy=true;check.disabled=install.disabled=true;
     if(show)status.textContent='正在检查新版…';
-    try{paint(await call('check'))}catch(e){if(show)status.textContent='检查更新失败，请稍后重试。'}
+    try{paint(await call('check'))}catch(e){
+      latest=null;noticeReady=false;install.hidden=true;label.textContent='软件更新';
+      if(show)status.textContent='检查更新失败，请稍后重试。';
+    }
     finally{busy=false;check.disabled=!enabled;install.disabled=false}
+    if(show&&latest)shown=latest;
+    if(!show)maybeNotice()
   }
   button.onclick=async()=>{
+    if(notice.open)await dismissNotice();
     if(!dialog.open)dialog.showModal();
     if(busy)return;
-    try{paint(await call('info'))}catch(e){status.textContent='无法读取版本信息。'}
+    try{paint(await call('info'));if(latest)shown=latest}catch(e){status.textContent='无法读取版本信息。'}
   };
   check.onclick=()=>refresh(true);
-  close.onclick=()=>dialog.close();
+  close.onclick=async()=>{
+    if(latest&&noticeReady)await dismissNotice();
+    dialog.close()
+  };
   install.onclick=async()=>{
     if(busy||!latest)return;
     if(!confirm('下载并安装 '+latest+'？原有记忆和账户不会被清除。'))return;
@@ -52,5 +94,11 @@
     }catch(e){status.textContent='更新未完成，原有版本仍可使用。请稍后重试。'}
     finally{busy=false;check.disabled=!enabled;install.disabled=false}
   };
-  setTimeout(async()=>{try{paint(await call('info'));if(enabled)await refresh(false)}catch(e){}},1800);
+  setTimeout(async()=>{
+    if(busy)return;
+    busy=true;
+    try{paint(await call('info'))}catch(e){return}
+    finally{busy=false;check.disabled=!enabled;install.disabled=false}
+    if(enabled)await refresh(false)
+  },1800);
 })();

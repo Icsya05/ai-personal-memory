@@ -29,6 +29,13 @@ class TaskCloud(TestCase):
     def read(self,lib):
         return lib.dispatch("GET","/cloud/tasks",{})
 
+    def links(self,lib):
+        return lib.dispatch("GET","/cloud/tasklinks",{})
+
+    def receive_links(self,lib,state,rows):
+        return lib.dispatch("POST","/cloud/tasklinkcommit",dict(rows=rows,stamp=state["stamp"],
+            generation="one",rev=state["rev"]+1,expected=state["rev"],base={}))
+
     def send(self,lib,data):
         return lib.dispatch("POST","/cloud/taskcommit",dict(data,generation="one",rev=1,base={}))
 
@@ -67,7 +74,7 @@ class TaskCloud(TestCase):
         today=date.today().isoformat()
         def add(key,kind,**details):
             return projects.record(self.pc,self.client,self.run,
-                dict(kind=kind,source_id=key,title=key,occurred_on=today,body="区间连续性",**details))["id"]
+                dict(kind=kind,source_id=key,title=key,occurred_on=today,body=("区间连续性"+("\n\n【完成依据】\n合成测试已完成" if details.get("milestone_state")=="done" else "")),**details))["id"]
         first=add("预赛","milestone",milestone_state="active",due_on="2028-01-01")
         add("一轮","milestone",milestone_state="done")
         old=add("往届","material",source="旧大纲",valid_until="2021-12-31")
@@ -173,12 +180,17 @@ class TaskCloud(TestCase):
         self.assertFalse(projects.record(self.pc,self.client,self.run,self.record)["created"])
         self.assertNotIn("private-source",str(self.read(self.pc)))
 
-    def test_skip_links_preserve_local_permissions_and_do_not_leak(self):
+    def test_sync_link_ids_only_preserve_local_permissions_and_do_not_leak(self):
         raw=self.pc.dispatch("POST","/memories",dict(kind="experience",topic="本人",text="单独授权",subject="self",
             occurred_on="2026-01-02",readers=[self.client["app"]]))
         self.pc.dispatch("POST","/projects/entry",dict(task_id=self.task["id"],kind="link",ref_id=raw["id"],occurred_on="2026-01-02"))
         state=self.read(self.pc)
         self.assertNotIn(raw["id"],str(state))
+        link=next(r for r in self.links(self.pc)["rows"] if r.get("kind")=="link")
+        self.assertEqual(link["ref_id"],raw["id"])
+        self.assertEqual(set(link),{"id","kind","task_id","ref_id","occurred_on","updated_at"})
+        self.assertNotIn("单独授权",str(state))
+        self.assertNotIn(self.client["app"],str(state))
         entry=next(r for r in state["rows"] if r.get("task_id"))
         entry.update(body="新内容",method="二分查找")
         self.assertTrue(self.send(self.pc,state)["ok"])
@@ -190,6 +202,88 @@ class TaskCloud(TestCase):
         with self.assertRaises(Problem):
             projects.recall(self.pc,self.client,self.run,"题")
         self.assertEqual(len(self.pc.list(projects.OWNER)),1)
+
+    def test_link_before_memory_backup_reverse_and_unlink(self):
+        from personal_memory import cloud
+        other=self.pc.dispatch("POST","/projects",dict(title="展览",goal="试走"))
+        raw=self.pc.dispatch("POST","/memories",dict(kind="experience",topic="走廊",text="转角偏航",
+            subject="self",occurred_on="2026-01-02",readers=[self.client["app"]]))
+        attach=dict(kind="link",ref_id=raw["id"],ref_version=1,occurred_on="2026-01-02",source_id="attach")
+        with self.assertRaises(Problem):
+            projects.record(self.pc,self.client,self.run,dict(attach,ref_version=2))
+        with self.assertRaises(Problem):
+            projects.record(self.pc,self.client,self.run,dict(attach,ref_version=None))
+        one=projects.record(self.pc,self.client,self.run,attach)
+        self.assertFalse(projects.record(self.pc,self.client,self.run,attach)["created"])
+        self.pc.dispatch("POST","/projects/entry",dict(attach,task_id=other["id"]))
+        self.assertEqual(len(self.pc.dispatch("GET","/state",{})["task_links"][raw["id"]]),2)
+        rows=self.read(self.pc)["rows"]
+        self.assertNotIn("转角偏航",str(rows))
+        edges=self.links(self.pc)["rows"]
+        self.assertNotIn(raw["id"],str(rows))
+        with self.assertRaises(Problem):
+            self.send(self.new,dict(self.read(self.new),rows=rows+edges))
+        before=self.links(self.new)
+        self.assertTrue(self.receive_links(self.new,before,edges)["ok"])
+        self.assertFalse(self.receive_links(self.new,before,edges)["ok"])
+        self.assertEqual(self.new.dispatch("GET","/state",{})["task_links"],{})
+        self.assertEqual(self.links(self.new)["rows"],edges)
+        self.send(self.new,dict(self.read(self.new),rows=rows))
+        self.assertEqual(self.new.dispatch("GET","/state",{})["task_links"],{})
+        with self.new.connection() as db:
+            backup.validate(self.new,backup.snapshot(db))
+        with self.new.connection(write=True) as db:
+            cloud.apply(self.new,db,raw)
+        self.assertEqual(set(self.new.dispatch("GET","/state",{})["task_links"][raw["id"]]),{self.task["id"],other["id"]})
+        self.assertEqual(projects.inspect_task(self.new,other["id"],"偏航")["linked"][0]["text"],"转角偏航")
+        self.assertFalse(self.new.get(raw["id"],projects.OWNER)["readers"])
+        self.new.dispatch("DELETE","/projects/entry",dict(task_id=self.task["id"],id=one["id"],version=1))
+        self.assertEqual(self.new.dispatch("GET","/state",{})["task_links"][raw["id"]],[other["id"]])
+        self.assertIn({"id":"L"+one["id"],"deleted":True},self.links(self.new)["rows"])
+        self.assertFalse(projects.inspect_task(self.new,self.task["id"],"偏航")["linked"])
+        self.new.edit(raw["id"],dict(version=1),projects.OWNER,delete=True)
+        self.assertEqual(self.new.dispatch("GET","/state",{})["task_links"],{})
+
+        self.assertEqual(sum(r.get("deleted",False) for r in self.links(self.new)["rows"]),2)
+        with self.assertRaises(Problem):
+            self.receive_links(self.new,self.links(self.new),edges)
+
+    def test_encrypted_backup_pending_and_unlinked_generations(self):
+        import json
+        from tempfile import TemporaryDirectory
+        edge=dict(id="L"+"a"*32,task_id=self.task["id"],ref_id="c"*32,kind="link",
+                  occurred_on="2025-01-01",updated_at="2025-01-01T00:00:00Z")
+        tomb=dict(id="L"+"b"*32,deleted=True)
+        self.assertTrue(self.receive_links(self.new,self.links(self.new),[edge,tomb])["ok"])
+        with self.new.connection() as db:
+            raw=json.loads(backup.snapshot(db))
+            self.assertEqual(raw["format"],7)
+            raw["associations"]["removed"].append(edge["id"][1:])
+            with self.assertRaises(ValueError):
+                backup.validate(self.new,backup.dump(raw))
+        password="only-synthetic-archive"
+        data=self.new.dispatch("POST","/backup/export",dict(password=password))
+        data["password"]=password
+        with TemporaryDirectory() as tmp:
+            lib=Library(Path(tmp)/"restored.db")
+            preview=lib.dispatch("POST","/backup/preview",data)
+            with patch("personal_memory.cloud.session",return_value={}):
+                lib.dispatch("POST","/backup/restore",dict(data,confirm=preview["confirm"]))
+            self.assertEqual(self.links(lib)["rows"],[edge,tomb])
+            self.send(lib,dict(self.read(lib),rows=self.read(self.pc)["rows"]))
+            self.assertEqual(self.links(lib)["rows"],[edge,tomb])
+            self.assertFalse(lib.dispatch("GET","/state",{})["task_links"])
+
+    def test_task_grant_does_not_expose_unshared_memory_or_link(self):
+        raw=self.pc.dispatch("POST","/memories",dict(kind="experience",topic="走廊",text="转角偏航",
+            subject="self",occurred_on="2026-01-02"))
+        data=dict(kind="link",ref_id=raw["id"],occurred_on="2026-01-02",source_id="attach")
+        with self.assertRaises(Problem):
+            projects.record(self.pc,self.client,self.run,data)
+        link=self.pc.dispatch("POST","/projects/entry",dict(data,task_id=self.task["id"]))
+        result=projects.recall(self.pc,self.client,self.run,"偏航")
+        for secret in ("转角偏航",raw["id"],link["id"]):
+            self.assertNotIn(secret,str(result))
 
     def test_invalid_or_stale_import_preserves_original(self):
         state=self.read(self.pc)

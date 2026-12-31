@@ -94,6 +94,7 @@ def seed(run):
 
 def tasks(run):
     task = dict(id=TASK, title="分桶验收本地任务", goal="把计数步骤写清楚", status="active")
+    task["label_rules"] = "private local labels"
     entry = dict(id=ENTRY, task_id=TASK, kind="attempt", title="第一题", body="分桶验收任务证据")
     original = run("cloudTasks")
     added = run("taskSave", stamp=original["stamp"], item=task)
@@ -105,6 +106,15 @@ def tasks(run):
     repeated = run("taskSave", stamp=added_entry["stamp"], item=entry)
     assert repeated["ok"]
     assert run("cloudTasks")["rows"] == [task, entry]
+    row=dict(id="b"*32,task_id=TASK,kind="milestone",title="Owner stage",body="Plan only",
+             occurred_on=str(date.today()),milestone_state="done",updated_at="2026-12-30T08:00:00Z")
+    current=run("cloudTasks")
+    assert "error" in run("taskSave",stamp=current["stamp"],item=row)
+    row["body"]+="\n\n【完成依据】\nVerified one sample"
+    ack=run("taskSave",stamp=current["stamp"],item=row)
+    assert ack["ok"]
+    assert run("taskRemove",stamp=ack["stamp"],id=row["id"])["ok"]
+
 
 
 async def exercise(classpath, directory):
@@ -164,6 +174,80 @@ async def exercise(classpath, directory):
             hits = (await call(session, "recall", query))["evidence"]
             assert {row["id"] for row in hits if "重复写证据" in row["text"]} == {created["id"]}
             assert len(hits) == 2 and all("分桶验收任务证据" not in row["text"] for row in hits)
+        # Structured tasks must be explicitly included in a local MCP session.
+        task_reader = run("start", desktop=False, write=False, tasks=True)
+        async with mcp_session(task_reader) as session:
+            listed = await session.list_tools()
+            assert {t.name for t in listed.tools} == {"recall", "task_open", "task_milestones"}
+            headers=(await call(session, "task_open", {}))["tasks"]
+            assert len(headers) == 1 and "label_rules" not in headers[0]
+            await call(session, "task_create", {}, error=True)
+        task_writer = run("start", desktop=False, write=True, tasks=True)
+        plan = dict(request_id="10000000-0000-4000-8000-000000000001", title="Synthetic new course",
+                    goal="Practice ceramics", occurred_on=str(date.today()),
+                    milestones=[dict(title="Stage 1", body="One trial", milestone_state="active"),
+                                dict(title="Stage 2", body="Review", milestone_state="planned")])
+        async with mcp_session(task_writer) as session:
+            listed = await session.list_tools()
+            assert {t.name for t in listed.tools} == {"recall", "remember", "task_open", "task_milestones",
+                "task_create", "task_update", "task_add_progress", "task_set_milestone"}
+            before_notes = (directory / "notes.json").read_bytes()
+            await call(session, "task_create", {**plan, "milestones":[dict(title="Not done",body="None",milestone_state="done")]}, error=True)
+            await call(session,"task_create",{**plan,"goal":"password: synthetic-secret"},error=True)
+            assert len(run("cloudTasks")["rows"]) == 2
+            created_task = await call(session, "task_create", plan)
+            task_id = created_task["task_id"]
+            assert created_task["created"] is True
+            assert (await call(session, "task_create", plan))["created"] is False
+            await call(session, "task_create", {**plan,"goal":"Different goal"}, error=True)
+            opened = await call(session, "task_open", {"task_id":task_id})
+            assert opened["task"]["goal"] == plan["goal"]
+            milestones = await call(session,"task_milestones",{"task_id":task_id})
+            assert len(milestones["entries"]) == 2
+            first = next(x for x in milestones["entries"] if x["title"] == "Stage 1")
+            await call(session,"task_set_milestone",{"task_id":task_id,"entry_id":first["id"],"expected_stamp":milestones["stamp"],"milestone_state":"done"},error=True)
+            completion = await call(session,"task_set_milestone",{"task_id":task_id,"entry_id":first["id"],"expected_stamp":milestones["stamp"],"milestone_state":"done","evidence":"One verified trial"})
+            await call(session,"task_update",{"task_id":task_id,"expected_stamp":milestones["stamp"],"goal":"Stale"},error=True)
+            await call(session,"task_update",{"task_id":task_id,"expected_stamp":completion["stamp"],"goal":"Practice and review"})
+            progress = dict(task_id=task_id,request_id="10000000-0000-4000-8000-000000000002",title="Trial",body="Observed actual result",occurred_on=str(date.today()))
+            recorded = await call(session,"task_add_progress",progress)
+            assert recorded["created"] and not (await call(session,"task_add_progress",progress))["created"]
+            await call(session,"task_add_progress",{**progress,"body":"Conflicting text"},error=True)
+            assert (directory / "notes.json").read_bytes() == before_notes
+            opened = await call(session,"task_open",{"task_id":task_id})
+            assert opened["task"]["goal"] == "Practice and review"
+            assert any(x.get("milestone_state") == "done" and "One verified trial" in x["body"] for x in opened["entries"])
+            assert len(opened["entries"]) == 3
+        revoked = run("start", desktop=False, write=True)
+        async with mcp_session(revoked) as session:
+            await call(session,"task_open",{},error=True)
+        credential=run("save",topic=TOPIC,text="password: synthetic-secret",kind="experience",share=False)
+        full=run("start",desktop=False,write=False,all_self=True)
+        async with mcp_session(full) as session:
+            hits=(await call(session,"recall",query))["evidence"]
+            assert len(hits)==3 and all("synthetic-secret" not in x["text"] for x in hits)
+        ref_reader=run("start",desktop=False,write=False,references=True)
+        async with mcp_session(ref_reader) as session:
+            assert {t.name for t in (await session.list_tools()).tools}=={"recall","reference_search","reference_read"}
+            assert (await call(session,"reference_search",{}))["results"]==[]
+        ref_writer=run("start",desktop=False,write=True,references=True)
+        ref_plan=dict(request_id="20000000-0000-4000-8000-000000000001",topic="Synthetic reference",text="Summary",
+                      body="Reference 🧠 "+("Full source. "*700),occurred_on=str(date.today()))
+        async with mcp_session(ref_writer) as session:
+            created_ref=await call(session,"reference_create",ref_plan);assert created_ref["created"]
+            assert not (await call(session,"reference_create",ref_plan))["created"]
+            await call(session,"reference_create",{**ref_plan,"body":"Conflict"},error=True)
+            doc=created_ref["document_id"];meta=(await call(session,"reference_search",{"query":"Synthetic"}))["results"][0]
+            assert meta["subject"]=="reference"
+            offset=0;parts=[]
+            while offset is not None:
+                page=await call(session,"reference_read",{"document_id":doc,"offset":offset,"expected_version":meta["version"]})
+                parts.append(page["text"]);offset=page["next_offset"]
+            assert "".join(parts)==ref_plan["body"]
+            changed=await call(session,"reference_update",{"document_id":doc,"expected_version":meta["version"],"body":"Corrected"})
+            await call(session,"reference_update",{"document_id":doc,"expected_version":meta["version"],"body":"Stale"},error=True)
+            await call(session,"reference_remove",{"document_id":doc,"expected_version":changed["version"]})
+            assert (await call(session,"reference_search",{"query":""}))["results"]==[]
         stopped = run("stop")
         assert stopped == {"ok": True}
         with httpx.Client(trust_env=False, timeout=5) as http:
@@ -189,7 +273,17 @@ async def exercise(classpath, directory):
             assert (directory / "notes.json").read_bytes() == before
             hits = (await call(session, "recall", query))["evidence"]
             assert {row["id"] for row in hits if "重复写证据" in row["text"]} == {created["id"]}
-        removed = run("taskRemove", id=TASK, stamp=stored["stamp"])
+        resumed=run("start",desktop=False,write=True,tasks=True)
+        async with mcp_session(resumed) as session:
+            retry=await call(session,"task_create",plan)
+            assert not retry["created"] and retry["task_id"] == task_id
+            assert len((await call(session,"task_open",{"task_id":task_id}))["entries"]) == 3
+            await call(session,"task_add_progress",{**progress,"body":"Conflicting text"},error=True)
+            assert not (await call(session,"task_add_progress",progress))["created"]
+            state=run("cloudTasks")
+            assert run("taskRemove",stamp=state["stamp"],id=task_id)["ok"]
+            await call(session,"task_create",plan,error=True)
+        removed = run("taskRemove", id=TASK, stamp=run("cloudTasks")["stamp"])
         assert removed["ok"]
         assert run("cloudTasks")["rows"] == []
 
@@ -206,7 +300,7 @@ def main():
         classes.mkdir()
         subprocess.run(["javac", "-encoding", "UTF-8", "-cp", str(args.json_jar),
                         "-d", str(classes), str(ANDROID / "SyncProbe.java"), str(ANDROID / "Smoke.java"),
-                        *(str(SOURCE / path) for path in ("Engine.java", "Archive.java", "TaskStore.java"))],
+                        *(str(SOURCE / path) for path in ("Engine.java", "Archive.java", "TaskStore.java","ReferenceStore.java"))],
                        cwd=ROOT, check=True)
         classpath = str(classes) + os.pathsep + str(args.json_jar)
         smoke = directory / "smoke"
@@ -214,7 +308,7 @@ def main():
         subprocess.run(["java", "-ea", "-cp", classpath, "app.shiyi.memory.Smoke", str(smoke)],
                        cwd=ROOT, check=True, timeout=45)
         asyncio.run(asyncio.wait_for(exercise(classpath, directory), timeout=30))
-    print(f"PASS MCP SDK {version('mcp')}: initialize, tools/list, recall, remember, no task tools")
+    print(f"PASS MCP SDK {version('mcp')}: initialize, tools/list, recall, remember, independently authorized structured task tools")
     print("PASS bearer gate, local scope, write permissions, revocation, restart, duplicate/conflict")
     print("PASS TaskStore local stamp checks, replay, restart, cascade removal")
 

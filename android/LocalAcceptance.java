@@ -134,6 +134,25 @@ public final class LocalAcceptance extends Instrumentation {
         JSONArray hits = call(writer, "recall", Engine.obj("query", TOPIC), false).getJSONArray("evidence");
         check(hits.length() == 1 && hits.getJSONObject(0).getString("id").equals(saved.getString("id")), "visible evidence");
         call(writer, "task_open", new JSONObject(), true);
+        JSONObject taskWriter=run("start","desktop",false,"write",true,"tasks",true);
+        request(taskWriter,writer.getString("token"),"tools/list",new JSONObject(),401);
+        check(request(taskWriter,taskWriter.getString("token"),"tools/list",new JSONObject(),200)
+            .getJSONArray("tools").length()==10,"task tool list");
+        JSONObject plan=Engine.obj("request_id",(restart?"10000000-0000-4000-8000-000000000002":"10000000-0000-4000-8000-000000000001"),"title","Synthetic new project",
+            "goal","Practice one sample","occurred_on",LocalDate.now().toString(),
+            "milestones",new JSONArray().put(Engine.obj("title","Practice","body","One trial","milestone_state","active")));
+        JSONObject made=call(taskWriter,"task_create",plan,false);
+        String id=made.getString("task_id");
+        check(made.getBoolean("created")&&!call(taskWriter,"task_create",plan,false).getBoolean("created"),"task create retry");
+        JSONObject phases=call(taskWriter,"task_milestones",Engine.obj("task_id",id),false);
+        String mid=phases.getJSONArray("entries").getJSONObject(0).getString("id");
+        JSONObject update=Engine.obj("task_id",id,"entry_id",mid,"expected_stamp",phases.getString("stamp"),"milestone_state","done");
+        call(taskWriter,"task_set_milestone",update,true);
+        call(taskWriter,"task_set_milestone",update.put("evidence","Confirmed actual sample"),false);
+        check(call(taskWriter,"task_open",Engine.obj("task_id",id),false).getJSONArray("entries").getJSONObject(0)
+            .getString("milestone_state").equals("done"),"actual task milestone");
+        check(run("taskRemove","id",id,"stamp",run("cloudTasks").getString("stamp")).getBoolean("ok"),"test cleanup");
+
         check(run("stop").getBoolean("ok"), "listener stop");
         if (restart) {
             JSONObject current = run("cloudTasks");

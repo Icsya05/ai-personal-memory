@@ -192,12 +192,21 @@ final class Updates {
         PackageInfo old=pm.getPackageInfo(activity.getPackageName(),flags),next=pm.getPackageArchiveInfo(apk.getAbsolutePath(),flags);
         if(next==null||!old.packageName.equals(next.packageName)||!a.version.equals(next.versionName)||(Build.VERSION.SDK_INT>=28?next.getLongVersionCode():next.versionCode)!=a.code||signatures(old).isEmpty()||!signatures(old).equals(signatures(next)))throw new IOException("Package identity mismatch");
     }
-    JSONObject info()throws Exception{return Engine.obj("current",current,"enabled",key!=null,"available",pending==null?JSONObject.NULL:pending.version,"size",pending==null?0:pending.size);}
+    JSONObject info()throws Exception{
+        String dismissed=activity.getSharedPreferences("shiyi_update_notice",Activity.MODE_PRIVATE).getString("dismissed_version","");
+        return Engine.obj("current",current,"enabled",key!=null,"available",pending==null?JSONObject.NULL:pending.version,
+                "size",pending==null?0:pending.size,"notice",key!=null&&pending!=null&&!pending.version.equals(dismissed));
+    }
     JSONObject dispatch(String op,JSONObject input)throws Exception{
         if("updateInfo".equals(op)&&input.length()==0)return info();
         if(key==null)throw new IOException("当前版本没有更新签名公钥");
         if("updateCheck".equals(op)&&input.length()==0){pending=null;pending=discover();return info();}
-        if(!"updateInstall".equals(op)||input.length()!=1||pending==null||!pending.version.equals(field(input,"version")))throw new IOException("先检查并确认新版");
+        if(input.length()!=1||pending==null||!pending.version.equals(field(input,"version")))throw new IOException("先检查并确认新版");
+        if("updateDismiss".equals(op)){
+            activity.getSharedPreferences("shiyi_update_notice",Activity.MODE_PRIVATE).edit().putString("dismissed_version",pending.version).apply();
+            return info();
+        }
+        if(!"updateInstall".equals(op))throw new IOException("未知更新操作");
         if(!activity.getPackageManager().canRequestPackageInstalls()){
             FutureTask<JSONObject> permission=new FutureTask<>(()->{
                 activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+activity.getPackageName())));

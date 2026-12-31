@@ -93,6 +93,7 @@
     if(request!==turn)return;
     $('#backupSummary').textContent=result.count+' 条记忆 · '+result.documents+' 份来源资料 · '+result.projects+' 个长任务（将替换现有 '+result.before_projects+' 个，恢复后需重新授权）';
     $('#backupBefore').textContent='确认后将替换本机的 '+result.before+' 条记忆，含历史记录。再次开启同步时会与云端合并，已删记录用新编号恢复，同一记录有不同内容时备份版本留在历史。';
+    if(result.references)$('#backupSummary').textContent+='；另合并 '+result.references+' 份参考资料（不覆盖现有修改）';
     proof=result.confirm;
     $('#readyBackup').hidden=false;$('#readyBackup').scrollIntoView({block:'nearest'});
   });

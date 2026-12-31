@@ -73,3 +73,5 @@
 .taskRow .tExpired{color:#974c23}
 
 .tMaterialFileResult{display:block;overflow-wrap:anywhere;word-break:break-word;margin-top:8px;color:#5e637c}.tMaterialFileResult button{margin:4px 0 0 8px;font-size:12px}
+
+.taskProgressEvidence{display:grid;gap:.4rem;padding:.65rem .8rem;border:1px solid currentColor;border-color:rgba(130,130,150,.22);border-radius:8px;text-align:left}.taskProgressEvidence progress{display:block;width:100%;height:.6rem;accent-color:#8276ad}.taskProgressEvidence strong{font-size:.9rem}.taskProgressEvidence small{font-size:.78rem;opacity:.82}.taskProgressEvidence .line,.taskProgressEvidence .taskLine{justify-content:space-between}

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import index, projects
+from . import index, projects, reference_archive, reference_catalog
 from .store import Problem, Store, string
 
 MAGIC = b"SHIYI-W1"
@@ -99,13 +99,34 @@ def save_version(folder, content):
         path.unlink(missing_ok=True)
 
 
-def snapshot(db):
+def snapshot(db, include_references=True):
     data = {"format": 1}
     for table, columns in TABLES.items():
         where = ("memory_id IN (SELECT id FROM memories WHERE user_id='local' AND deleted=0)"
                  if table == "notion_documents" else "user_id='local'")
         data[table] = [dict(row) for row in db.execute(
             f"SELECT {columns} FROM {table} WHERE {where} ORDER BY rowid")]
+    if include_references:
+        state, known = reference_archive._state(db)
+        pending=json.loads(db.execute("SELECT pending FROM association_cloud_state").fetchone()[0])
+        removed=[r[0] for r in db.execute("SELECT id FROM task_unlinks ORDER BY id")]
+        if pending:
+            blocked={r["id"] for r in data["memories"] if r["deleted"] or r["subject"]!="self"}
+            removed.extend(r["id"][1:] for r in pending if r["ref_id"] in blocked)
+            pending=[r for r in pending if r["ref_id"] not in blocked]
+        if pending or removed:
+            # Only portable data, never transport revisions, credentials or grants.
+            data["associations"]=dict(pending=pending,removed=removed)
+        if state["rows"] or known or "associations" in data:
+            data["format"] = 7 if "associations" in data else 6
+            data["reference_archive"] = dict(rows=state["rows"], legacy=known)
+            # Original IDs already carry their own provenance on restore.
+            copies={k:v for k,v in state["restored"].items() if k!=v}
+            if copies:
+                data["reference_archive"]["restored"]=copies
+            clear = dump(data)
+            if len(clear)>LIMIT: raise Problem(413, "Backup exceeds 32 MB")
+            return clear
     if data["projects"]:
         if any(row[k] for row in data["project_entries"] for k in projects.EXTRA_FIELDS):
             data["format"]=5
@@ -137,7 +158,7 @@ def snapshot(db):
 
 def validate(lib, clear):
     data = json.loads(clear)
-    if not isinstance(data, dict) or data.get("format") not in (1,2,3,4,5):
+    if not isinstance(data, dict) or data.get("format") not in (1,2,3,4,5,6,7):
         raise ValueError()
     if data["format"]==1:
         for name in projects.TABLES:
@@ -213,6 +234,57 @@ def validate(lib, clear):
             raise ValueError()
         attached.add(row["memory_id"])
     projects.validate(data)
+    if data["format"]==7:
+        extra=data.get("associations")
+        if not isinstance(extra,dict) or set(extra)!={"pending","removed"}:
+            raise ValueError()
+        pending,removed=extra["pending"],extra["removed"]
+        if not isinstance(pending,list) or not isinstance(removed,list):
+            raise ValueError()
+        ids={r["id"] for r in data["project_entries"]}
+        tasks={r["id"] for r in data["projects"]}
+        blocked={m["id"] for m in data["memories"] if m["deleted"] or m["subject"]!="self"}
+        pairs=set()
+        for key in removed:
+            if not isinstance(key,str) or not re.fullmatch("[0-9a-f]{32}",key) or key in ids:
+                raise ValueError()
+            ids.add(key)
+        for row in pending:
+            if (not isinstance(row,dict) or set(row)!={"id","task_id","kind","ref_id","occurred_on","updated_at"}
+                    or row["kind"]!="link" or any(not isinstance(v,str) for v in row.values())
+                    or not re.fullmatch("L[0-9a-f]{32}",row["id"]) or row["id"][1:] in ids
+                    or not re.fullmatch("T[0-9A-F]{12}",row["task_id"]) or row["task_id"] in tasks
+                    or not re.fullmatch("[0-9a-f]{32}",row["ref_id"]) or row["ref_id"] in blocked
+                    or (row["task_id"],row["ref_id"]) in pairs):
+                raise ValueError()
+            ids.add(row["id"][1:])
+            pairs.add((row["task_id"],row["ref_id"]))
+            projects.content(row)
+            string(row,"updated_at",64)
+    elif "associations" in data:
+        raise ValueError()
+    if data["format"]>=6:
+        archive=data["reference_archive"]
+        if (not isinstance(archive,dict) or set(archive)-{"rows","legacy","restored"}
+                or not isinstance(archive.get("rows"),list) or not isinstance(archive.get("legacy"),dict)):
+            raise ValueError()
+        archive["rows"]=[reference_archive.validate(r) for r in archive["rows"]]
+        row_ids={r["id"] for r in archive["rows"]}
+        if len(row_ids)!=len(archive["rows"]):
+            raise ValueError()
+        restored=archive.get("restored",{})
+        if (not isinstance(restored,dict) or not restored.keys()<=row_ids
+                or any(not isinstance(source,str) or not reference_archive.ID.fullmatch(source)
+                       for source in restored.values())):
+            raise ValueError()
+        if len(reference_archive.dump(archive["rows"]).encode())>12*1024*1024:
+            raise ValueError()
+        if any(not reference_archive.ID.fullmatch(k) or not isinstance(v,str) or
+               (v not in ("removed","excluded") and not reference_archive.HASH.fullmatch(v))
+               for k,v in archive["legacy"].items()):
+            raise ValueError()
+    elif "reference_archive" in data:
+        raise ValueError()
     return data, len(live)
 
 
@@ -220,14 +292,28 @@ def apply_snapshot(lib, db, data):
     # Fixed schema and parameterized inserts. The caller owns the rollback boundary.
     if db.execute("SELECT 1 FROM memories WHERE user_id!='local' LIMIT 1").fetchone():
         raise Problem(409, "请使用独立的拾忆桌面数据库。")
+    prior,_=reference_archive._state(db)
     db.execute("DELETE FROM restore_pending")
     # A missing task in an older backup is not a request to delete it on other devices.
     db.execute("UPDATE task_cloud_state SET base='null' WHERE id=1")
+    db.execute("UPDATE association_cloud_state SET restoring=1,base='null',pending='[]'")
     db.execute("UPDATE vault_revision SET n=n+1 WHERE id=1")
     for table in ("project_access","project_runs","project_search","project_entries","projects",
                   "memory_terms","memory_readers","memory_vectors","memory_method_vectors",
                   "notion_documents","memories","memory_topic_names","memory_topics"):
         db.execute(f"DELETE FROM {table}")
+    extra=data.get("associations",{})
+    db.executemany("INSERT OR IGNORE INTO task_unlinks VALUES (?)",[(k,) for k in extra.get("removed",[])])
+    db.execute("UPDATE association_cloud_state SET restoring=0")
+    retired={r[0] for r in db.execute("SELECT id FROM retired_tasks")}
+    removed={r[0] for r in db.execute("SELECT id FROM task_unlinks")}
+    pending=[r for r in extra.get("pending",[]) if r["id"][1:] not in removed and r["task_id"] not in retired]
+    db.execute("UPDATE association_cloud_state SET pending=?",(json.dumps(pending),))
+    # Verify the permitted subset even when an old snapshot predates a local unlink.
+    prior_entries=data["project_entries"]
+    data["project_entries"]=[r for r in prior_entries if r["kind"]!="link" or
+                             (r["id"] not in removed and r["task_id"] not in retired)]
+    filtered=len(data["project_entries"])!=len(prior_entries)
     for table, columns in TABLES.items():
         for original in data[table]:
             row = dict(original)
@@ -247,6 +333,46 @@ def apply_snapshot(lib, db, data):
                 index.project(db, row["id"], "local", row)
     db.execute("""INSERT INTO restore_pending SELECT id FROM memories
                   WHERE user_id='local' AND (subject='self' OR deleted=1)""")
+    restore_references(db,prior,data)
+    return filtered
+
+
+def restore_references(db, prior, data):
+    # Restored records are provisional until checked against the cloud.
+    existing={r["id"]:r for r in prior["rows"]}
+    restored=dict(prior["restored"])
+    archive=data["reference_archive"] if data["format"]>=6 else {}
+    incoming={r["id"]:r for r in archive.get("rows",[])}
+    origins=archive.get("restored",{})
+    sources,blocked=reference_catalog.legacy_documents(db)
+    known={}
+    for ident,source in sources.items():
+        row=reference_archive.validate(source)
+        known[ident]=reference_catalog.sha(reference_archive.dump({k:v for k,v in row.items() if k!="updated_at"}))
+        incoming.setdefault(ident,row)
+    for ident in blocked:
+        known[ident]="excluded"
+        incoming.pop(ident,None)
+    for ident,row in sorted(incoming.items()):
+        old=existing.get(ident)
+        if old is None:
+            existing[ident]=row
+            restored[ident]=origins.get(ident,ident)
+        elif not old.get("deleted") and not row.get("deleted") and old!=row:
+            # Preserve a differing backup body, without overwriting the live
+            # revision or creating duplicate conflict copies on repeat restore.
+            if {k:v for k,v in old.items() if k!="updated_at"}=={k:v for k,v in row.items() if k!="updated_at"}:
+                continue
+            copy_id=reference_catalog.sha("backup-reference/"+ident+"/"+reference_archive.digest(row))[:32]
+            if copy_id not in existing:
+                existing[copy_id]=dict(row,id=copy_id)
+                restored[copy_id]=origins.get(ident,ident)
+    if existing or known:
+        expected=[existing[k] for k in sorted(existing)]
+        reference_archive._persist(db,prior,known,expected,prior["rev"],prior["base"],restored=restored)
+        if reference_archive.read(db)["rows"]!=expected:
+            raise Problem(409,"Reference restore verification failed")
+
 
 
 class Vault:
@@ -394,6 +520,7 @@ class Vault:
                              "sha256").hexdigest()
             if not restore:
                 return dict(count=count,documents=len(data["notion_documents"]),confirm=check,
+                            references=len([r for r in data.get("reference_archive",{}).get("rows",[]) if not r.get("deleted")]),
                             projects=len(data["projects"]),before_projects=db.execute("SELECT count(*) FROM projects").fetchone()[0],
                             before=db.execute("SELECT COUNT(*) FROM memories WHERE deleted=0").fetchone()[0])
             if not hmac.compare_digest(check, string(body,"confirm",64)):
@@ -405,8 +532,15 @@ class Vault:
                     self.save_local(previous)
             elif db.execute("SELECT 1 FROM memories UNION ALL SELECT 1 FROM projects LIMIT 1").fetchone():
                 raise Problem(409, "非 Windows 设备仅支持恢复到空库。")
-            apply_snapshot(self.lib, db, data)
-            if snapshot(db) != clear:
+            filtered=apply_snapshot(self.lib, db, data)
+            # Older archives retain exact byte verification of their base
+            # schema. Format 6 also verifies the base tables, while independent
+            # references are checked against their non-destructive merged result.
+            unchanged = snapshot(db,include_references=False)==clear if data["format"]<6 and not filtered else all(
+                [dict(r) for r in db.execute(f"SELECT {cols} FROM {table} WHERE "+
+                    ("memory_id IN (SELECT id FROM memories WHERE user_id='local' AND deleted=0)" if table=="notion_documents" else "user_id='local'")+" ORDER BY rowid")]==data[table]
+                for table,cols in TABLES.items())
+            if not unchanged:
                 raise Problem(409, "还原校验未通过，本次操作已撤回。")
         self.sync()
         return dict(restored=count)

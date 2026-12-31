@@ -85,7 +85,16 @@ class UpdateManifestTests(unittest.TestCase):
         from urllib.error import HTTPError
         from personal_memory.workspace import serve
         from personal_memory.client import Client
-        with tempfile.TemporaryDirectory() as folder,serve(Path(folder)/"test.sqlite3") as server:
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder,patch("personal_memory.workspace.WEB",Path(folder)):
+            (Path(folder)/"update-config.json").write_text(json.dumps({"version":"0.7.0-preview.8","public_key_spki":""}),encoding="utf-8")
+            self._check_unconfigured_update_endpoint(folder,serve,Client)
+
+    def _check_unconfigured_update_endpoint(self,folder,serve,Client):
+        import threading
+        from pathlib import Path
+        from urllib.error import HTTPError
+        with serve(Path(folder)/"test.sqlite3") as server:
             t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
             try:
                 base,key=server.link.split("#")
@@ -97,7 +106,37 @@ class UpdateManifestTests(unittest.TestCase):
                 self.assertFalse(state["enabled"])
                 with self.assertRaises(HTTPError):ui.request("POST","/update/install",{"version":"0.7.0-preview.9"})
                 with self.assertRaises(HTTPError):ui.request("POST","/update/check",{"url":"https://bad.invalid"})
-            finally:server.shutdown();t.join()
+            finally:server.shutdown();t.join();server.server_close()
+    def test_notice_requires_verified_pending_and_persists_only_dismissed_version(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from personal_memory.updates import UpdateService, ReleaseAsset
+        from personal_memory.store import Problem
+        with tempfile.TemporaryDirectory() as folder:
+            config=Path(folder)/"config.json"
+            config.write_text(json.dumps({"version":"0.7.0-preview.8", "public_key_spki":base64.b64encode(self.public).decode()}))
+            directory=Path(folder)/"updates"
+            service=UpdateService(config,directory)
+            self.assertFalse(service.info()["notice"])
+            with self.assertRaises(Problem):
+                service.dispatch("POST","/update/dismiss",{"version":"0.7.0-preview.9"})
+            asset=self.verify()
+            with patch("personal_memory.updates.discover_update",return_value=asset):
+                self.assertTrue(service.dispatch("POST","/update/check",{})["notice"])
+                self.assertFalse(service.dispatch("POST","/update/dismiss",{"version":asset.version})["notice"])
+                fresh=UpdateService(config,directory)
+                self.assertFalse(fresh.dispatch("POST","/update/check",{})["notice"])
+                self.assertEqual(fresh.info()["available"],asset.version)
+            newer=ReleaseAsset("0.7.0-preview.10","v0.7.0-preview.10",asset.name,asset.size,asset.sha256)
+            with patch("personal_memory.updates.discover_update",return_value=newer):
+                self.assertTrue(fresh.dispatch("POST","/update/check",{})["notice"])
+            with patch("personal_memory.updates.discover_update",side_effect=ValueError):
+                with self.assertRaises(Problem):
+                    fresh.dispatch("POST","/update/check",{})
+                self.assertIsNone(fresh.info()["available"])
+                self.assertFalse(fresh.info()["notice"])
+
     def test_installed_grant_uses_fixed_bridge_without_affecting_portable(self):
         import tempfile,sys,os
         from pathlib import Path

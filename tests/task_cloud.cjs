@@ -73,6 +73,7 @@ async function test(){
   right.rows.find(r=>r.id===item('e').id).body='修改乙'
   await go(left);await go(right);await go(left)
   for(const body of ['修改甲','修改乙'])assert.ok(left.rows.some(r=>r.body===body),body)
+  await assert.rejects(go({rows:[task,{id:'L'+'f'.repeat(32),deleted:true}]}))
   await sql.close()
   console.log('OK task SQL isolation, CAS, offline merges, protected conflicts, deletion, wrong key and rollback')
 }

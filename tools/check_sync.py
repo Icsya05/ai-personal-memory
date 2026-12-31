@@ -277,7 +277,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as pw:
         tmp = Path(folder)
         subprocess.run(["javac","-encoding","UTF-8","-cp",jar,"-d",tmp,ROOT/"android/SyncProbe.java",
-                       src/"Engine.java",src/"Archive.java",src/"TaskStore.java"],check=True)
+                       src/"Engine.java",src/"Archive.java",src/"TaskStore.java",src/"ReferenceStore.java"],check=True)
         with subprocess.Popen(["java","-cp",str(jar)+os.pathsep+folder,"app.shiyi.memory.SyncProbe",
                               tmp/"mobile.json"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               text=True,encoding="utf-8") as engine:

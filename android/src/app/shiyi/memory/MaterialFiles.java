@@ -44,9 +44,25 @@ final class MaterialFiles {
     static String hex(byte[] bytes){StringBuilder out=new StringBuilder();for(byte b:bytes)out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();}
     static String fileHash(File f)throws Exception{
         if(Files.isSymbolicLink(f.toPath())||!f.isFile()||f.length()>MAX_FILE)throw new IOException("本地文件无效");
-        MessageDigest md=MessageDigest.getInstance("SHA-256");long n=0;
-        try(InputStream in=new FileInputStream(f)){byte[] b=new byte[65536];int c;while((c=in.read(b))!=-1){n+=c;if(n>MAX_FILE)throw new IOException("文件过大");md.update(b,0,c);}}
-        return hex(md.digest());
+        try(InputStream in=new FileInputStream(f)){return streamHash(in,MAX_FILE);}
+    }
+    static String streamHash(InputStream in,long maximum)throws Exception{
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        long total=0;byte[] bytes=new byte[65536];int n;
+        while((n=in.read(bytes))!=-1){
+            total+=n;
+            if(total>maximum||Thread.currentThread().isInterrupted())throw new IOException("文件过大或操作已取消");
+            digest.update(bytes,0,n);
+        }
+        return hex(digest.digest());
+    }
+    static void copyBounded(InputStream in,OutputStream out,long maximum)throws IOException{
+        long total=0;byte[] bytes=new byte[65536];int n;
+        while((n=in.read(bytes))!=-1){
+            total+=n;
+            if(total>maximum||Thread.currentThread().isInterrupted())throw new IOException("文件过大或操作已取消");
+            out.write(bytes,0,n);
+        }
     }
     static void publicAddress(InetAddress ip)throws IOException{
         if(ip.isAnyLocalAddress()||ip.isLoopbackAddress()||ip.isLinkLocalAddress()||ip.isSiteLocalAddress()||ip.isMulticastAddress())
