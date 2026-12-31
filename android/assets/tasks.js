@@ -130,18 +130,25 @@ function taskMetadata(r){
   return ''
 }
 function taskCompletionEvidence(body){
+  if(typeof body==='string')body=mobileStageParts(body).text;
   if(typeof body!=='string'||body.startsWith('【AI 建议】\n'))return false;
   const parts=body.split(/\n\n(?:【完成依据】\n|完成或状态变更依据：)/);
   return parts.length>1&&!!parts[0].trim()&&!!parts[parts.length-1].trim();
 }
+function mobileStageParts(body=''){
+  const m=body.match(/^【所属阶段：([0-9a-f]{32})】\n/);
+  return {parent:m?.[1]||null,text:m?body.slice(m[0].length):body};
+}
 function actualTaskMilestones(rows){
   const day=today();
-  return rows.filter(r=>r.kind==='milestone'&&r.occurred_on<=day&&!r.body?.startsWith('【AI 建议】\n'));
+  return rows.filter(r=>r.kind==='milestone'&&r.occurred_on<=day&&!mobileStageParts(r.body).text.startsWith('【AI 建议】\n'));
 }
 function mobileTaskProgress(rows){
-  const phases=actualTaskMilestones(rows);
+  const phases=actualTaskMilestones(rows).filter(r=>!mobileStageParts(r.body).parent);
   const done=phases.filter(r=>r.milestone_state==='done');
-  const confirmed=done.filter(r=>taskCompletionEvidence(r.body)).length,total=phases.length;
+  const all=actualTaskMilestones(rows);
+  const confirmed=done.filter(r=>taskCompletionEvidence(r.body)&&all.filter(c=>mobileStageParts(c.body).parent===r.id)
+    .every(c=>c.milestone_state==='done'&&taskCompletionEvidence(c.body))).length,total=phases.length;
   const box=taskBox('taskProgressEvidence');
   if(!total){box.append(node('small','未设置里程碑'));return box}
   const percent=Math.round(confirmed*100/total),bar=document.createElement('progress');
@@ -205,7 +212,7 @@ function renderTasks(){
       tabs.append(taskButton(taskNames[k]||'全部',()=>{taskFilter=k;results()},taskFilter===k?'active':''))
     }
     const term=taskQuery.trim().toLowerCase()
-    const found=rows.filter(r=>(!taskFilter||taskFilter===r.kind)&&
+    const found=rows.filter(r=>(term||r.kind!=='milestone'||!mobileStageParts(r.body).parent)&&(!taskFilter||taskFilter===r.kind)&&
       (!term||Object.keys(taskFields).some(k=>r[k]?.toLowerCase().includes(term))))
     if(!found.length)list.append(node('p',term?'没有匹配内容':'还没有记录','hint'))
     let offset=0
@@ -381,6 +388,22 @@ function taskDetail(t,r,index){
   box.append(header,node('small',r.occurred_on+' · '+(r.stage||taskNames[r.kind])),actions)
   if(taskMetadata(r))box.append(node('p',taskMetadata(r),'taskMeta'))
   if(pages.length>1)box.append(taskBox('line',prev,pageLabel,next))
+  if(r.kind==='milestone'){
+    const relation=mobileStageParts(r.body);body.textContent=relation.text;
+    if(!relation.parent){
+      const children=actualTaskMilestones(taskEntries(t.id)).filter(c=>mobileStageParts(c.body).parent===r.id);
+      const confirmed=children.filter(c=>c.milestone_state==='done'&&taskCompletionEvidence(c.body)).length;
+      const nested=taskBox('taskProgressEvidence',node('strong','小进度 · '+confirmed+' / '+children.length+' 有据完成'));
+      if(children.length){const bar=document.createElement('progress');bar.max=100;bar.value=Math.round(confirmed*100/children.length);nested.append(bar);}
+      for(const child of children)nested.append(taskButton(child.title+' · '+milestoneStates[child.milestone_state],()=>{
+        box.close();taskDetail(t,child,-1);
+      }));
+      if(t.status==='active'&&r.milestone_state!=='done')nested.append(taskButton('＋ 添加小进度',()=>{
+        box.close();taskEditor('milestone',undefined,false,r);
+      }));
+      box.append(nested);
+    }
+  }
   box.append(body)
   for(const k of ['next_step','source','knowledge','ability','method','family','approach','gap'])
     if(r[k])box.append(node('p',taskFields[k]+' · '+r[k]))
@@ -414,7 +437,7 @@ function taskDetail(t,r,index){
   }
   box.showModal();box.scrollTop=0
 }
-function taskEditor(kind,old,fileRegistration=false){
+function taskEditor(kind,old,fileRegistration=false,parent=null){
   const form=el('taskForm'),fields=el('taskFields'),editingStamp=taskState.stamp
   clear(fields)
   const dialog=el('taskEdit')
@@ -425,7 +448,7 @@ function taskEditor(kind,old,fileRegistration=false){
     const field=node(area?'textarea':'input');field.name=k;field.maxLength=max;field.required=required
     if(area)field.rows=area
     if(['occurred_on','target_on','due_on','valid_until'].includes(k))field.type='date'
-    field.value=old?.[k]||(k==='occurred_on'?today():'')
+    field.value=k==='body'&&kind==='milestone'?mobileStageParts(old?.body||'').text:(old?.[k]||(k==='occurred_on'?today():''))
     label.append(field);fields.append(label)
   }
   function choice(k,name,options,value){
@@ -440,6 +463,7 @@ function taskEditor(kind,old,fileRegistration=false){
     if(!fileRegistration)input('body',kind==='material'?1500000:8000,4,kind!=='material')
     if(kind==='progress')input('next_step',320,2)
     if(kind==='material'){input('source',1000);input('edition',80);input('valid_until',10);fields.append(node('small',fileRegistration?'登记第一层文件名。可填直接 HTTPS 地址和 sha256: 校验值，原件留在本机。':'仅链接资料可不填正文；版本可附 sha256: 后跟64位校验值。'))}
+    if(kind==='milestone'&&parent)fields.append(node('small','所属大阶段 · '+parent.title));
     if(kind==='milestone'){choice('milestone_state','阶段状态',milestoneStates,'planned');input('due_on',10);input('completion_evidence',2000,2)}
     if(kind==='attempt'){
       choice('stage','完成情况',Object.fromEntries(taskKinds.map(v=>[v,v])),taskKinds[0])
@@ -469,6 +493,8 @@ function taskEditor(kind,old,fileRegistration=false){
         const v=key==='body'&&kind==='material'?value.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g,''):value.trim()
         if(v)item[key]=v;else delete item[key]
       }
+      if(kind==='milestone'&&parent)item.body='【所属阶段：'+parent.id+'】\n'+(item.body||'');
+      else if(kind==='milestone'&&old){const prior=mobileStageParts(old.body);if(prior.parent)item.body='【所属阶段：'+prior.parent+'】\n'+(item.body||'');}
       if(kind==='milestone'&&item.milestone_state==='done'){
         if(old?.milestone_state!=='done'&&!completion)throw Error('请填写实际完成依据');
         if(completion)item.body=(item.body||'')+'\n\n【完成依据】\n'+completion;

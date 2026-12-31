@@ -222,26 +222,102 @@ MILESTONE_EVIDENCE = "\n\n【完成依据】\n"
 MILESTONE_AI_EVIDENCE = "\n\n完成或状态变更依据："
 
 def completion_evidence(body):
+    if isinstance(body,str):body=stage_parts(body)[1]
     if not isinstance(body,str) or body.startswith("【AI 建议】\n"):
         return False
     parts=re.split(r"\n\n(?:【完成依据】\n|完成或状态变更依据：)",body)
     return len(parts)>1 and bool(parts[0].strip() and parts[-1].strip())
 
 MILESTONE_SUGGESTION = "【AI 建议】\n"
+
+# Readable v1-compatible envelope: older clients retain the relationship in
+# body instead of silently dropping an unknown wire field.
+STAGE_PREFIX = re.compile(r"^【所属阶段：([0-9a-f]{32})】\n")
+
+def stage_parts(body):
+    match=STAGE_PREFIX.match(body or "")
+    return (match.group(1),body[match.end():]) if match else (None,body or "")
+
+def stage_children(db,ident,parent):
+    marker="【所属阶段："+parent+"】\n"
+    return db.execute("""SELECT id,version,title,milestone_state,due_on,occurred_on,body
+        FROM project_entries WHERE task_id=? AND kind='milestone'
+        AND substr(body,1,?)=? ORDER BY due_on='',due_on,occurred_on,id""",
+        (ident,len(marker),marker)).fetchall()
+
+def stage_stats(rows):
+    confirmed=sum(r["milestone_state"]=="done" and completion_evidence(r["body"]) for r in rows)
+    unverified=sum(r["milestone_state"]=="done" for r in rows)-confirmed
+    return dict(total=len(rows),confirmed=confirmed,unverified=unverified,
+                percent=(confirmed*100+len(rows)//2)//len(rows) if rows else None)
+
+def prepare_stage(db,header,data,old):
+    data=dict(data)
+    prior=stage_parts(old["body"])[0] if old and old["kind"]=="milestone" else None
+    if not isinstance(data.get("body",""),str):raise Problem(400,"阶段正文无效")
+    incoming,body=stage_parts(data.get("body",""))
+    parent=data.get("parent_id",incoming or prior) or None
+    if parent is not None and (not isinstance(parent,str) or not re.fullmatch("[a-f0-9]{32}",parent)):
+        raise Problem(400,"无效的所属阶段")
+    if incoming and incoming!=parent:
+        raise Problem(409,"所属阶段不一致")
+    if parent:
+        row=db.execute("SELECT * FROM project_entries WHERE task_id=? AND id=? AND kind='milestone'",
+                       (header["id"],parent)).fetchone()
+        if not row or stage_parts(row["body"])[0] or (old and old["id"]==parent):
+            raise Problem(400,"小进度只能属于同一任务的一级阶段")
+        if old and stage_children(db,header["id"],old["id"]):
+            raise Problem(409,"已有小进度的阶段不能移入其他阶段")
+        if row["milestone_state"]=="done" and completion_evidence(row["body"]) and data.get("milestone_state")!="done":
+            raise Problem(409,"请先重新打开已完成的大阶段")
+    if old and old["kind"]=="milestone" and not prior:
+        children=stage_children(db,header["id"],old["id"])
+        if data.get("milestone_state")=="done" and any(
+            r["milestone_state"]!="done" or not completion_evidence(r["body"]) for r in children):
+            raise Problem(409,"请先完成并核实所有小进度")
+    data["body"]=("【所属阶段："+parent+"】\n" if parent else "")+body
+    return data
+
 MILESTONE_ACTUAL = """task_id=? AND kind='milestone' AND occurred_on<=?
     AND substr(body,1,?)<>?"""
 
 
 def milestone_progress(db,ident):
-    total=confirmed=unverified=0
     args=(ident,date.today().isoformat(),len(MILESTONE_SUGGESTION),MILESTONE_SUGGESTION)
-    for r in db.execute(f"SELECT milestone_state,body FROM project_entries WHERE {MILESTONE_ACTUAL}",args):
-        total+=1
-        if r["milestone_state"]=="done":
-            if completion_evidence(r["body"]):confirmed+=1
-            else:unverified+=1
-    return dict(total=total,confirmed=confirmed,unverified=unverified,
-                percent=(confirmed*100+total//2)//total if total else None)
+    rows=db.execute(f"SELECT id,milestone_state,body FROM project_entries WHERE {MILESTONE_ACTUAL}",args).fetchall()
+    children={}
+    for row in rows:
+        parent,_=stage_parts(row["body"])
+        if parent:children.setdefault(parent,[]).append(row)
+    roots=[r for r in rows if not stage_parts(r["body"])[0]]
+    stats=stage_stats(roots)
+    for r in roots:
+        if r["milestone_state"]=="done" and completion_evidence(r["body"]) and any(
+            c["milestone_state"]!="done" or not completion_evidence(c["body"]) for c in children.get(r["id"],[])):
+            stats["confirmed"]-=1;stats["unverified"]+=1
+    if stats["total"]:stats["percent"]=(stats["confirmed"]*100+stats["total"]//2)//stats["total"]
+    return stats
+
+
+def owner_stage_children(lib,ident,parent,offset):
+    if type(offset) is not int or not 0<=offset<=100000 or not re.fullmatch("[a-f0-9]{32}",parent):
+        raise Problem(400,"阶段或页码无效")
+    with lib.connection() as db:
+        db.execute("BEGIN")
+        task(db,ident)
+        root=db.execute("SELECT body FROM project_entries WHERE task_id=? AND id=? AND kind='milestone'",
+                        (ident,parent)).fetchone()
+        if not root or stage_parts(root["body"])[0]:
+            raise Problem(404,"未找到一级阶段")
+        rows=[r for r in stage_children(db,ident,parent) if r["occurred_on"]<=date.today().isoformat()
+              and not stage_parts(r["body"])[1].startswith(MILESTONE_SUGGESTION)]
+        result=[]
+        for r in rows[offset:offset+10]:
+            item=dict(r); body=item.pop("body")
+            item["confirmed"]=item["milestone_state"]=="done" and completion_evidence(body)
+            result.append(item)
+        return dict(progress=stage_stats(rows),milestones=result,page_size=10,
+                    next_offset=offset+10 if len(rows)>offset+10 else None)
 
 
 def owner_milestone_page(lib,ident,offset):
@@ -255,13 +331,17 @@ def owner_milestone_page(lib,ident,offset):
         args=(ident,date.today().isoformat(),len(MILESTONE_SUGGESTION),MILESTONE_SUGGESTION,size+1,offset)
         rows=db.execute(f"""SELECT id,version,title,milestone_state,due_on,occurred_on,body
             FROM project_entries WHERE {MILESTONE_ACTUAL}
+            AND substr(body,1,6)<>'【所属阶段：'
             ORDER BY due_on='',due_on,occurred_on,id LIMIT ? OFFSET ?""",args).fetchall()
-    result=[]
-    for row in rows[:size]:
-        entry=dict(row)
-        body=entry.pop("body")
-        entry["confirmed"]=entry["milestone_state"]=="done" and completion_evidence(body)
-        result.append(entry)
+        result=[]
+        for row in rows[:size]:
+            entry=dict(row); body=entry.pop("body")
+            children=[r for r in stage_children(db,ident,entry["id"])
+                if r["occurred_on"]<=date.today().isoformat() and not stage_parts(r["body"])[1].startswith(MILESTONE_SUGGESTION)]
+            entry["children_progress"]=stage_stats(children)
+            entry["confirmed"]=(entry["milestone_state"]=="done" and completion_evidence(body)
+                and all(r["milestone_state"]=="done" and completion_evidence(r["body"]) for r in children))
+            result.append(entry)
     return dict(progress=stats,milestones=result,page_size=size,next_offset=offset+size if len(rows)>size else None)
 
 
@@ -774,6 +854,12 @@ def writable(header,client):
 
 def save_entry(db,client,header,data,old=None):
     writable(header,client)
+    if data.get("kind")=="milestone":
+        data=prepare_stage(db,header,data,old)
+    elif data.get("parent_id"):
+        raise Problem(400,"仅阶段可以设置所属阶段")
+    if old and old["kind"]=="milestone" and data.get("kind")!="milestone" and stage_children(db,header["id"],old["id"]):
+        raise Problem(409,"请先移除该阶段的小进度")
     values=content(data)
     if values["kind"]=="material" and values["body"]==local_materials.MARKER and client["role"]!="owner":
         raise Problem(403,"仅本人可登记本机资料文件。")
@@ -1111,6 +1197,8 @@ def dispatch(lib,verb,path,data):
         return extract(data)
     if (verb,path)==("POST","/projects/handoff"):
         return handoff_preview(lib,data,date.today())
+    if (verb,path)==("POST","/projects/stage-children"):
+        return owner_stage_children(lib,string(data,"task_id",32),string(data,"parent_id",32),data.get("offset",0))
     if (verb,path)==("POST","/projects/milestone-page"):
         return owner_milestone_page(lib,string(data,"task_id",32),data.get("offset",0))
     if (verb,path)==("POST","/projects/view"):
@@ -1133,6 +1221,8 @@ def dispatch(lib,verb,path,data):
                     return dict(old)
                 check_version(old,data)
             if verb=="DELETE":
+                if old["kind"]=="milestone" and stage_children(db,ident,old["id"]):
+                    raise Problem(409,"请先删除该阶段的小进度")
                 if old["kind"]=="link":
                     from .task_cloud import remember_unlink
                     remember_unlink(db,old["id"])
@@ -1186,3 +1276,23 @@ def manage(db,verb,data,*,new_id=None):
                (SELECT app FROM project_access WHERE task_id=?) AND app NOT IN
                (SELECT id FROM workspace_grants WHERE active=1 AND task_access=1)""",(ident,ident))
     return task(db,ident)
+
+
+def remember_linked(lib, client, run, data, validate_new=None):
+    """Write an explicitly associated self memory and its task edge atomically.
+
+    A run belongs to the calling app, not merely to a matching task title.
+    No permission is expanded. Failure rolls back the memory as well as the edge.
+    """
+    if data.get("subject")!="self":
+        raise Problem(400,"仅可关联本人记忆")
+    with lib.connection(write=True) as db:
+        _task_writer(db,client)
+        header=resolve(db,client,run)
+        writable(header,client)
+        created,row=lib.create(data,client,transaction=db,validate_new=validate_new)
+        edge=save_entry(db,client,header,dict(kind="link",source_id="memory-link:"+row["id"],
+            occurred_on=data["occurred_on"],ref_id=row["id"],ref_version=row["version"]))
+        from .backup import snapshot
+        snapshot(db)
+        return created,row,edge,header["id"]

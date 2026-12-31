@@ -43,7 +43,7 @@ final class TaskStore {
         finally{Arrays.fill(clear,(byte)0);}
         if(data.optInt("taskArchive")!=1&&data.optInt("taskArchive")!=2)throw new IOException("请选择手机长任务备份");
         JSONArray rows=data.getJSONArray("rows");
-        Map<String,String> ids=new HashMap<>();
+        Map<String,String> ids=new HashMap<>(),entryIds=new HashMap<>();
         Set<String> seen=new HashSet<>();
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
@@ -75,7 +75,8 @@ final class TaskStore {
                 }
                 if(parent==null||!row.getString("kind").matches("material|attempt|progress|milestone")||
                     row.getString("body").trim().isEmpty())throw new IOException("任务记录无效");
-                row.put("task_id",parent).put("id",uuid());
+                String newId=uuid();entryIds.put(row.getString("id"),newId);
+                row.put("task_id",parent).put("id",newId);
             }else{
                 String title=row.getString("title");
                 int end=title.offsetByCodePoints(0,Math.min(90,title.codePointCount(0,title.length())));
@@ -84,7 +85,17 @@ final class TaskStore {
             }
         }
         JSONArray copies=new JSONArray();
-        for(int i=0;i<rows.length();i++)if(!"link".equals(rows.getJSONObject(i).optString("kind")))copies.put(rows.getJSONObject(i));
+        for(int i=0;i<rows.length();i++){
+            JSONObject r=rows.getJSONObject(i);
+            if("link".equals(r.optString("kind")))continue;
+            String parent="milestone".equals(r.optString("kind"))?stageParent(r.optString("body")):"";
+            if(!parent.isEmpty()){
+                String mapped=entryIds.get(parent);
+                if(mapped==null)throw new IOException("小进度缺少所属阶段");
+                r.put("body",r.getString("body").replace("【所属阶段："+parent+"】","【所属阶段："+mapped+"】"));
+            }
+            copies.put(r);
+        }
         return new Preview(read().getString("stamp"),copies,ids.size());
     }
     synchronized void restore(Preview preview)throws Exception{
@@ -318,6 +329,13 @@ final class TaskStore {
             JSONArray rows=current.getJSONArray("rows"),keep=new JSONArray();
             String id=in.getString("id");
             if(!id.matches("T[A-F0-9]{12}|L?[0-9a-f]{32}"))throw new IOException("编号无效");
+            if(id.matches("[0-9a-f]{32}")){
+                for(int i=0;i<rows.length();i++){
+                    JSONObject r=rows.getJSONObject(i);
+                    if("milestone".equals(r.optString("kind"))&&id.equals(stageParent(r.optString("body"))))
+                        throw new IOException("请先删除该阶段的小进度");
+                }
+            }
             for(int i=0;i<rows.length();i++){
                 JSONObject item=rows.getJSONObject(i);
                 if(!id.equals(item.getString("id"))&&!id.equals(item.optString("task_id")))keep.put(item);
@@ -346,6 +364,7 @@ final class TaskStore {
                     at=i;
                 }
             }
+            if("milestone".equals(item.optString("kind")))validateStageChange(all,item,at);
             if("milestone".equals(item.optString("kind"))&&"done".equals(item.optString("milestone_state"))){
                 JSONObject prior=at<0?null:all.getJSONObject(at);
                 if(!completionEvidence(item.optString("body"))||(prior!=null&&!"done".equals(prior.optString("milestone_state"))&&
@@ -372,7 +391,34 @@ final class TaskStore {
         "(?:登录密码|同步口令|恢复码|私钥|API.?密钥|身份证号?|银行卡|银行账号|验证码|password|private.?key|access.?token)",java.util.regex.Pattern.CASE_INSENSITIVE);
     private static final java.util.regex.Pattern CREDENTIAL=java.util.regex.Pattern.compile(
         "(?:密码|口令|密钥|token|password|secret)\\s*[:=：]\\s*\\S{4,}|\\bsk-[A-Za-z0-9_-]{16,}|\\bBearer\\s+[A-Za-z0-9._~-]{20,}",java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern STAGE_PARENT=java.util.regex.Pattern.compile("^【所属阶段：([0-9a-f]{32})】\\n");
+    private static String stageParent(String body){
+        java.util.regex.Matcher m=STAGE_PARENT.matcher(body==null?"":body);
+        return m.find()?m.group(1):"";
+    }
+    private static void validateStageChange(JSONArray rows,JSONObject item,int at)throws Exception{
+        String id=item.getString("id"),task=item.optString("task_id"),parent=stageParent(item.optString("body"));
+        JSONObject target=null;boolean hasChildren=false,unfinished=false;
+        for(int i=0;i<rows.length();i++){
+            if(i==at)continue;
+            JSONObject r=rows.getJSONObject(i);
+            if(!task.equals(r.optString("task_id"))||!"milestone".equals(r.optString("kind")))continue;
+            if(r.getString("id").equals(parent))target=r;
+            if(stageParent(r.optString("body")).equals(id)){
+                hasChildren=true;
+                if(!"done".equals(r.optString("milestone_state"))||!completionEvidence(r.optString("body")))unfinished=true;
+            }
+        }
+        if(!parent.isEmpty()){
+            if(parent.equals(id)||target==null||!stageParent(target.optString("body")).isEmpty()||hasChildren)
+                throw new IOException("小进度只能属于同一任务的一级阶段");
+            if("done".equals(target.optString("milestone_state"))&&completionEvidence(target.optString("body"))&&
+               !"done".equals(item.optString("milestone_state")))throw new IOException("请先重新打开已完成的大阶段");
+        }
+        if(unfinished&&"done".equals(item.optString("milestone_state")))throw new IOException("请先完成并核实所有小进度");
+    }
     private static boolean completionEvidence(String body){
+        body=STAGE_PARENT.matcher(body).replaceFirst("");
         if(body.startsWith("【AI 建议】\n"))return false;
         String[] parts=body.split("\\n\\n(?:【完成依据】\\n|完成或状态变更依据：)",-1);
         return parts.length>1&&!parts[0].trim().isEmpty()&&!parts[parts.length-1].trim().isEmpty();
@@ -566,6 +612,9 @@ final class TaskStore {
             String body=entry.getString("body")+(evidence.isEmpty()?"":"\n\n完成或状态变更依据："+evidence);
             if(body.codePointCount(0,body.length())>8000)throw new IOException("Evidence is too long");
             entry.put("milestone_state",state).put("body",body).put("updated_at",now);
+            int stageIndex=-1;
+            for(int i=0;i<rows.length();i++)if(id.equals(rows.getJSONObject(i).optString("id"))){stageIndex=i;break;}
+            validateStageChange(rows,entry,stageIndex);
             if(!aiSafe(entry))throw new IOException("Invalid evidence");
             return write(current).put("task_id",parent).put("id",id);
         }

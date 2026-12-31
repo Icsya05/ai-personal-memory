@@ -43,6 +43,16 @@ def verify_windows_bundle(path,config,project=None):
             if name=="PersonalMemory/_internal/certifi/cacert.pem":
                 if b"PRIVATE KEY" in archive.read(name):raise ValueError("Unexpected private key in CA bundle")
                 continue
+            if name=="PersonalMemory/_internal/codex-rejected-cas.pem":
+                # The frozen SSL runtime needs this public OpenSSL trust-policy
+                # certificate. Accept only the exact policy shipped by the
+                # build's Python runtime, never arbitrary PEM files.
+                import ssl
+                policy=Path(ssl.__file__).with_name("codex-rejected-cas.pem")
+                contents=archive.read(name)
+                if not policy.is_file() or contents!=policy.read_bytes() or b"PRIVATE KEY" in contents or b"BEGIN TRUSTED CERTIFICATE" not in contents:
+                    raise ValueError("Unexpected SSL policy certificate")
+                continue
             if extension in (".sqlite",".sqlite3",".db",".env",".jks",".pfx",".p12",".pem",".key",".keystore",".dpapi") or Path(name).name.lower() in (".env","clients.json"):
                 raise ValueError("Unexpected private file in portable release")
     return True

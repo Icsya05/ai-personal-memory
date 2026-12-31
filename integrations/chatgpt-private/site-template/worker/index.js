@@ -34,11 +34,14 @@ const taskRevision={type:'integer',minimum:0,description:'Task revision returned
 const requestField={request_id:fields.request_id,expected_revision:taskRevision};
 const taskTools=[
  taskReadTool('shiyi_task_associations','Read explicitly linked memories for an authorized task ID, or tasks for a memory ID. Optional keyword filter. Both grants required. Links are not proof of achievement. Restart pagination if any revision changes.',{target:{type:'string',pattern:'^(T[A-F0-9]{12}|[a-f0-9]{32})$'},query:{type:'string',maxLength:200},offset:pageFields.offset,limit:{type:'integer',minimum:1,maximum:6}},['target']),
+ writeTool('shiyi_task_link','Explicitly link an existing authorized personal memory to an active task. First verify the exact task and memory IDs; do not duplicate the memory or link merely similar topics. Both domains need write permission. Queued is not saved; check shiyi_task_link_status after device sync.',{request_id:fields.request_id,task_id:taskId,ref_id:{type:'string',pattern:'^[a-f0-9]{32}$'}},['task_id','ref_id']),
+ taskReadTool('shiyi_task_link_status','Check whether an explicit task-memory link was applied by the native device.',{request_id:fields.request_id},['request_id']),
  taskReadTool('shiyi_task_list','List actual structured long tasks and current task revision, only if this connection is authorized for tasks.',pageFields),
- taskReadTool('shiyi_task_open','Open a real long task by ID, with paginated milestones and progress evidence. Never treat a plan as completed without evidence.',{...pageFields,task_id:taskId},['task_id']),
+ taskReadTool('shiyi_task_open','Open a real long task by ID, with paginated milestones and progress evidence. On the first page also attempt to include explicitly linked memories when both grants are available; use shiyi_task_associations for further pages. Never treat a plan or a link as completed evidence.',{...pageFields,task_id:taskId},['task_id']),
  writeTool('shiyi_task_create','Create one actual structured task with its initial planned/active milestones. Not an ordinary memory. Report queued until shiyi_task_status confirms applied.',{...requestField,title:taskTitle,goal:taskGoal,occurred_on:taskDay,target_on:taskDay,milestones:{type:'array',maxItems:50,items:{type:'object',properties:{title:{type:'string',maxLength:180},body:{type:'string',maxLength:8000},milestone_state:{type:'string',enum:['planned','active']},due_on:taskDay},required:['title','body','milestone_state'],additionalProperties:false}}},['title','goal','occurred_on','milestones']),
  writeTool('shiyi_task_update','Update task goals, title, target date or status using the task revision returned by a prior list/open.',{...requestField,task_id:taskId,title:taskTitle,goal:taskGoal,target_on:{type:'string'},status:{type:'string',enum:['active','paused','done']}},['task_id','expected_revision']),
  writeTool('shiyi_task_add_progress','Record a verified progress event and optional next step; distinguish actual results from plans.',{...requestField,task_id:taskId,title:{type:'string',maxLength:180},body:{type:'string',maxLength:8000},occurred_on:taskDay,next_step:{type:'string',maxLength:320}},['task_id','expected_revision','title','body','occurred_on']),
+ writeTool('shiyi_task_register_material','Register a user-provided public HTTPS download link as task material metadata only. Do not upload files or include credentials, query tokens, local paths or private document text. Check status after device sync.',{...requestField,task_id:taskId,title:{type:'string',minLength:1,maxLength:180},source:{type:'string',minLength:1,maxLength:1000},occurred_on:taskDay},['task_id','expected_revision','title','source','occurred_on']),
  writeTool('shiyi_task_set_milestone','Update a milestone status. Done requires concrete evidence, not a prediction or elapsed time.',{...requestField,task_id:taskId,entry_id:{type:'string',pattern:'^[a-f0-9]{32}$'},milestone_state:milestoneState,evidence:{type:'string',maxLength:2000}},['task_id','expected_revision','entry_id','milestone_state']),
  taskReadTool('shiyi_task_status','Check a previously submitted structured task request. Only applied is a confirmed save.',{request_id:fields.request_id},['request_id'])
 ];
@@ -128,6 +131,8 @@ export function createBackend(url,apiKey,fetcher=fetch){
     recallV2:(cap,instance,query)=>rpc('shiyi_site_v2_recall',{capability:cap,instance_id:instance,query}),
     writeV2:(cap,instance,request,operation,known,record)=>rpc('shiyi_site_v2_write',{capability:cap,instance_id:instance,request_id:request,operation,known,record}),
     associationRead:(cap,instance,target,query,start_at,page_size)=>rpc('shiyi_site_association_v1_read',{capability:cap,instance_id:instance,target,query,start_at,page_size}),
+    linkWrite:(cap,instance,request_id,task_id,ref_id)=>rpc('shiyi_site_task_link_enqueue',{capability:cap,instance_id:instance,request_id,task_id,ref_id}),
+    linkStatus:(cap,instance,request_id)=>rpc('shiyi_site_task_link_status',{capability:cap,instance_id:instance,request_id}),
     taskRead:(cap,instance,task_id,start_at,page_size)=>rpc('shiyi_site_task_v1_read',{capability:cap,instance_id:instance,task_id,start_at,page_size}),
     taskWrite:(cap,instance,request_id,operation,known,record)=>rpc('shiyi_site_task_v1_write',{capability:cap,instance_id:instance,request_id,operation,known,record}),
     taskStatus:(cap,instance,request_id)=>rpc('shiyi_site_task_v1_status',{capability:cap,instance_id:instance,request_id}),
@@ -192,11 +197,12 @@ function cleanTaskPage(value,bundle,query){
   if(!Number.isSafeInteger(value?.revision)||value.revision<0||!['reader','writer'].includes(value.permission)||!Array.isArray(value.rows)||value.rows.length>query.limit||
      !(value.next==null||Number.isSafeInteger(value.next)&&value.next>query.offset))throw Error('Invalid task page');
   const headerFields=['id','title','goal','status','target_on','updated_at'];
-  const entryFields=['id','task_id','kind','title','body','occurred_on','next_step','milestone_state','due_on','updated_at'];
+  const entryFields=['id','task_id','kind','title','body','occurred_on','next_step','milestone_state','due_on','updated_at','source'];
   const clean=(r,header)=>{
-    if(!r||typeof r!=='object'||(header?!validTaskId(r.id):!validInstance(r.id)||r.task_id!==query.id||!['milestone','progress'].includes(r.kind))||
+    if(!r||typeof r!=='object'||(header?!validTaskId(r.id):!validInstance(r.id)||r.task_id!==query.id||!['milestone','progress','material'].includes(r.kind))||
       typeof r.title!=='string'||r.title.length>360)throw Error('Invalid task row');
-    const keys=header?headerFields:entryFields;
+    if(!header&&r.kind==='material'&&(r.body!=='已登记下载链接，原文件不在云端。'||!validMaterialLink(r.source)))throw Error('Invalid material projection');
+    const keys=header?headerFields:r.kind==='material'?entryFields:entryFields.filter(k=>k!=='source');
     return Object.fromEntries(keys.filter(k=>typeof r[k]==='string').map(k=>[k,r[k]]));
   };
   const data={revision:value.revision,permission:value.permission,rows:value.rows.map(r=>clean(r,query.id===null)),next:value.next??null};
@@ -204,6 +210,10 @@ function cleanTaskPage(value,bundle,query){
   const encoded=JSON.stringify(data);
   if(encoded.includes(bundle.capability)||encoded.includes(bundle.refresh))throw Error('Unexpected credential');
   return data;
+}
+function validMaterialLink(s){
+  return typeof s==='string'&&s.length<=1000&&/^https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*[.][A-Za-z]{2,63}\/[A-Za-z0-9_./%~-]+$/.test(s)&&
+    !/^https:\/\/(?:localhost|[^/]*[.]local)\//i.test(s);
 }
 function cleanTaskReceipt(result,request){
   if(!['queued','applied','conflict'].includes(result?.status)||result.request_id!==request)throw Error('Invalid task receipt');
@@ -227,15 +237,40 @@ async function callTask(backend,bundle,instance,name,args){
   }
   if(name==='shiyi_task_list'||name==='shiyi_task_open'){
     const query=taskReadArgs(name,args);
-    return cleanTaskPage(await backend.taskRead(bundle.capability,instance,query.id,query.offset,query.limit),bundle,query);
+    const page=cleanTaskPage(await backend.taskRead(bundle.capability,instance,query.id,query.offset,query.limit),bundle,query);
+    // Associations require separate ordinary-memory and task grants. Do not
+    // silently substitute a fuzzy search or fail the task when unavailable.
+    if(query.id!==null&&query.offset===0){
+      try{
+        const links=await callTask(backend,bundle,instance,'shiyi_task_associations',{target:query.id,offset:0,limit:6});
+        if(links.revision!==page.revision)
+          throw Error('Association revision changed');
+        page.linked_memories=links.memories;
+        page.association_page={vault_revision:links.vault_revision,association_revision:links.association_revision,
+          next:links.next,continue_with:'shiyi_task_associations',target:query.id};
+      }catch{
+        page.association_status='unavailable_or_not_synced';
+      }
+    }
+    return page;
+  }
+  if(name==='shiyi_task_link'||name==='shiyi_task_link_status'){
+    const request=args.request_id??(name==='shiyi_task_link'?crypto.randomUUID():null);
+    if(!validUUID(request))throw Error('Invalid link request');
+    if(name==='shiyi_task_link'&&(!validTaskId(args.task_id)||!validInstance(args.ref_id)))throw Error('Invalid link target');
+    const result=name==='shiyi_task_link'
+      ?await backend.linkWrite(bundle.capability,instance,request,args.task_id,args.ref_id)
+      :await backend.linkStatus(bundle.capability,instance,request);
+    return cleanTaskReceipt(result,request);
   }
   if(name==='shiyi_task_status'){
     if(!validUUID(args.request_id))throw Error('Invalid task request ID');
     return cleanTaskReceipt(await backend.taskStatus(bundle.capability,instance,args.request_id),args.request_id);
   }
-  const op={shiyi_task_create:'create_task',shiyi_task_update:'update_task',shiyi_task_add_progress:'add_progress',shiyi_task_set_milestone:'set_milestone'}[name];
+  const op={shiyi_task_create:'create_task',shiyi_task_update:'update_task',shiyi_task_add_progress:'add_progress',shiyi_task_register_material:'add_material_link',shiyi_task_set_milestone:'set_milestone'}[name];
   const {request_id:request=crypto.randomUUID(),expected_revision,...record}=args;
   if(!validUUID(request))throw Error('Invalid task request ID');
+  if(op==='add_material_link'&&!validMaterialLink(record.source))throw Error('Invalid public material URL');
   if(op!=='create_task'&&!validTaskId(record.task_id))throw Error('Invalid target');
   const known=expected_revision===undefined&&op==='create_task'?(await backend.taskRead(bundle.capability,instance,null,0,1)).revision:expected_revision;
   if(!Number.isSafeInteger(known)||known<0)throw Error('Invalid task revision');

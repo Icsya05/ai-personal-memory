@@ -135,7 +135,11 @@ async function taskFileFolder(id){
   await refreshList(state);
 }
 
-function taskEntry(kind,row){
+function stageBody(body=''){
+  const match=body.match(/^【所属阶段：([0-9a-f]{32})】\n/);
+  return {parent:match?.[1]||null,text:match?body.slice(match[0].length):body};
+}
+function taskEntry(kind,row,parent=null){
   if(kind==='material'&&row?.body===taskFileMarker){taskFileEntry(taskId,row);return;}
   const id=taskId,items=[tInput('标题','title',row?.title)];
   if(kind==='material'){
@@ -167,7 +171,8 @@ function taskEntry(kind,row){
     tSelect('阶段状态','milestone_state',milestones,row?.milestone_state||'planned'),
     tInput('计划完成日期（可选）','due_on',row?.due_on,'date',10,false)));
   items.push(tInput(({milestone:'完成标准或说明',material:'资料正文',progress:'进展、卡点与下次起点',attempt:'问题与实际作答'})[kind],
-    'body',row?.body,'area',kind==='material'?1500000:8000,kind!=='material'));
+    'body',kind==='milestone'?stageBody(row?.body).text:row?.body,'area',kind==='material'?1500000:8000,kind!=='material'));
+  if(kind==='milestone'&&parent)items.unshift(node('small','所属大阶段 · '+parent.title));
   if(kind==='milestone')items.push(tInput('完成依据（标记完成时填写）','completion_evidence','','area',2000,false));
   if(kind==='attempt'){
     const states=['过程记录','独立完成','提示后完成','仍有疑问','看过答案'];
@@ -216,7 +221,8 @@ function taskEntry(kind,row){
       if(!directMaterialURL(values.source))throw Error('请填写资料正文或直接 HTTPS 下载链接。');
       values.body='远程资料引用：使用时按需下载原文件。';
     }
-    await api('/projects/entry',row?'PATCH':'POST',{...values,kind,task_id:id,id:row?.id,version:row?.version});
+    await api('/projects/entry',row?'PATCH':'POST',{...values,kind,task_id:id,id:row?.id,version:row?.version,
+      ...(kind==='milestone'&&parent?{parent_id:parent.id}:{})});
     taskTerm='';taskFacets={};taskTab=kind;
   },row&&{warning:'删除这条任务记录？',act:()=>api('/projects/entry','DELETE',{task_id:id,id:row.id,version:row.version})});
   if(kind==='attempt'){
@@ -374,12 +380,31 @@ function taskDossier(task,result,turn){
     if(!current())return;
     if(detail.version!==stage.version)throw Error('阶段已更新，请刷新后查看。');
     const dialog=node('dialog','','taskDialog fdStageDialog');
-    const parts=detail.body.split(/\n\n(?:【完成依据】\n|完成或状态变更依据：)/);
+    const relation=stageBody(detail.body);
+    const parts=relation.text.split(/\n\n(?:【完成依据】\n|完成或状态变更依据：)/);
     const fields=tBox('taskFields',node('h2',detail.title),
       node('small',stageLabel(stage)+(stage.due_on?' · 计划 '+stage.due_on:'')));
     fields.append(node('p',parts[0]||detail.body));
     if(stage.confirmed&&parts.length>1)fields.append(node('strong','完成依据'),node('p',parts.at(-1)));
     else if(stage.milestone_state==='done')fields.append(node('p','这条完成记录尚无可核实的依据。'));
+    if(!relation.parent){
+      const children=tBox('fdChildStages'),childStatus=node('small');
+      async function childPage(offset=0){
+        const data=await api('/projects/stage-children','POST',{task_id:task.id,parent_id:stage.id,offset});
+        if(!dialog.isConnected)return;
+        children.replaceChildren(node('strong','小进度 · '+data.progress.confirmed+' / '+data.progress.total+' 有据完成'));
+        if(data.progress.total){const bar=node('progress');bar.max=100;bar.value=data.progress.percent||0;children.append(bar);}
+        for(const child of data.milestones)children.append(tButton(child.title+' · '+stageLabel(child),
+          e=>submit(e.currentTarget,()=>openStage(child)),'fdChildRow'));
+        if(data.next_offset!==null)children.append(tButton('更多小进度',e=>submit(e.currentTarget,()=>childPage(data.next_offset))));
+        if(offset)children.append(tButton('返回第一页',e=>submit(e.currentTarget,()=>childPage())));
+        if(stage.milestone_state!=='done')children.append(tButton('＋ 添加小进度',()=>{
+          dialog.close();taskEntry('milestone',null,{id:stage.id,title:stage.title});
+        }));
+      }
+      fields.append(children);
+      queueMicrotask(()=>childPage().catch(e=>{childStatus.textContent=e.message;children.append(childStatus,tButton('重试',()=>childPage()));}));
+    }
     fields.append(tBox('fdActions',tButton('关闭',()=>dialog.close()),tButton('编辑阶段',()=>{
       dialog.close();taskEntry('milestone',detail);
     },'primary')));
@@ -402,6 +427,11 @@ function taskDossier(task,result,turn){
         const mark=node('span',stage.confirmed?'✓':stage.milestone_state==='active'?'↑':stage.milestone_state==='done'?'?':'–','fdMark');
         mark.setAttribute('aria-hidden','true');
         button.append(mark,node('strong',stage.title),node('small',stageLabel(stage)));
+        if(stage.children_progress?.total){
+          const c=stage.children_progress,bar=node('progress');bar.max=100;bar.value=c.percent||0;
+          bar.setAttribute('aria-label','小进度有据完成比例');
+          button.append(node('small','小进度 '+c.confirmed+' / '+c.total),bar);
+        }
         item.append(button);steps.append(item);
       }
       status.textContent=data.milestones.length?'':'尚未设置里程碑。';

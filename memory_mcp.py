@@ -201,7 +201,8 @@ def make_bridge(library, token):
         @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,openWorldHint=False),
                   description=projects.CLASSIFY+"\n"+projects.ASSESS+" 仅向当前任务写 progress、attempt、material、milestone，仅在用户要求或明确属于当前任务时用 link 和 ref_id 关联已有获准记忆，必须填写 recall 或 remember 返回的 version 作为 ref_version，不能只因语义相近而关联。"
                   "使用 task_open 返回的 run_id，source_id 每项唯一，重试复用，occurred_on 填实际日期 YYYY-MM-DD。"
-                  "milestone 仅记录用户明确提出的阶段目标，milestone_state 用 planned、active 或 done，due_on 填明确日期。资料 edition 填版本，valid_until 填明确的有效截止日，不推测。"
+                  "milestone 仅记录用户明确提出的阶段目标，milestone_state 用 planned、active 或 done，due_on 填明确日期。"
+                  "小进度仅在明确归属时填写同一任务一级阶段的 parent_id；先核对阶段编号。不要把计划当完成。资料 edition 填版本，valid_until 填明确的有效截止日，不推测。"
                   "progress 可用 next_step 记录本人明确说过的下次起点，不替用户拟计划。title 填标题，body 保留原话或资料正文，source 填资料出处。approach 和 gap 仅记录本人的做法和确有证据的卡点，stage 填真实完成情况。"
                   "尝试可标 knowledge 知识点、ability 所考能力、method 使用的方法和 family 同型题名称。方法只填本人实际做过的动作，不能从题型猜测，不确定的标签留空。可用 task_labels 查历史做法，先核实本次操作和必要条件完全相同再复用。新方法要另起名称，别选最相近的旧标签。只有解题结构和关键条件一致时复用同一 family，切勿仅因章节相同就合并。返回 review_stage 或 review_source 表示没有写入，请按 next 自行复核一次。")
         def task_add(run_id: str, source_id: str, kind: Literal["progress","attempt","material","milestone","link"],
@@ -209,11 +210,14 @@ def make_bridge(library, token):
                      approach: str="", gap: str="", knowledge: str="", ability: str="", method: str="", family: str="",
                      stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None=None,
                      ref_id: str | None=None, next_step: str="", edition: str="", valid_until: str="",
-                     milestone_state: Literal["planned","active","done"] | None=None, due_on: str="", ref_version: int | None=None) -> dict:
+                     milestone_state: Literal["planned","active","done"] | None=None, due_on: str="", ref_version: int | None=None,
+                     parent_id: str | None=None) -> dict:
             data=dict(source_id=source_id,kind=kind,occurred_on=occurred_on,title=title,body=body,next_step=next_step,
                       source=source,approach=approach,gap=gap,stage=stage,ref_id=ref_id,ref_version=ref_version,
                       knowledge=knowledge,ability=ability,method=method,family=family)
             data.update(edition=edition,valid_until=valid_until,due_on=due_on)
+            if parent_id is not None:
+                data["parent_id"]=parent_id
             if milestone_state is not None:
                 data["milestone_state"]=milestone_state
             if stage is None:
@@ -237,7 +241,8 @@ def make_bridge(library, token):
                      method: str | None = None, valid_until: str | None = None,
                      fact_key: str | None = None, replaces: dict | None = None,
                      stage: Literal["独立完成","提示后完成","仍有疑问","看过答案","过程记录"] | None = None,
-                     replacement_intent: Literal["permanent"] | None = None) -> dict:
+                     replacement_intent: Literal["permanent"] | None = None,
+                     run_id: str | None = None) -> dict:
             """保存有依据的原话。source_id 每条唯一，重试复用。日期 YYYY-MM-DD。区分本人、他人和助手。
             会变化的目标、基础、时间和限制用稳定的 fact_key 如 profile.target。全局背景仅在明确通用时用 profile.global.stage。
             同一知识点的练习和基础沿用具体标签如 skill.dp，练习用 exercise，可填真实作答阶段 stage 和迁移做法 method（说明适用条件、关键动作、保留或排除什么），不能把助手解答当作独立完成。
@@ -247,7 +252,9 @@ def make_bridge(library, token):
             其他事实仅明确永久更正本人同主题同 fact_key 时，replaces 传自己写入的旧记录 id 和 version。
             本人 profile.* 档案的临时变化只填 valid_until（含当天），不传 replaces。永久更正用 replaces。只有用户明确永久更正且新版确有有效期时，才同时传 valid_until、replaces 和 replacement_intent="permanent"。
             review_replacement 表示尚未写入。如果用户已明确是临时变化，保留原 source_id、occurred_on、valid_until，去掉 replaces 后重试，无需再问。
-            替换本人现有 profile.* 档案时须使用与旧记录相同的 kind。review_replacement_kind 表示要先核对并修正分类。"""
+            替换本人现有 profile.* 档案时须使用与旧记录相同的 kind。review_replacement_kind 表示要先核对并修正分类。
+            若当前对话正在明确执行某个长任务且本条本人记录确属该任务，传本对话 task_open 返回的 run_id，保存时原子关联。
+            不确定归属时不要传；不要仅因主题相似而关联。已有记忆用 task_add(kind=link)，不要重复记忆。"""
             client = library.authorize(token)
             if client["role"] != "writer":
                 raise ValueError("Write access required")
@@ -276,8 +283,12 @@ def make_bridge(library, token):
                         replacement_intent != "permanent"):
                     raise Problem(409, "期限和永久替换同时填写，需明确这次变化的性质", code="review_replacement")
 
+            edge=None
             try:
-                created, row = library.create(data, client, validate_new=validate_new)
+                if run_id is None:
+                    created, row = library.create(data, client, validate_new=validate_new)
+                else:
+                    created,row,edge,task_id=projects.remember_linked(library,client,run_id,data,validate_new)
             except Problem as error:
                 status=(error.issue or {}).get("code")
                 if status=="review_replacement_kind":
@@ -289,8 +300,11 @@ def make_bridge(library, token):
                     raise
                 return dict(status=status, created=False, reason=str(error), next=guidance)
             library.used(client, "remember")
-            return {"created": created, "id": row["id"], "version": row["version"],
+            result={"created": created, "id": row["id"], "version": row["version"],
                     "superseded": row["superseded"]}
+            if edge is not None:
+                result["task_link"]={"task_id":task_id,"id":edge["id"],"created":edge["created"]}
+            return result
     # Load native inference modules before the Windows stdio reader blocks on input.
     library.prepare_model()
     return mcp
