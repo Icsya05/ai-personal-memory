@@ -95,9 +95,11 @@ def project(db, item_id, user, data, replace=False):
             ))
 
 
-def scope(client, day, topic, topic_id=None):
+def scope(client, day, topic, topic_id=None, *, include_task_history=False):
     conditions = ["m.user_id=:user", "m.deleted=0", "m.occurred_on<=:day", "m.subject='self'", "m.superseded_by IS NULL",
                   "(m.valid_until IS NULL OR m.valid_until>=:day)"]
+    if not (include_task_history and client["role"]=="owner"):
+        conditions.append("NOT EXISTS (SELECT 1 FROM memory_task_only rt WHERE rt.memory_id=m.id AND rt.inactive=1)")
     params = {"user": client["user"], "day": day}
     # This scope only applies to indexed searches for current self evidence.
     conditions.extend([preferences.visibility("m", client), preferences.current(client)])

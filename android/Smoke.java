@@ -47,6 +47,18 @@ public class Smoke {
     JSONObject lookup=Engine.obj("method","tools/call","params",Engine.obj("name","recall","arguments",Engine.obj("query","饮品")));
     String found=prefs.rpc(lookup).toString();
     assert found.contains("不喜欢红茶")&&!found.contains("我喜欢红茶");
+    Engine context=new Engine(new File(a[0],"preference-context.json"));
+    context.run("start",Engine.obj("write",true));
+    try {
+      context.run("save",Engine.obj("topic","算法学习","text","二分查找每次排除一半","kind","experience","share",true));
+      context.run("save",Engine.obj("topic","算法学习","text","我希望先讲动机再讲代码","kind","preference","share",true));
+      context.run("save",Engine.obj("topic","旅游","text","先给景点照片","kind","preference","share",true));
+      context.run("save",Engine.obj("topic","算法学习","text","私人偏好","kind","preference","share",false));
+      JSONObject request=Engine.obj("method","tools/call","params",Engine.obj("name","recall",
+          "arguments",Engine.obj("query","二分查找","task","explain")));
+      String evidence=context.rpc(request).toString();
+      assert evidence.contains("先讲动机")&&!evidence.contains("景点照片")&&!evidence.contains("私人偏好");
+    } finally { context.destroy(); }
     JSONObject ice=Engine.obj("topic","饮品","text","平时要冰","kind","preference","share",true,"fact_key","drink.ice","occurred_on","2025-04-01");
     prefs.run("save",ice);
     prefs.run("save",ice.put("text","这周不加冰").put("valid_until","2099-04-30"));

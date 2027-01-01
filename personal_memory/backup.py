@@ -99,7 +99,7 @@ def save_version(folder, content):
         path.unlink(missing_ok=True)
 
 
-def snapshot(db, include_references=True):
+def _snapshot(db, include_references=True):
     data = {"format": 1}
     for table, columns in TABLES.items():
         where = ("memory_id IN (SELECT id FROM memories WHERE user_id='local' AND deleted=0)"
@@ -156,8 +156,38 @@ def snapshot(db, include_references=True):
     return clear
 
 
+def snapshot(db, include_references=True):
+    clear = _snapshot(db, include_references)
+    policies = [r[0] for r in db.execute("""SELECT t.memory_id FROM memory_task_only t
+        JOIN memories m ON m.id=t.memory_id WHERE m.user_id='local' AND m.deleted=0
+        AND m.subject='self' ORDER BY t.memory_id""")]
+    registers=[dict(r) for r in db.execute("SELECT id,retention,change_id FROM memory_retention_register ORDER BY id")]
+    if policies or registers:
+        clear = dump({"format": 8, "base": json.loads(clear), "task_only": policies,"registers":registers})
+        if len(clear) > LIMIT: raise Problem(413, "备份内容超过 32 MB，未生成新备份。")
+    return clear
+
+
 def validate(lib, clear):
     data = json.loads(clear)
+    if isinstance(data,dict) and data.get("format")==8:
+        if set(data) not in ({"format","base","task_only"},{"format","base","task_only","registers"}) or not isinstance(data["base"],dict) or data["base"].get("format") not in range(1,8):
+            raise ValueError()
+        policies=data["task_only"]
+        if (not isinstance(policies,list) or len(policies)>100000 or
+                any(not isinstance(k,str) or not re.fullmatch("[0-9a-f]{32}",k) for k in policies)
+                or len(set(policies))!=len(policies)): raise ValueError()
+        base,count=validate(lib,dump(data["base"]))
+        live={m["id"] for m in base["memories"] if not m["deleted"] and m["subject"]=="self"}
+        if not set(policies)<=live: raise ValueError()
+        from . import retention_exchange as rx
+        registers=data.get("registers",[])
+        if not isinstance(registers,list) or len(registers)>100000: raise ValueError()
+        for row in registers: rx.validate(row)
+        if len({r["id"] for r in registers})!=len(registers): raise ValueError()
+        base["task_only"]=policies
+        base["retention_registers"]=registers
+        return base,count
     if not isinstance(data, dict) or data.get("format") not in (1,2,3,4,5,6,7):
         raise ValueError()
     if data["format"]==1:
@@ -333,6 +363,16 @@ def apply_snapshot(lib, db, data):
                 index.project(db, row["id"], "local", row)
     db.execute("""INSERT INTO restore_pending SELECT id FROM memories
                   WHERE user_id='local' AND (subject='self' OR deleted=1)""")
+    db.execute("DELETE FROM memory_task_only")
+    db.execute("DELETE FROM memory_retention_register")
+    db.executemany("INSERT INTO memory_retention_register VALUES (:id,:retention,:change_id)",
+                   data.get("retention_registers",[]))
+    db.executemany("INSERT INTO memory_task_only VALUES (?,1)",[(k,) for k in data.get("task_only",[])])
+    db.execute("""UPDATE memory_task_only SET inactive=NOT EXISTS(
+        SELECT 1 FROM project_entries e JOIN projects p ON p.id=e.task_id AND p.user_id=e.user_id
+        WHERE e.kind='link' AND e.ref_id=memory_task_only.memory_id AND p.status!='done' AND p.user_id='local')""")
+    from .retention_exchange import seed_legacy
+    seed_legacy(db)
     restore_references(db,prior,data)
     return filtered
 

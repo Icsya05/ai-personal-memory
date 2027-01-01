@@ -141,3 +141,35 @@ def enrich(db, client, hits, task, limit, topic, kinds, *, practice_query=None):
     hits=hits[:limit]
     annotate(db,client,hits,today)
     return hits
+
+
+def preference_context(db, client, hits, limit, topic):
+    """Attach authorized, current preferences to a directly matched topic.
+
+    A preference need not repeat the words in the question. Do not use a
+    vector-only match as an anchor, or infer global scope from similar wording.
+    """
+    from .index import scope
+    from .store import public, date as store_date
+    anchor = next((r for r in hits if not r["reason"].startswith("向量相近")), None)
+    if not anchor or limit < 2:
+        return hits[:limit]
+    predicate, args = scope(client, store_date.today().isoformat(), None)
+    args["anchor"] = anchor["topic_id"]
+    rows = db.execute(f"""SELECT m.* FROM memories m WHERE {predicate}
+        AND m.kind='preference' AND (m.topic_id=:anchor OR
+             coalesce(m.fact_key,'') GLOB 'preference.global.*')
+        ORDER BY (m.topic_id=:anchor) DESC,m.occurred_on DESC,m.rowid DESC""", args)
+    existing = {r["id"] for r in hits}
+    preferences = []
+    for raw in rows:
+        if raw["id"] in existing:
+            continue
+        row = public(raw)
+        row["reason"] = "同主题偏好" if row["topic_id"] == anchor["topic_id"] else "明确标记的通用偏好"
+        preferences.append(row)
+        if len(preferences) == min(2, limit - 1):
+            break
+    # Keep the strongest direct match; reserve bounded space for context.
+    ordered = [anchor] + preferences + [r for r in hits if r["id"] != anchor["id"]]
+    return ordered[:limit]

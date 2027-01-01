@@ -88,7 +88,7 @@ async function api(path,method='GET',body){
 }
 function report(err){toast(err instanceof TypeError?'连接中断，请重新打开记忆库。':err.message)}
 function today(){const d=new Date();return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)}
-function state(m){return m.superseded?'已替换':m.valid_until&&m.valid_until<today()?'已过期':m.shadowed?'当前未采用':''}
+function state(m){return (data.task_inactive||[]).includes(m.id)?'任务结束，已失效':m.superseded?'已替换':m.valid_until&&m.valid_until<today()?'已过期':m.shadowed?'当前未采用':''}
 function fromNotion(m){
   return m?.app==='owner' && /^https:\/\/app\.notion\.com\/p\/[0-9a-f]{32}$/.test(m.source_id);
 }
@@ -96,7 +96,7 @@ function source(m){return fromNotion(m)?'Notion':m.app==='owner'?'我':data.conn
 function displayKind(m){return doc(m)?.group==='practice'&&m.kind==='experience'?'exercise':m.kind}
 function matches(m,k){
   if(k==='history')return Boolean(state(m));
-  if(m.superseded||m.shadowed)return false;
+  if(m.superseded||m.shadowed||(data.task_inactive||[]).includes(m.id))return false;
   if(k==='all')return true;
   if(k in sections)return (doc(m)?.group||({exercise:'practice',knowledge:'notes',task:'plans'})[m.kind]||'profile')===k;
   if(k==='notion')return fromNotion(m);

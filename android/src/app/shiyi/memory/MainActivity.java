@@ -123,11 +123,12 @@ public class MainActivity extends Activity {
         }
         if(op.equals("referenceArchive")||op.equals("referenceSave")||op.equals("referenceRemove"))return references.run(op,in);
         boolean taskCommit=op.equals("cloudTaskcommit")||op.equals("cloudTasklinkcommit");
-        if(op.equals("cloudCommit")||taskCommit||op.equals("cloudTasklinks")){
+        boolean taskRead=op.equals("cloudTasklinks"), retentionRead=op.equals("cloudRetention");
+        if(op.equals("cloudCommit")||taskCommit||taskRead||retentionRead||op.equals("cloudRetentionCommit")){
             JSONObject current=account();
-            if(!current.has("key")||(!op.equals("cloudTasklinks")&&!current.getString("generation").equals(in.optString("generation"))))
+            if(!current.has("key")||(!taskRead&&!retentionRead&&!current.getString("generation").equals(in.optString("generation"))))
                 throw new IOException("账号状态已变更");
-            if(!op.equals("cloudCommit")&&!current.optBoolean("taskEnabled"))
+            if(!op.equals("cloudCommit")&&!retentionRead&&!current.optBoolean("taskEnabled"))
                 throw new IOException("长任务同步未开启");
         }
         if(op.equals("cloudTasklinkcommit"))return engine.commitAssociations(in);

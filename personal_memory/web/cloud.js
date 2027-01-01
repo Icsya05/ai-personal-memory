@@ -151,7 +151,7 @@ function preference(m){
   }
   return m.topic.toLowerCase()+'\n'+key
 }
-async function merge(local,remote,base,restoring){
+async function merge(local,remote,base,restoring,temporary=new Set()){
   const recovered=new Map()
   const result=new Map(remote.map), copies=[]
   for(const [id,m] of local.map){
@@ -174,6 +174,8 @@ async function merge(local,remote,base,restoring){
     if(other.deleted || remote.hashes[id]===hash || (!restoring.has(id)&&base[id]===hash)) continue
     if(!restoring.has(id)&&base[id]===remote.hashes[id]) result.set(id,m)
     else {
+      // A copy gets a new ID and would lose the task-only policy.
+      if(temporary.has(id))throw Error('临时记忆存在并发修改冲突，已保留两端原记录。')
       // Same-record concurrent edit. Retain the offline version outside current recall.
       const copy=(await digest('conflict/'+id+'/'+hash)).slice(0,32)
       if(!result.has(copy)&&!local.map.has(copy))result.set(copy,{...m,id:copy,superseded:true})
@@ -182,6 +184,7 @@ async function merge(local,remote,base,restoring){
   }
   const active=new Map()
   for(const m of result.values()){
+    if(temporary.has(m.id))continue
     const k=preference(m)
     if(!k)continue
     const prior=active.get(k)
@@ -193,10 +196,20 @@ async function merge(local,remote,base,restoring){
   return {...await snapshot([...result.values()]),copies,recovered}
 }
 const equal=(a,b)=>Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(k=>b[k]===a[k])
-async function exchange(s,records,rpc,commit){
+async function exchange(s,records,rpc,commit,withheld=new Set(),temporary=new Set(),held=new Set(),staged=new Set()){
+  // A local-only record must never turn into a tombstone or overwrite a prior upload.
+  for(const id of withheld)if(s.base[id]&&!staged.has(id))throw Error('已有云端副本，无法仅在本机更改保留方式。同步已暂停，云端旧授权可能仍可读。')
+  // A task-scoped cloud row may be preserved without local installation only if
+  // this device has no copy. Existing copies need task reconciliation first.
+  if(records.some(r=>held.has(r.id)))throw Error('本机已有任务记录，请开启长任务同步后核对。')
+  records=records.filter(r=>!withheld.has(r.id)&&!held.has(r.id))
   const restoring=new Set(records.filter(r=>r.restoring).map(r=>r.id))
   const local=await snapshot(records.filter(r=>!r.deleted||s.base[r.id]||r.restoring))
-  const known=!restoring.size&&equal(local.hashes,s.base)?s.rev:-1
+  // A partial base is not a receipt for the complete vault, even at the
+  // same revision. Re-fetch after opt-in, restart, or a policy-only change.
+  // An older session without the marker needs one full read, including
+  // when all deferred rows have since become durable.
+  const known=s.partialVault===false&&!withheld.size&&!held.size&&!restoring.size&&equal(local.hashes,s.base)?s.rev:-1
   for(let i=0;i<4;i++){
     const cloud=await readMemoryCloud(rpc,known)
     const capacityBytes=capacityFor(cloud),quota=quotaFor(cloud)
@@ -204,19 +217,33 @@ async function exchange(s,records,rpc,commit){
     if(!Number.isSafeInteger(rev)||rev<s.rev)throw Error('云端版本回退，已暂停同步。')
     if(rev && rev===known && !cloud.payload)return sizeLimit(s)===capacityBytes?s:{...s,capacityBytes}
     const transfer={...s,capacityBytes}
-    const remote=await snapshot(rev?await crypt(transfer,rev,cloud.payload,false):[])
+    const raw=rev?await crypt(transfer,rev,cloud.payload,false):[]
+    const remote=await snapshot(raw)
+    const untouched=new Map(raw.filter(r=>held.has(r.id)).map(r=>[r.id,r]))
+    if(staged.size){
+      // Publish the retention policy first. Do not upload or import any ordinary
+      // rows until its task and association revisions are acknowledged.
+      if(rev!==s.rev||[...staged].some(id=>!s.base[id]||remote.hashes[id]!==s.base[id]||remote.map.get(id)?.deleted))
+        throw Error('云端记录已变化，无法安全切换保留方式。请先核对。')
+      return s
+    }
     // A record whose owner changed locally must not be published again.
     for(const r of records)if(r.deleted && remote.map.has(r.id))local.map.set(r.id,{id:r.id,deleted:true})
-    const next=await merge(local,remote,s.base,restoring)
+    for(const id of withheld)if(remote.map.has(id))throw Error('云端已有同编号记录，无法安全合并。已保留本机数据。')
+    if(records.some(r=>temporary.has(r.id)&&r.restoring&&remote.map.get(r.id)?.deleted))
+      throw Error('临时记忆与云端删除记录冲突，已停止恢复。')
+    const next=await merge(local,remote,s.base,restoring,new Set([...temporary,...held]))
     const pushed=!rev || !equal(next.hashes,remote.hashes)
     if(pushed){
-      const payload=await crypt(transfer,rev+1,[...next.map.values()],true)
+      // Preserve extension fields of deferred records rather than round-tripping
+      // through the current ordinary-memory schema.
+      const payload=await crypt(transfer,rev+1,[...next.map.values()].map(r=>untouched.get(r.id)??r),true)
       const put=await rpc(capacityBytes===LARGE_CAPACITY?'shiyi_put_capacity':'shiyi_put',{expected:rev,payload})
       if(!put.ok)continue
       if(put.rev!==rev+1)throw Error('云端回执异常')
       rev=put.rev
     }
-    const changes=[...next.map.values()].filter(r=>local.hashes[r.id]!==next.hashes[r.id])
+    const changes=[...next.map.values()].filter(r=>!held.has(r.id)&&local.hashes[r.id]!==next.hashes[r.id])
     // Only the native transaction sees recovery metadata.
     for(const r of changes)if(next.recovered.has(r.id))r.recoveredFrom=next.recovered.get(r.id)
     if(!await commit(changes)){
@@ -228,7 +255,9 @@ async function exchange(s,records,rpc,commit){
       }
       return {...s,base,retry:true}
     }
-    return {...transfer,rev,base:next.hashes,conflicts:(s.conflicts||0)+next.copies.length}
+    const base={...next.hashes}
+    for(const id of held){if(s.base[id])base[id]=s.base[id];else delete base[id]}
+    return {...transfer,rev,base,partialVault:held.size>0,conflicts:(s.conflicts||0)+next.copies.length}
   }
   throw Error('另一台设备正在写入，将自动重试。')
 }
@@ -459,6 +488,71 @@ async function exchangeTasks(s,state,rpc,commit){
 }
 // A generation can only transition from live to retired. Absence is never an
 // unlink: old clients, restored backups and out-of-order parents omit edges.
+// Versioned, explicit retention registers. Never resolve concurrent choices
+// by a device clock. A durable reset is a value, not a missing row.
+function retentionMap(rows){
+  if(!Array.isArray(rows)||rows.length>100000)throw Error('保留策略格式无效')
+  const out=new Map(),id=/^[0-9a-f]{32}$/
+  for(const r of rows){
+    if(!r||Object.keys(r).sort().join(',')!=='change_id,id,retention'||
+      typeof r.id!=='string'||!id.test(r.id)||typeof r.change_id!=='string'||!id.test(r.change_id)||
+      !['durable','task_only'].includes(r.retention)||out.has(r.id))throw Error('保留策略格式无效')
+    out.set(r.id,{id:r.id,retention:r.retention,change_id:r.change_id})
+  }
+  return out
+}
+function sameRetention(a,b){
+  const canonical=rows=>JSON.stringify([...retentionMap(rows).values()].sort((x,y)=>x.id.localeCompare(y.id)))
+  return canonical(a)===canonical(b)
+}
+function mergeRetention(local,remote,base){
+  const l=retentionMap(local),r=retentionMap(remote),b=retentionMap(base),out=new Map(r)
+  const eq=(a,b)=>a===undefined&&b===undefined||!!a&&!!b&&a.retention===b.retention&&a.change_id===b.change_id
+  for(const key of new Set([...l.keys(),...b.keys()])){
+    const here=l.get(key),there=r.get(key),before=b.get(key)
+    if(before&&!here)throw Error('本机保留策略缺失，已停止同步')
+    if(eq(here,there)||eq(here,before)||!here)continue
+    if(!eq(there,before)){
+      // Equivalent concurrent choices converge on the acknowledged server change.
+      if(there&&here.retention===there.retention)continue
+      throw Error('两台设备同时修改了记忆保留方式，请先核对')
+    }
+    out.set(key,here)
+  }
+  for(const key of b.keys())if(!r.has(key))throw Error('云端保留策略缺失，已停止同步')
+  return [...out.values()].sort((a,b)=>a.id.localeCompare(b.id))
+}
+async function exchangeRetention(session,base,readLocal,commitLocal,rpc,verify,associationRev,taskRev){
+  const transport={binding:session.binding+'/retention-v1',key:session.key,associations:true,allowCompression:true}
+  const same=sameRetention
+  let state=await readLocal(),remote=await rpc('shiyi_policy_read',{known:-1}),localChanged=false
+  validatePolicy(remote)
+  if(remote.rev<(session.policyRev||0))throw Error('云端保留策略版本回退，已暂停同步')
+  const theirs=remote.rev?await crypt(transport,remote.rev,remote.payload,false):[]
+  const rows=mergeRetention(state.rows,theirs,base)
+  if(!same(rows,state.rows)){
+    if(!await commitLocal({stamp:state.stamp,rows}))throw Error('本机保留策略已变化，请稍后重试')
+    state=await readLocal();localChanged=true
+  }
+  if(!same(state.rows,rows))throw Error('本机保留策略已变化，请稍后重试')
+  if(!remote.enabled&&!rows.length)return {enabled:false,rev:0,rows,changed:false,localChanged}
+  if(!associationRev||!taskRev||!session.rev)throw Error('请先完成长任务与关联同步')
+  const blocked=[...state.inactive].sort()
+  if(!blocked.every(id=>/^[0-9a-f]{32}$/.test(id)))throw Error('失效记忆编号无效')
+  if(!same(rows,theirs)||JSON.stringify(blocked)!==JSON.stringify([...remote.blocked].sort())||!remote.enabled){
+    const payload=await crypt(transport,remote.rev+1,rows,true)
+    if(!await verify(state.stamp))throw Error('账号或保留策略已变化')
+    const ack=await rpc('shiyi_policy_put',{expected:remote.rev,payload,vault_rev:session.rev,
+      association_rev:associationRev,task_revision:taskRev,blocked})
+    // The task/link revisions and inactive set were checked against one
+    // policy. A CAS loss needs a complete new sync, not a blind rebase.
+    if(!ack.ok)throw Error('云端保留策略已变化，请重新同步')
+    if(ack.rev!==remote.rev+1)throw Error('保留策略回执异常')
+    return {enabled:true,rev:ack.rev,rows,changed:true,localChanged}
+  }
+  if(!await verify(state.stamp))throw Error('账号或保留策略已变化')
+  return {enabled:remote.enabled,rev:remote.rev,rows,changed:false,localChanged}
+}
 async function associationSnapshot(rows){
   if(!Array.isArray(rows))throw Error('关联格式无效')
   const map=new Map(),hashes={}
@@ -481,7 +575,9 @@ async function exchangeAssociations(s,state,rpc,commit,verify=async()=>true){
     const cloud=await rpc('shiyi_association_read',{known})
     let rev=cloud.rev
     if(!Number.isSafeInteger(rev)||rev<(state.rev||0))throw Error('关联版本回退')
-    if(rev===known&&!cloud.payload)return {rev,changed:false,publish:cloud.projection_pending===true}
+    // Even an empty first snapshot is required to authorize the Site's
+    // initial link projection. Revision zero means no snapshot exists yet.
+    if(rev>0&&rev===known&&!cloud.payload)return {rev,changed:false,publish:cloud.projection_pending===true}
     const remote=await associationSnapshot(rev?await crypt(transport,rev,cloud.payload,false):[])
     const result=new Map(remote.map)
     for(const [id,row] of local.map){
@@ -505,7 +601,7 @@ async function exchangeAssociations(s,state,rpc,commit,verify=async()=>true){
     }
 
     const rows=[...result.values()],{hashes:base}=await associationSnapshot(rows)
-    if(!equal(base,remote.hashes)){
+    if(!rev||!equal(base,remote.hashes)){
       const payload=await crypt(transport,rev+1,rows,true)
       if(!await verify())throw Error('关联状态已变更')
       const ack=await rpc('shiyi_association_put',{expected:rev,payload})
@@ -733,11 +829,13 @@ async function exchangeTaskInbox(s,state,rpc,commit,verify){
 }
 // Plan only explicit, server-authorized links. Never infer links from text.
 // Revalidate local parents and the exact current account before committing.
-function planSiteTaskLinks(state,tasks,ordinary,operations){
+function planSiteTaskLinks(state,tasks,ordinary,operations,today=localDate()){
   if(!Array.isArray(operations)||operations.length>25)throw Error('Invalid link inbox')
   const rows=structuredClone(state.rows), outcomes=[]
   const parents=new Set(tasks.rows.filter(r=>headerId.test(r.id)&&!r.deleted&&r.status==='active').map(r=>r.id))
-  const memories=new Set(ordinary.records.filter(r=>!r.deleted&&!r.superseded&&r.subject==='self').map(r=>r.id))
+  const memories=new Set(ordinary.records.filter(r=>!r.deleted&&!r.superseded&&!r.task_inactive&&r.subject==='self'&&
+    typeof r.occurred_on==='string'&&dayPattern.test(r.occurred_on)&&r.occurred_on<=today&&
+    (!r.valid_until||(dayPattern.test(r.valid_until)&&r.valid_until>=today))).map(r=>r.id))
   for(const op of operations){
     if(!op||!uuidPattern.test(op.request_id)||!headerId.test(op.task_id)||!entryId.test(op.ref_id)||
        typeof op.queued_at!=='string'||!Number.isFinite(Date.parse(op.queued_at)))throw Error('Invalid link request')
@@ -792,7 +890,7 @@ function projectionChoices(records,today=localDate()){
   const result=[],seen=new Set();
   for(const r of records){
     if(!r||typeof r!=='object'||!idPattern.test(r.id)||r.deleted||r.superseded||r.restoring||
-       (r.subject!==undefined&&r.subject!=='self')||r.valid_until)continue;
+       (r.subject!==undefined&&r.subject!=='self')||r.task_inactive||r.valid_until)continue;
     if(typeof r.topic!=='string'||!r.topic.trim()||Array.from(r.topic).length>150||
        typeof r.text!=='string'||!r.text.trim()||typeof r.occurred_on!=='string'||!dayPattern.test(r.occurred_on)||r.occurred_on>today)continue;
     if(seen.has(r.id))throw Error('记录编号冲突，请先检查同步。');
@@ -835,7 +933,7 @@ function accountProjectionBatches(records,grant,today=localDate()){
   let batch=[],batchBytes=2,totalBytes=0,count=0;
   for(const r of records){
     if(!r||typeof r!=='object'||!idPattern.test(r.id)||r.deleted||r.superseded||r.restoring||
-       (r.subject!==undefined&&r.subject!=='self')||excluded.has(r.id)||(selected&&!selected.has(r.id)))continue;
+       (r.subject!==undefined&&r.subject!=='self')||r.task_inactive||excluded.has(r.id)||(selected&&!selected.has(r.id)))continue;
     if(typeof r.topic!=='string'||!r.topic.trim()||Array.from(r.topic).length>150||
        typeof r.text!=='string'||!r.text.trim()||Array.from(r.text).length>8000||
        !dayPattern.test(r.occurred_on)||r.occurred_on>today||
@@ -1026,10 +1124,10 @@ function makeV2Connector({getSession,getVerified,read,readStamp,rpc,date=localDa
       scopeOf(g);return g;
     });
   }
-  async function refresh(){
+  async function refresh(force=false){
     const {session,snapshot}=await current();let changed=0;
     for(const grant of await list(session)){
-      if(grant.vault_revision===session.rev)continue;
+      if(!force&&grant.vault_revision===session.rev)continue;
       if(grant.vault_revision>session.rev)throw Error('Sync newer revision first');
       const scope=scopeOf(grant),projection=accountProjectionBatches(snapshot.records,scope,date());
       await upload(session,snapshot,grant.instance,scope,projection,grant.grant_id);changed++;
@@ -1042,7 +1140,7 @@ function makeV2Connector({getSession,getVerified,read,readStamp,rpc,date=localDa
   }};
 }
 
-if(typeof document==='undefined'){module.exports={quotaFor,sizeLimit,clearLimit,crypt,derive,planSiteTaskLinks,exchange,exchangeTasks,exchangeAssociations,publishAssociations,projectionChoices,makeProjection,accountProjectionBatches,makeNativeConnector,makeV2Connector,planPendingWrites,planTaskPendingWrites,taskProjectionRows,exchangeTaskInbox,exchangeReferences,referenceRow,referenceProjectionRows,planReferencePendingWrites,exchangeReferenceInbox,makeRecoveryCode,readRecoveryCode};return}
+if(typeof document==='undefined'){module.exports={exchangeRetention,mergeRetention,retentionMap,quotaFor,sizeLimit,clearLimit,crypt,derive,planSiteTaskLinks,exchange,exchangeTasks,exchangeAssociations,publishAssociations,projectionChoices,makeProjection,accountProjectionBatches,makeNativeConnector,makeV2Connector,planPendingWrites,planTaskPendingWrites,taskProjectionRows,exchangeTaskInbox,exchangeReferences,referenceRow,referenceProjectionRows,planReferencePendingWrites,exchangeReferenceInbox,makeRecoveryCode,readRecoveryCode};return}
 const phone=typeof Handset!=='undefined'
 if(phone)window.validateTaskRow=taskRow
 const bridge=(op,data)=>phone?run('cloud'+op,data):api('/cloud/'+op.toLowerCase(),data?'POST':'GET',data)
@@ -1088,6 +1186,8 @@ function status(msg,warning=false){
   entry.classList.toggle('syncWarning',warning)
   entry.title=warning?'同步未完成，打开查看原因':msg
 }
+let withheld=new Set(),temporary=new Set(),deferredRemote=new Set(),stagedRetention=new Set()
+let policyMode=false,policyAvailable=false,retentionProjectionDirty=false,needsRetention=false,retentionWithoutTasks=false,projectedPolicyRev=0,pendingPolicyRev=0,policyCache=null;
 let active={},busy=false,wakePending=false,last=0,dirtyTimer,verified,siteProjectionReady=false,siteV2Ready=false,siteTaskReady=false,siteReferenceReady=false,recoveryTimer
 const projectPattern=/^([a-z0-9]{20}):sb_publishable_[A-Za-z0-9_-]{12,200}$/
 async function request(s,path,body,auth=false){
@@ -1106,7 +1206,9 @@ async function request(s,path,body,auth=false){
     if(!response.ok){
       if(data.code==='P0001'&&data.message==='shiyi_shared_storage_budget')throw Error('共享云空间暂已达到总容量上限，本机数据保留不变。请稍后重试。');
       if(response.status===429)throw Error('请求次数过多，请稍后重试。')
-      if(data.code==='PGRST202'||response.status===404)throw Error('请检查项目连接码和数据库安装脚本。')
+      if(data.code==='PGRST202'||response.status===404){
+        const error=Error('云端尚未安装所需升级，请检查数据库脚本。');error.code='RPC_UNAVAILABLE';throw error
+      }
       if(path.includes('refresh_token')||response.status===401)throw Error('登录已过期，请退出后重新登录。')
       if(data.error_code==='email_not_confirmed')throw Error('请先点击邮箱里的验证链接。')
       if(path.includes('signup'))throw Error('注册失败，请检查密码强度和项目的邮件发送限制。')
@@ -1165,12 +1267,14 @@ const rpcFor=s=>async(name,body)=>{
   const current=await bridge('Session')
   if(!current.key||!s.generation||current.generation!==s.generation||
      current.binding!==s.binding||current.project!==s.project||
-     ((name.startsWith('shiyi_association_')||name.startsWith('shiyi_site_association_')||name.startsWith('shiyi_task_')||(name.startsWith('shiyi_site_task_v1_')&&!['shiyi_site_task_v1_list','shiyi_site_task_v1_revoke'].includes(name)))&&!current.taskEnabled)||
+     ((name==='shiyi_policy_put'||name.startsWith('shiyi_association_')||name.startsWith('shiyi_site_association_')||name.startsWith('shiyi_task_')||(name.startsWith('shiyi_site_task_v1_')&&!['shiyi_site_task_v1_list','shiyi_site_task_v1_revoke'].includes(name)))&&!current.taskEnabled)||
      ((name.startsWith('shiyi_reference_')||(name.startsWith('shiyi_site_reference_v1_')&&!['shiyi_site_reference_v1_list','shiyi_site_reference_v1_revoke'].includes(name)))&&!current.referenceEnabled)){
     active=current
     throw Error('账号或同步设置已变更，已停止本次同步。')
   }
-  const result=await request(s,'rest/v1/rpc/'+name,body,true)
+  const checked=policyMode&&['shiyi_put','shiyi_put_capacity'].includes(name)
+  const wire=checked?'shiyi_retention_put_checked':policyMode?({shiyi_read:'shiyi_retention_read',shiyi_read_capacity:'shiyi_retention_read'}[name]||name):name
+  const result=await request(s,'rest/v1/rpc/'+wire,checked?{...body,policy_revision:pendingPolicyRev}:body,true)
   if(name==='shiyi_reference_read')siteReferenceReady=result?.site_reference_v1_ready===true;
   if(name==='shiyi_task_read')siteTaskReady=result?.site_task_v1_ready===true;
   if(name==='shiyi_read'){siteProjectionReady=result?.site_projection_ready===true;siteV2Ready=result?.site_v2_ready===true}
@@ -1179,11 +1283,11 @@ const rpcFor=s=>async(name,body)=>{
 // Owner-controlled private ChatGPT sharing. Isolated candidate; no public plugin needed.
 const privateSite=makeNativeConnector({
   getSession:()=>bridge('Session'),getVerified:()=>verified,
-  read:()=>bridge('Read'),readStamp:async()=>(await bridge('Stamp')).stamp,
+  read:projectionRead,readStamp:async()=>(await bridge('Stamp')).stamp,
   rpc:(session,name,body)=>rpcFor(session)(name,body)
 })
 const privateSiteV2=makeV2Connector({
-  getSession:()=>bridge('Session'),getVerified:()=>verified,read:()=>bridge('Read'),
+  getSession:()=>bridge('Session'),getVerified:()=>verified,read:projectionRead,
   readStamp:async()=>(await bridge('Stamp')).stamp,rpc:(session,name,body)=>rpcFor(session)(name,body)
 })
 const siteBox=document.createElement('details')
@@ -1343,7 +1447,7 @@ async function siteAction(action){
   finally{siteBusy=false}
 }
 siteEl('Load').onclick=()=>siteAction(async()=>{
-  const snapshot=await bridge('Read')
+  const snapshot=await projectionRead()
   siteRows=siteV2Ready?accountProjectionBatches(snapshot.records,{scope:'all_self'}).batches.flat():projectionChoices(snapshot.records)
   const allowed=new Set(siteRows.map(r=>r.id))
   siteSelected=new Set([...siteSelected].filter(id=>allowed.has(id)))
@@ -1426,10 +1530,11 @@ async function refreshPrivateSiteAfterSync(){
   // Old/self-hosted servers without this API retain normal sync.
   if(!siteProjectionReady||!verified||verified.generation!==active.generation||!active.rev)return
   const now=Date.now()
-  if(siteAutoMark?.binding===active.binding&&siteAutoMark.rev===active.rev&&now-siteAutoMark.time<300000)return
+  if(!retentionProjectionDirty&&siteAutoMark?.binding===active.binding&&siteAutoMark.rev===active.rev&&now-siteAutoMark.time<300000)return
   siteAutoMark={binding:active.binding,rev:active.rev,time:now}
   try{
-    const updated=await privateSite.refresh()+(siteV2Ready?await privateSiteV2.refresh():0)
+    const updated=await privateSite.refresh()+(siteV2Ready?await privateSiteV2.refresh(retentionProjectionDirty):0)
+    if(siteV2Ready){retentionProjectionDirty=false;projectedPolicyRev=pendingPolicyRev}
     if(updated&&siteBox.open)siteInfo('已更新私人插件授权记录。')
   }catch{
     if(siteBox.open)siteInfo('私人插件暂未更新，普通记忆同步不受影响。')
@@ -1469,11 +1574,12 @@ async function refreshOrdinaryViews(){
   // Ordinary revisions may arrive independently of an unchanged task snapshot.
   await refreshTasks()
 }
-async function syncMemories(){
+async function syncMemories(transition){
   if(!active.key)return
   if(active.expires<Date.now()+90000)
     await save(tokens(active,await request(active,'auth/v1/token?grant_type=refresh_token',{refresh_token:active.refresh})))
-  if(verified?.generation===active.generation && verified.stamp===(await bridge('Stamp')).stamp){
+  try{await prepareRetention(transition)}catch(error){verified=undefined;throw error}
+  if(!active.partialVault&&verified?.generation===active.generation && verified.stamp===(await bridge('Stamp')).stamp){
     const cloud=await readMemoryCloud(rpcFor(active),active.rev)
     if(cloud.rev===active.rev){
       const cap=capacityFor(cloud),quota=quotaFor(cloud)
@@ -1487,11 +1593,27 @@ async function syncMemories(){
   verified=undefined
   const {records,stamp}=await bridge('Read')
   let changed=false
-  const next=await exchange(active,records,rpcFor(active),async changes=>{
+  const guard=await bridge('Retention')
+  const protectedIds=new Set(guard.rows.filter(r=>r.retention==='task_only').map(r=>r.id))
+  if(protectedIds.size!==temporary.size||[...protectedIds].some(id=>!temporary.has(id)))
+    throw Error('保留策略已变化，请重新同步')
+  const session=active,send=rpcFor(session)
+  const guarded=async(name,args)=>{
+    if(name.startsWith('shiyi_put')){
+      if((await bridge('Retention')).stamp!==guard.stamp||(await bridge('Stamp')).stamp!==stamp)
+        throw Error('本机记录已变化，已取消上传')
+      if(policyAvailable&&(await send('shiyi_policy_read',{known:pendingPolicyRev})).rev!==pendingPolicyRev)
+        throw Error('云端保留策略已变化，已取消上传')
+    }
+    return send(name,args)
+  }
+  const next=await exchange(active,records,guarded,async changes=>{
+    if(policyAvailable&&(await send('shiyi_policy_read',{known:pendingPolicyRev})).rev!==pendingPolicyRev)
+      throw Error('云端保留策略已变化，已取消合并')
     const result=await bridge('Commit',{changes,stamp,generation:active.generation})
     changed=result.ok&&changes.length>0
     return result.ok
-  })
+  },withheld,temporary,deferredRemote,stagedRetention)
   if(next.retry){
     delete next.retry
     await save(next)
@@ -1499,12 +1621,16 @@ async function syncMemories(){
     dirtyTimer=setTimeout(wake,1500)
     throw Error('同步期间本机有修改，将重新合并。')
   }
-  if(next!==active)await save(next)
-  if(!changed)verified={stamp,generation:active.generation}
+  // Retain the policy high-water mark even while task sync is off. A partial
+  // vault cannot attest to a complete Site projection or process its inbox.
+  if(policyMode&&pendingPolicyRev!==(active.policyRev||0))
+    await save({...next,policyRev:pendingPolicyRev})
+  else if(next!==active)await save(next)
+  if(!changed&&!stagedRetention.size&&!active.partialVault)verified={stamp,generation:active.generation}
   if(changed)await refreshOrdinaryViews()
   last=Date.now()
 }
-let checkedTasks
+let checkedTasks,policyAssociationRev=0
 async function syncTasks(){
   const rpc=rpcFor(active)
   if(checkedTasks?.generation===active.generation){
@@ -1549,6 +1675,7 @@ async function syncAssociations(){
     if(phone)await refreshTasks()
     else await refresh()
   }
+  policyAssociationRev=result.rev
   return result.publish?result.rev:0
 }
 async function syncSiteTaskLinkInbox(){
@@ -1557,8 +1684,12 @@ async function syncSiteTaskLinkInbox(){
   if(!Array.isArray(pending))throw Error('Invalid link inbox')
   if(!pending.length)return false
   const state=await bridge('Tasklinks'),tasks=await bridge('Tasks'),ordinary=await bridge('Read')
-  const verify=async()=>sameAccount(session,await bridge('Session'))&&session.taskEnabled&&
-    state.stamp===(await bridge(phone?'Taskstamp':'Stamp')).stamp&&ordinary.stamp===state.stamp&&tasks.stamp===state.stamp
+  const verify=async()=>{
+    const current=await bridge('Session')
+    return sameAccount(session,current)&&current.taskEnabled&&
+      state.stamp===(await bridge(phone?'Taskstamp':'Stamp')).stamp&&
+      ordinary.stamp===(await bridge('Stamp')).stamp&&tasks.stamp===state.stamp
+  }
   if(!await verify())throw Error('Link state changed')
   const plan=planSiteTaskLinks(state,tasks,ordinary,pending)
   if(plan.rows.length!==state.rows.length){
@@ -1644,16 +1775,157 @@ async function syncReferenceInbox(){
   if(result.changed&&typeof window.refreshReferenceLibrary==='function')await window.refreshReferenceLibrary();
   return result;
 }
+async function readPolicyCached(rpc,session){
+  const key=session.binding
+  if(!policyCache||policyCache.key!==key)policyCache=null
+  const known=policyCache?.value.rev??-1
+  const fresh=await rpc('shiyi_policy_read',{known})
+  if(!Number.isSafeInteger(fresh.rev)||fresh.rev<0||fresh.rev<known)throw Error('保留策略版本无效')
+  if(fresh.rev===known&&policyCache&&fresh.payload==null)
+    fresh.payload=policyCache.value.payload
+  policyCache={key,value:fresh}
+  return fresh
+}
+async function projectionRead(){
+  const snapshot=await bridge('Read')
+  return {...snapshot,records:snapshot.records.filter(r=>!withheld.has(r.id)&&!deferredRemote.has(r.id)&&!(temporary.has(r.id)&&r.kind==='preference'))}
+}
+async function probePolicy(rpc){
+  try{
+    const policy=await rpc('shiyi_policy_read',{known:-1})
+    validatePolicy(policy)
+    return policy
+  }catch(error){
+    if(error.code!=='RPC_UNAVAILABLE')throw error
+    return {enabled:false,rev:0,blocked:[]}
+  }
+}
+function validatePolicy(policy){
+  if(!policy||!Number.isSafeInteger(policy.rev)||policy.rev<0||policy.enabled!==(policy.rev>0)||
+    !Array.isArray(policy.blocked)||!policy.blocked.every(id=>idPattern.test(id))||
+    (policy.enabled&&!policy.payload))throw Error('云端保留策略接口无效')
+}
+async function prepareRetention(transition){
+  const local=await bridge('Retention')
+  policyMode=false;policyAvailable=false
+  withheld=new Set();temporary=new Set();deferredRemote=new Set();stagedRetention=new Set()
+  if(!Array.isArray(local?.rows))throw Error('无法核对本机保留策略')
+  // Probe only the versioned endpoint. Never interpret a connection failure
+  // as an old server when local policies need to be protected.
+  let remote
+  try{remote=await readPolicyCached(rpcFor(active),active)}
+  catch(e){
+    if(e.code!=='RPC_UNAVAILABLE'||active.retentionBase?.length||policyCache?.value.enabled)throw e
+    remote={enabled:false,rev:0,blocked:[],legacy:true}
+  }
+  validatePolicy(remote)
+  if(remote.rev<(active.policyRev||0))throw Error('云端保留策略版本回退，已暂停同步')
+  // Do not silently promote a staged local edit to durable in the gap
+  // between the policy receipt and the second ordinary pass.
+  if(transition&&remote.rev!==transition.rev)throw Error('云端保留策略已变化，请重新同步')
+  policyMode=remote.enabled;policyAvailable=!remote.legacy;pendingPolicyRev=remote.rev
+  if(remote.enabled&&projectedPolicyRev!==remote.rev)retentionProjectionDirty=true
+  needsRetention=remote.enabled||(active.taskEnabled&&policyAvailable&&local.rows.length>0)
+  retentionWithoutTasks=!active.taskEnabled
+  let rows=local.rows,theirs=[]
+  // Install remote policy before downloading ordinary records, so a newly
+  // arrived task-only memory cannot briefly enter current local recall.
+  if(remote.enabled&&remote.rev){
+    const transport={binding:active.binding+'/retention-v1',key:active.key,associations:true,allowCompression:true}
+    theirs=await crypt(transport,remote.rev,remote.payload,false)
+    if(transition){
+      const here=retentionMap(local.rows),there=retentionMap(theirs)
+      for(const id of transition.ids)
+        if(here.get(id)?.retention!=='task_only'||there.get(id)?.retention!=='task_only')
+          throw Error('保留方式尚未确认，普通记忆更新已暂停。')
+    }
+    if(!active.taskEnabled){
+      // Preserve cloud task-only rows in place, without installing them or
+      // changing their policy. Existing local copies need task reconciliation.
+      const policies=retentionMap(theirs)
+      deferredRemote=new Set([...remote.blocked,...[...policies.values()].filter(r=>r.retention==='task_only').map(r=>r.id)])
+      if(deferredRemote.size){
+        const localRecords=await bridge('Read')
+        if(localRecords.records.some(r=>deferredRemote.has(r.id)))
+          throw Error('本机已有云端任务记录，请开启长任务同步后核对。普通数据与云端均未改动。')
+      }
+    }
+    rows=mergeRetention(local.rows,theirs,active.retentionBase||[])
+    if(!active.taskEnabled)rows=local.rows
+    if(!sameRetention(rows,local.rows)){
+      // A durable choice on another device applies to the acknowledged text.
+      // It cannot authorize an unsent task-only edit, including after restart.
+      const merged=retentionMap(rows)
+      const promoted=new Set(local.rows.filter(r=>r.retention==='task_only'&&
+        merged.get(r.id)?.retention==='durable').map(r=>r.id))
+      if(promoted.size){
+        const records=(await bridge('Read')).records.filter(r=>promoted.has(r.id)&&!r.deleted)
+        const {hashes}=await snapshot(records)
+        if(records.some(r=>r.restoring||hashes[r.id]!==active.base?.[r.id]))
+          throw Error('本机临时记忆有未同步修改，其他设备已改为长期。请先核对本机保留方式。')
+      }
+      const ack=await bridge('RetentionCommit',{stamp:local.stamp,rows,generation:active.generation})
+      if(!ack?.ok)throw Error('本机保留策略已变化，请稍后重试')
+      retentionProjectionDirty=true;siteAutoMark=null
+    }
+  }
+  const published=retentionMap(theirs)
+  for(const row of rows)if(row.retention==='task_only'){
+    temporary.add(row.id)
+    if(published.get(row.id)?.retention!=='task_only'){
+      withheld.add(row.id)
+      if(active.taskEnabled&&policyAvailable&&active.base?.[row.id])stagedRetention.add(row.id)
+    }
+  }
+  if(withheld.size||deferredRemote.size||remote.rev!==(active.policyRev||0))verified=undefined
+  if(!active.taskEnabled&&remote.blocked.length&&!deferredRemote.size)throw Error('快照无法安全合并，已暂停同步')
+  return remote
+}
+async function syncRetention(associationRev,taskRev){
+  const session=active, raw=rpcFor(session)
+  const rpc=async(name,args)=>{
+    if(name==='shiyi_policy_read'){
+      const remote=await readPolicyCached(raw,session)
+      if(remote.rev!==pendingPolicyRev)throw Error('云端保留策略已变化，请重新同步')
+      return remote
+    }
+    const result=await raw(name,args)
+    if(name==='shiyi_policy_put'&&result.ok)policyCache=null
+    return result
+  }
+  const result=await exchangeRetention(session,session.retentionBase||[],
+    async()=>{
+      const state=await bridge('Retention')
+      // Task/link commits can change the native stamp and inactive set,
+      // but must not introduce an unverified policy transition.
+      const ids=new Set(state.rows.filter(r=>r.retention==='task_only').map(r=>r.id))
+      if(ids.size!==temporary.size||[...ids].some(id=>!temporary.has(id)))
+        throw Error('本机保留策略已变化，请重新同步')
+      return state
+    },
+    async data=>(await bridge('RetentionCommit',{...data,generation:session.generation})).ok,
+    rpc,async stamp=>sameAccount(session,await bridge('Session'))&&
+      stamp===(await bridge('Retention')).stamp,associationRev,taskRev)
+  if(result.enabled){policyMode=true;pendingPolicyRev=result.rev}
+  if(result.changed){retentionProjectionDirty=true;siteAutoMark=null}
+  if(!sameRetention(session.retentionBase||[],result.rows)||result.enabled&&active.policyRev!==result.rev)
+    await save({...active,retentionBase:result.rows,policyRev:result.rev})
+  return result.changed||result.localChanged
+}
 async function sync(){
   if(!active.key)return
+  if(active.expires<Date.now()+90000)
+    await save(tokens(active,await request(active,'auth/v1/token?grant_type=refresh_token',{refresh_token:active.refresh})))
   const warnings=[];
-  let associationRev
+  let associationRev,policyTaskRev
+  policyAssociationRev=0
   if(active.referenceEnabled)el('ReferenceInfo').textContent='参考资料待同步 · 正在连接';
   if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 正在连接'
   try{await syncMemories()}catch(error){
     if(active.taskEnabled)el('TaskInfo').textContent='长任务待同步 · 请检查账号和普通记忆同步状态'
     throw error
   }
+  if(deferredRemote.size)warnings.push("云端任务记录未写入本机，私人插件更新待完整同步")
   try{await syncRemoteAIWrites()}catch(e){if(siteBox.open)siteInfo('AI 写入待同步，普通记忆未受影响。')}
   if(active.taskEnabled){
     try{
@@ -1661,6 +1933,7 @@ async function sync(){
       if(siteTaskReady){
         try{rev=(await syncStructuredTaskInbox()).rev??rev}catch{if(siteBox.open)siteInfo('AI 长任务写入待同步；已保存的长任务不会丢失。')}
       }
+      policyTaskRev=rev
       el('TaskInfo').textContent='长任务已同步 · 版本 '+rev+(el('TaskInfo').dataset.copies||'')
       try{associationRev=await syncAssociations()}catch{
         el('TaskInfo').textContent+=' · 关联待同步'
@@ -1671,6 +1944,18 @@ async function sync(){
       warnings.push(el('TaskInfo').textContent)
     }
   }
+  if(active.taskEnabled&&policyAssociationRev&&policyAvailable){
+    const policyChanged=await syncRetention(policyAssociationRev,policyTaskRev)
+    if(policyChanged||stagedRetention.size){
+      const transition=stagedRetention.size?{rev:active.policyRev,ids:stagedRetention}:undefined
+      verified=undefined;await syncMemories(transition)
+      if(stagedRetention.size)throw Error('保留方式尚未确认，普通记忆更新已暂停。')
+    }
+  }else if((policyMode||needsRetention)&&!retentionWithoutTasks){
+    throw Error('关联或策略尚未确认，已暂停云端更新。本机记录保留。')
+  }
+  if(withheld.size)warnings.push("临时记录仅保留在本机")
+  try{await syncRemoteAIWrites()}catch(e){if(siteBox.open)siteInfo('AI 写入待同步，普通记忆未受影响。')}
   if(active.referenceEnabled){
     try{
       let rev=await syncReferences();
@@ -1692,17 +1977,17 @@ async function sync(){
     }catch{verified=undefined}
   }
   await refreshPrivateSiteAfterSync()
-  if(associationRev&&siteTaskReady&&siteV2Ready&&verified?.generation===active.generation){
+  if(active.taskEnabled&&policyAssociationRev&&siteTaskReady&&siteV2Ready&&verified?.generation===active.generation){
     try{
       const session=await bridge('Session'),ordinary=await bridge('Read')
       const tasks=await bridge('Tasks'),links=await bridge('Tasklinks')
       const verify=async()=>sameAccount(session,active)&&sameAccount(session,await bridge('Session'))&&
-        session.taskEnabled&&links.rev===associationRev&&links.stamp===tasks.stamp&&
+        session.taskEnabled&&links.rev===policyAssociationRev&&links.stamp===tasks.stamp&&
         tasks.stamp===(await bridge(phone?'Taskstamp':'Stamp')).stamp&&
         verified?.generation===session.generation&&verified.stamp===ordinary.stamp&&ordinary.stamp===(await bridge('Stamp')).stamp
-      if(await verify())await publishAssociations(session,ordinary,tasks,links,rpcFor(session),verify)
+      if(associationRev&&await verify())await publishAssociations(session,ordinary,tasks,links,rpcFor(session),verify)
       if(await verify()){
-        try{if(await syncSiteTaskLinkInbox())setTimeout(()=>sync().catch(()=>{}),100)}
+        try{if(await syncSiteTaskLinkInbox())setTimeout(()=>wake(),100)}
         catch{if(siteBox.open)siteInfo('任务关联写入待同步。')}
       }
     }catch{if(siteBox.open)siteInfo('私人插件的长任务关联待同步。')}
@@ -1763,7 +2048,10 @@ async function login(register){
   const s=tokens({...active,project},auth)
   s.key=recover?await readRecoveryCode(secret,s.binding):await derive(secret,s.binding)
   // Read-only sign-in check precedes the first persisted session.
-  const remote=await readMemoryCloud((name,args)=>request(s,'rest/v1/rpc/'+name,args,true),-1)
+  const rpc=(name,args)=>request(s,'rest/v1/rpc/'+name,args,true)
+  const policy=await probePolicy(rpc)
+  if(policy.rev<(s.policyRev||0))throw Error('云端保留策略版本回退')
+  const remote=await readMemoryCloud(policy.enabled?(_,args)=>rpc('shiyi_retention_read',args):rpc,-1)
   s.capacityBytes=capacityFor(remote)
   Object.assign(s,quotaFor(remote))
   if(recover&&!remote.rev)throw Error('该账号还没有云端加密记忆，不能使用恢复码建立新库，请使用原同步口令。')
@@ -1775,9 +2063,12 @@ async function login(register){
 }
 async function logout(){
   clearRecovery()
-  const {project,binding,email,rev,base,conflicts,taskEnabled,referenceEnabled}=active
+  const {project,binding,email,rev,base,conflicts,retentionBase,policyRev,partialVault}=active
   const old=active
-  await save({project,binding,email,rev,base,conflicts,taskEnabled,referenceEnabled})
+  await save({project,binding,email,rev,base,conflicts,retentionBase,policyRev,partialVault})
+  verified=undefined;policyCache=null;withheld.clear();temporary.clear();deferredRemote.clear();stagedRetention.clear()
+  policyMode=false;policyAvailable=false;needsRetention=false;retentionWithoutTasks=false
+  projectedPolicyRev=0;pendingPolicyRev=0;retentionProjectionDirty=false
   checkedReferences=undefined;checkedTasks=undefined
   siteProjectionReady=false;siteV2Ready=false;siteTaskReady=false;siteReferenceReady=false;siteAutoMark=null
   status('已退出，记忆仍保存在本机。')

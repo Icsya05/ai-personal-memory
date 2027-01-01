@@ -7,7 +7,7 @@ async function fixture(mode){
  const store={row:async()=>({...row}),set:async(a,r,sealed,expires)=>{assert.equal(r,row.revision);row={...row,sealed,expires,revision:r+1}},clear:async()=>{}};
  const id='T'+'A'.repeat(12);
  const backend={claimV2:async()=>({capability:cap,refresh,expires_in:900}),
-  taskRead:async()=>({revision:7,permission:'reader',task:{id,title:'Fixture',goal:'Goal'},rows:[],next:null}),
+  taskRead:async()=>({revision:7,permission:'reader',task:{id,title:'Fixture',goal:'Goal',status:'done'},rows:[],next:null}),
   associationRead:async(c,i,target,q,offset,limit)=>{
    calls++;assert.equal(c,cap);assert.equal(i,instance);assert.equal(target,id);assert.equal(offset,0);
    if(mode==='denied')throw Error('denied');
@@ -30,4 +30,9 @@ for(const mode of ['denied','stale'])test('does not expose linked data when '+mo
  const f=await fixture(mode),r=await f.call(0),data=JSON.parse(r.content[0].text);
  assert.equal(r.isError,undefined);assert.equal(data.association_status,'unavailable_or_not_synced');
  assert.equal(data.linked_memories,undefined);
+});
+
+test('ending a task does not establish goal achievement',async()=>{
+ const f=await fixture('ok'),r=await f.call(0),data=JSON.parse(r.content[0].text);
+ assert.deepEqual(data.lifecycle,{ended:true,goal_achievement:'unverified'});
 });

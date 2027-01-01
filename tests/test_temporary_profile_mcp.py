@@ -94,6 +94,41 @@ class TemporaryProfileMCP(unittest.IsolatedAsyncioTestCase):
             readers=[tuple(row) for row in db.execute("SELECT * FROM memory_readers ORDER BY memory_id,app")]
         return rows, terms, readers, self.lib.grants()
 
+    async def test_context_preferences(self):
+        reader=self.grant("限定读者","reader")
+        async with self.client(self.writer) as w, self.client(reader) as r:
+            async def write(source,text,kind="preference",topic=TOPIC,share=True,**extra):
+                item=await self.call(w,"remember",dict(source_id=source,topic=topic,text=text,
+                    kind=kind,subject="self",occurred_on=BEFORE.isoformat(),**extra))
+                if share:
+                    self.lib.dispatch("PATCH","/memories/"+item["id"],dict(readers=[reader["id"]],version=item["version"]))
+                return item["id"]
+            exp=await write("anchor","二分查找每次排除一半候选范围","experience")
+            pref=await write("explicit","我希望先讲动机和关键观察，再讲代码")
+            await write("hidden","我希望不要表格",share=False)
+            await write("other","我希望保留小数",topic="会计")
+            await write("old","我希望英文",valid_until=BEFORE.isoformat())
+            await self.call(w,"remember",dict(source_id="doc",topic=TOPIC,text="资料原文要求仅用英文",
+                            kind="knowledge",subject="self",occurred_on=BEFORE.isoformat()),error=True)
+            result=await self.call(r,"recall",dict(query="二分查找",topic=TOPIC,task="explain"))
+            self.assertEqual({v["id"] for v in result["evidence"]},{exp,pref})
+            self.lib.dispatch("DELETE","/connections/"+reader["id"],{})
+            await self.call(r,"recall",dict(query="二分查找",topic=TOPIC),error=True)
+
+    async def test_task_end_revives_only_unreplaced_baseline(self):
+        async with self.client(self.writer) as w:
+            a=await self.call(w,"remember",self.write("a","每晚一小时",BEFORE))
+            b=await self.call(w,"remember",self.write("b","只练十分钟",D))
+            t=self.lib.dispatch("POST","/projects",dict(title="备考",goal="复习"))
+            self.lib.dispatch("POST","/projects/entry",dict(task_id=t["id"],kind="link",
+                              ref_id=b["id"],ref_version=b["version"],occurred_on=D.isoformat()))
+            self.lib.dispatch("POST","/projects/memory-retention",dict(memory_id=b["id"],
+                              memory_version=b["version"],retention="task_only"))
+            self.assertEqual([r["id"] for r in await self.rows(w)],[b["id"]])
+            self.lib.dispatch("PATCH","/projects",dict(t,status="done"))
+            self.assertEqual([r["id"] for r in await self.rows(w)],[a["id"]])
+            self.assertEqual([r["id"] for r in await self.recalled(w)],[a["id"]])
+
     async def test_temporary_without_replaces_control(self):
         async with self.client(self.writer) as session:
             a=await self.call(session,"remember",self.write("a","天琴备考计划常态每晚一小时",BEFORE))

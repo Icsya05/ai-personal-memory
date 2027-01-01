@@ -115,6 +115,10 @@ class Store:
                 db.execute("ALTER TABLE memories ADD COLUMN superseded_by TEXT")
             if "method" not in columns:
                 db.execute("ALTER TABLE memories ADD COLUMN method TEXT")
+            from . import task_retention
+            task_retention.initialize_store(db)
+            from . import retention_exchange
+            retention_exchange.initialize(db)
             topics.initialize(db, columns)
             index.initialize(db)
             preferences.initialize(db)
@@ -323,7 +327,7 @@ class Store:
                 self.mark_superseded(db, client, replaces, record, validate_new=validate_new)
             if record["preference_key"] and record["occurred_on"] > date.today().isoformat():
                 raise Problem(400, "偏好的发生日期不能晚于今天", code="invalid_range", fields=("occurred_on",))
-            preferences.archive(db, client, record)
+            preferences.archive(db, client, record, reversible=replaces is None)
             if replaces and record["superseded_by"]:
                 raise Problem(409, "已有较新的偏好", code="version_conflict", fields=("replaces",))
             db.execute("""
@@ -353,7 +357,7 @@ class Store:
         statement = f"""SELECT m.*, NOT {current} AS shadowed FROM memories m
                         WHERE m.user_id=:user AND m.deleted=0 AND {preferences.visibility("m", client)}"""
         if active:
-            statement += " AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until>=:day) AND " + current
+            statement += " AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until>=:day) AND NOT EXISTS (SELECT 1 FROM memory_task_only rt WHERE rt.memory_id=m.id AND rt.inactive=1) AND " + current
         statement += " ORDER BY occurred_on DESC, updated_at DESC, id"
         with self.connection() as db:
             records = []

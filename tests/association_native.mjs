@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
-const {exchange,exchangeTasks,exchangeAssociations,derive}=createRequire(import.meta.url)('../personal_memory/web/cloud.js');
+const {exchange,exchangeTasks,exchangeAssociations,exchangeRetention,derive}=createRequire(import.meta.url)('../personal_memory/web/cloud.js');
 const cp=process.env.SHIYI_ANDROID_CP;
 assert.ok(cp,'Set SHIYI_ANDROID_CP to compiled SyncProbe + org.json');
 const dir=await mkdtemp(join(tmpdir(),'shiyi-links-'));
@@ -25,6 +25,8 @@ if op=='seed':
         task=post('/projects',title=title,goal='Clay')
         post('/projects/entry',task_id=task['id'],kind='link',ref_id=row['id'],occurred_on='2025-01-01')
     result=row['id']
+elif op=='policy':
+    result=post('/projects/memory-retention',**data)
 elif op=='back':
     result=lib.dispatch('GET','/state',{})['task_links']
 elif op=='recall':
@@ -54,9 +56,10 @@ try{
  const rpc=async(name,args)=>{
     const k=name.replace(/_(read|put)$/,'');
     const old=vaults[k]||{rev:0};
-    if(name.endsWith('_read'))return old;
+    if(name.endsWith('_read'))return name==='shiyi_policy_read'?
+      {enabled:old.rev>0,blocked:[],...old}:old;
     assert.equal(args.expected,old.rev);
-    vaults[k]={rev:old.rev+1,payload:args.payload};
+    vaults[k]={rev:old.rev+1,payload:args.payload,...(name==='shiyi_policy_put'?{blocked:args.blocked,enabled:true}:{})};
     return {ok:true,rev:old.rev+1};
  };
  const task=desktop('tasks');
@@ -68,7 +71,7 @@ try{
  };
  await syncPC();
  const fromPC=desktop('read');
- await exchange(s,fromPC.records,rpc,async changes=>changes.length===0);
+ Object.assign(s,await exchange(s,fromPC.records,rpc,async changes=>changes.length===0));
  const syncPhone=async()=>{
     const state=await phone.run('cloudTasklinks');
     const ordinaryStamp=(await phone.run('cloudStamp')).stamp;
@@ -86,6 +89,21 @@ try{
  const mem=await phone.run('cloudRead');
  await exchange(s,mem.records,rpc,async changes=>(await phone.run('cloudCommit',{changes,stamp:mem.stamp})).ok);
  assert.equal((await phone.run('list')).memories[0].id,m);
+ // Real SQLite -> encrypted retention -> Android JVM, including a pending
+ // policy arriving before the corresponding memory on a fresh device.
+ desktop('policy',{memory_id:m,memory_version:1,retention:'task_only'});
+ const pcPolicy=()=>Promise.resolve(desktop('retention'));
+ const pcCommit=async data=>desktop('retentioncommit',data).ok;
+ const phonePolicy=()=>phone.run('cloudRetention');
+ const phoneCommit=async data=>(await phone.run('cloudRetentionCommit',data)).ok;
+ const pcState=await pcPolicy();
+ const policy=await exchangeRetention(s,[],pcPolicy,pcCommit,rpc,
+   async stamp=>desktop('retention').stamp===stamp,1,1);
+ assert.equal(policy.rev,1);
+ await exchangeRetention(s,[],phonePolicy,phoneCommit,rpc,
+   async stamp=>(await phonePolicy()).stamp===stamp,1,1);
+ assert.equal((await phonePolicy()).rows[0].retention,'task_only');
+ assert.equal((await phonePolicy()).inactive.length,0);
  const [first,other]=loaded.links;
  assert.equal((await phone.run('taskAttach',{expected_stamp:loaded.stamp,ref_id:m,ref_version:1,task_id:first.task_id})).created,false);
  assert.ok((await phone.run('taskRemove',{stamp:loaded.stamp,id:first.id})).ok);
@@ -103,5 +121,13 @@ try{
  await syncPhone();await syncPC();
  assert.deepEqual(desktop('back'),{});
  assert.ok(desktop('tasklinks').rows.every(r=>r.deleted));
+ const ended=await phonePolicy();
+ assert.deepEqual(ended.inactive,[m]);
+ const updated=await exchangeRetention(s,policy.rows,phonePolicy,phoneCommit,rpc,
+   async stamp=>(await phonePolicy()).stamp===stamp,1,1);
+ assert.equal(updated.rev,2);assert.deepEqual(vaults.shiyi_policy.blocked,[m]);
+ await exchangeRetention(s,policy.rows,pcPolicy,pcCommit,rpc,
+   async stamp=>desktop('retention').stamp===stamp,1,1);
+ assert.deepEqual(desktop('retention').inactive,[m]);
  console.log('SQLite -> encrypted JS -> restarted Android JVM -> unlink -> SQLite and backup-copy isolation OK');
 }finally{await phone.stop();await rm(dir,{recursive:true,force:true})}

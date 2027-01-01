@@ -178,7 +178,7 @@ async def exercise(classpath, directory):
         task_reader = run("start", desktop=False, write=False, tasks=True)
         async with mcp_session(task_reader) as session:
             listed = await session.list_tools()
-            assert {t.name for t in listed.tools} == {"recall", "task_open", "task_milestones"}
+            assert {t.name for t in listed.tools} == {"recall", "task_open", "task_milestones", "task_recall"}
             headers=(await call(session, "task_open", {}))["tasks"]
             assert len(headers) == 1 and "label_rules" not in headers[0]
             await call(session, "task_create", {}, error=True)
@@ -189,8 +189,8 @@ async def exercise(classpath, directory):
                                 dict(title="Stage 2", body="Review", milestone_state="planned")])
         async with mcp_session(task_writer) as session:
             listed = await session.list_tools()
-            assert {t.name for t in listed.tools} == {"recall", "remember", "task_open", "task_milestones",
-                "task_create", "task_update", "task_add_progress", "task_set_milestone"}
+            assert {t.name for t in listed.tools} == {"recall", "remember", "task_open", "task_milestones", "task_recall",
+                "task_create", "task_update", "task_add_progress", "task_set_milestone", "task_link"}
             before_notes = (directory / "notes.json").read_bytes()
             await call(session, "task_create", {**plan, "milestones":[dict(title="Not done",body="None",milestone_state="done")]}, error=True)
             await call(session,"task_create",{**plan,"goal":"password: synthetic-secret"},error=True)
@@ -293,16 +293,19 @@ def main():
         sys.exit("Android acceptance must run without Python -O")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("json_jar", type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--http-classpath", default="", help="Classpath of pinned Android HTTP dependency jars")
     args = parser.parse_args()
+    dependencies = os.pathsep.join(filter(None, (str(args.json_jar), args.http_classpath)))
     with TemporaryDirectory(prefix="shiyi-local-mcp-") as name:
         directory = Path(name)
         classes = directory / "classes"
         classes.mkdir()
-        subprocess.run(["javac", "-encoding", "UTF-8", "-cp", str(args.json_jar),
+        subprocess.run(["javac", "-encoding", "UTF-8", "-cp", dependencies,
                         "-d", str(classes), str(ANDROID / "SyncProbe.java"), str(ANDROID / "Smoke.java"),
-                        *(str(SOURCE / path) for path in ("Engine.java", "Archive.java", "TaskStore.java","ReferenceStore.java"))],
+                        *(str(SOURCE / path) for path in ("Engine.java", "Archive.java", "TaskStore.java","ReferenceStore.java",
+                                                           "TaskMaterialFolders.java","MaterialFiles.java","MemoryRetention.java"))],
                        cwd=ROOT, check=True)
-        classpath = str(classes) + os.pathsep + str(args.json_jar)
+        classpath = str(classes) + os.pathsep + dependencies
         smoke = directory / "smoke"
         smoke.mkdir()
         subprocess.run(["java", "-ea", "-cp", classpath, "app.shiyi.memory.Smoke", str(smoke)],

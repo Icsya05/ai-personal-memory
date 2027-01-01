@@ -1,6 +1,6 @@
 'use strict';
-let taskOpenId='',taskFilter='',taskQuery='',taskStamp=0,taskState={rows:[]}
-const taskNames={link:'关联记忆',milestone:'里程碑',header:'长任务',progress:'进度',attempt:'尝试',material:'资料'}
+let taskOpenId='',taskFilter='',taskQuery='',taskStamp=0,taskState={rows:[]},taskMemoryTarget=null
+const taskNames={link:'关联记忆',milestone:'里程碑',header:'长任务',progress:'旧版进度',attempt:'旧版尝试',material:'资料'}
 const taskStatusText={active:'进行中',paused:'已暂停',done:'已完成'}
 const milestoneStates={planned:'待开始',active:'进行中',done:'已完成'}
 const taskFields={completion_evidence:'完成依据（标记完成时填写）',edition:'资料版本 / sha256:校验值',valid_until:'有效至（含当天）',due_on:'计划完成日期',title:'标题',goal:'目标与约束',target_on:'目标日期',body:'内容',source:'出处或直接下载链接',next_step:'下一步',
@@ -26,7 +26,7 @@ async function refreshTasks(){
     const linked=data.rows.some(r=>r.kind==='link')
     const memories=linked?(await run('list')).memories:[]
     if(turn!==taskStamp||mode!=='tasks')return
-    taskState={...data,memories:new Map(memories.filter(linkableMemory).map(m=>[m.id,m]))}
+    taskState={...data,memories:new Map(memories.filter(m=>linkableMemory(m)||(m.subject==='self'&&m.task_inactive)).map(m=>[m.id,m]))}
     if(!el('taskEdit').open&&!el('taskDetail').open)renderTasks()
   }catch(err){notify(err.message)}
 }
@@ -36,7 +36,7 @@ function taskHero(kicker,title,description){
   return hero
 }
 function linkableMemory(m){
-  return m.subject==='self'&&!m.deleted&&!m.superseded&&!m.shadowed&&m.occurred_on<=today()&&
+  return m.subject==='self'&&!m.deleted&&!m.superseded&&!m.shadowed&&!m.task_inactive&&m.occurred_on<=today()&&
     (!m.valid_until||m.valid_until>=today())
 }
 function taskEntries(id){
@@ -45,16 +45,24 @@ function taskEntries(id){
     if(r.task_id!==id)continue
     if(r.kind!=='link'){entries.push(r);continue}
     const memory=taskState.memories?.get(r.ref_id)
-    if(memory&&linkableMemory(memory))entries.push({...r,title:memory.topic,body:memory.text,
+    if(memory&&(linkableMemory(memory)||memory.task_inactive))entries.push({...r,task_retention:memory.task_retention,task_inactive:memory.task_inactive,title:memory.topic,body:memory.text,
       method:memory.method,occurred_on:memory.occurred_on})
   }
   return entries.sort((a,b)=>
     b.occurred_on.localeCompare(a.occurred_on)||b.updated_at.localeCompare(a.updated_at))
 }
+function taskNewMemory(task){
+  taskMemoryTarget={id:task.id,title:task.title}
+  edit()
+  el('topic').value=task.title
+  el('editTitle').textContent='记录并关联记忆'
+}
+el('edit').addEventListener('close',()=>{taskMemoryTarget=null})
 async function mobileLinkDialog(task,edge){
   const stamp=taskState.stamp,box=el('taskDetail')
   try{
-    const memories=(await run('list')).memories.filter(linkableMemory)
+    const allMemories=(await run('list')).memories
+    const memories=allMemories.filter(m=>linkableMemory(m)||(m.subject==='self'&&m.task_inactive&&!m.superseded&&!m.shadowed&&(!m.valid_until||m.valid_until>=today())))
     if(mode!=='tasks'||taskOpenId!==task.id||taskState.stamp!==stamp)return
     clear(box)
     const close=taskButton('关闭',()=>box.close())
@@ -73,10 +81,18 @@ async function mobileLinkDialog(task,edge){
       }catch(error){notify(error.message)}
     }
     if(edge){
-      const memory=memories.find(m=>m.id===edge.ref_id)
+      const memory=allMemories.find(m=>m.id===edge.ref_id&&m.subject==='self')
       if(!memory){await refreshTasks();return notify('记忆已改变，请重新打开')}
       box.append(taskBox('line',node('strong',memory.topic),close),node('small','关联记忆 · '+memory.occurred_on),
-        node('p',memory.text),taskButton('取消关联',()=>save('taskRemove',{stamp,id:edge.id})))
+        node('p',memory.text),node('small',memory.task_inactive?'任务结束，已失效':memory.task_retention==='task_only'?'仅任务期间有效':'长期保留'),
+        taskButton(memory.task_retention==='task_only'?'改为长期保留':'仅任务期间有效',async()=>{
+          try{
+            const retention=memory.task_retention==='task_only'?'durable':'task_only'
+            if(retention==='task_only'&&!confirm('全部关联任务结束后退出当前检索，原文保留。继续？'))return
+            await run('taskRetention',{memory_id:memory.id,memory_version:memory.version,retention})
+            box.close();await refreshTasks();dispatchEvent(new Event('shiyi-write'))
+          }catch(e){notify(e.message)}
+        }),taskButton('取消关联',()=>save('taskRemove',{stamp,id:edge.id})))
     }else{
       const existing=new Set(taskState.rows.filter(r=>r.task_id===task.id&&r.kind==='link').map(r=>r.ref_id))
       const input=node('input'),items=node('div')
@@ -89,7 +105,7 @@ async function mobileLinkDialog(task,edge){
         for(const m of found.slice(0,40)){
           const pick=taskButton('',()=>save('taskAttach',{task_id:task.id,expected_stamp:stamp,
             ref_id:m.id,ref_version:m.version}),'row')
-          pick.append(node('strong',m.topic),node('p',m.text),node('time',m.occurred_on))
+          pick.append(node('strong',(m.task_inactive?'[已失效] ':'')+m.topic),node('p',m.text),node('time',m.occurred_on))
           items.append(pick)
         }
         if(found.length>40)items.append(node('small','显示前 40 条，请缩小搜索范围'))
@@ -201,8 +217,9 @@ function renderTasks(){
     }
     panel.append(panelChanges)
   }
-  if(t.status==='active')panel.append(taskBox('line taskActions',...['progress','attempt','material','milestone'].map(k=>
-    taskButton('＋ '+taskNames[k],()=>taskEditor(k),k==='progress'?'primary':''))))
+  if(t.status==='active')panel.append(taskBox('line taskActions',
+    taskButton('＋ 记录并关联记忆',()=>taskNewMemory(t),'primary'),
+    ...['material','milestone'].map(k=>taskButton('＋ '+taskNames[k],()=>taskEditor(k)))))
   if(t.status==='active')panel.append(taskButton('关联已有记忆',()=>mobileLinkDialog(t)))
   const input=node('input');input.type='search';input.placeholder='搜任务内容或关联记忆';input.value=taskQuery
   const list=taskBox('taskItems'),tabs=taskBox('taskTabs')

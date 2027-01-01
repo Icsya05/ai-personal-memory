@@ -13,7 +13,8 @@ async function run(browser,mobile){
   if(op==='taskcommit'){if(data.stamp!==stamp)return {ok:false};tasks={rows:data.rows,rev:data.rev,base:data.base};stamp++;return {ok:true,stamp}}
   if(op==='references')return {...refState,stamp:refStamp};if(op==='referencestamp')return {stamp:refStamp};
   if(op==='referencecommit'){if(data.stamp!==refStamp)return {ok:false};refState={rows:data.rows,rev:data.rev,base:data.base};refStamp++;return {ok:true,stamp:refStamp}}
-  if(op==='stamp')return {stamp};if(op==='read')return {stamp,records:rows};
+  if(op==='retention')return {rows:[],inactive:[],stamp:stamp}
+    if(op==='stamp')return {stamp};if(op==='read')return {stamp,records:rows};
   if(op==='commit'){if(data.stamp!==stamp)return {ok:false};for(const c of data.changes){rows=rows.filter(r=>r.id!==c.id);rows.push(c)}if(data.changes.length)stamp++;return {ok:true,stamp}}
   throw Error('unexpected bridge '+op)
  };
@@ -26,7 +27,8 @@ async function run(browser,mobile){
   if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});
   const b=request.postDataJSON(),path=url.slice(backend.length);
   if(path.startsWith('auth/v1/token?'))return send({user:{id:'a',email:'fixture@example.invalid'},access_token:'fake-a',refresh_token:'fake-r',expires_in:3600});
-  if(path==='rest/v1/rpc/shiyi_read')return send({...vault,site_projection_ready:true,site_v2_ready:true});
+  if(path==='rest/v1/rpc/shiyi_policy_read')return send({enabled:false,blocked:[],rev:0})
+    if(path==='rest/v1/rpc/shiyi_read')return send({...vault,site_projection_ready:true,site_v2_ready:true});
   if(path==='rest/v1/rpc/shiyi_put'){vault={rev:b.expected+1,payload:b.payload};return send({ok:true,rev:vault.rev})}
   if(path==='rest/v1/rpc/shiyi_site_grants')return send({grants:[]});
   if(path==='rest/v1/rpc/shiyi_site_v2_list')return send({grants:link?[link]:[]});

@@ -75,6 +75,8 @@ class Library(Store):
                 WHEN NEW.deleted=1 OR NEW.subject!='self'
                 BEGIN DELETE FROM restore_pending WHERE id=NEW.id; END""")
             projects.initialize(db)
+            from . import task_retention
+            task_retention.initialize_projects(db)
             cloud.task_cloud.initialize(db)
             from . import reference_archive
             reference_archive.initialize(db)
@@ -149,6 +151,8 @@ class Library(Store):
             with self.connection() as db:
                 db.execute("BEGIN")
                 result=context.enrich(db,client,result,task,limit,topic,TASKS[task],practice_query=practice_query)
+                if field == "text":
+                    result=context.preference_context(db,client,result,limit,topic)
                 protected=set()
                 if practice_query and result and context.direct_practice(practice_query,result[0]):
                     exercise=result[0]
@@ -232,6 +236,9 @@ class Library(Store):
                                         "env": {"MEMORY_TOKEN": token}}}
 
     def dispatch(self, verb, path, data):
+        if (verb,path) in (("POST","/projects/memory-create"),("POST","/projects/memory-retention")):
+            from . import task_retention
+            return (task_retention.create_linked if path.endswith("memory-create") else task_retention.set_policy)(self,data)
         if path=="/projects" or path.startswith("/projects/"):
             return projects.dispatch(self,verb,path,data)
         if path.startswith("/cloud/"):
@@ -260,12 +267,16 @@ class Library(Store):
                 db.execute("BEGIN")
                 tasks = projects.listing(db)
                 backlinks = projects.backlinks(db)
+                retention_rows=list(db.execute("""SELECT t.memory_id,t.inactive FROM memory_task_only t
+                    JOIN memories m ON m.id=t.memory_id WHERE m.user_id='local' AND m.deleted=0"""))
+                task_only=[r["memory_id"] for r in retention_rows]
+                task_inactive=[r["memory_id"] for r in retention_rows if r["inactive"]]
                 documents = {row["memory_id"]: dict(group=row["section"], body=row["body"],
                              properties=json.loads(row["properties"])) for row in db.execute("""
                     SELECT d.* FROM notion_documents d JOIN memories m ON m.id=d.memory_id
                     WHERE m.user_id=? AND m.deleted=0""", (OWNER["user"],))}
             return {"memories": self.list(OWNER), "connections": self.grants(), "path": str(self.path),
-                    "documents": documents, "projects":tasks, "task_links":backlinks, "backup_error": self.vault.error}
+                    "documents": documents, "projects":tasks, "task_links":backlinks, "task_only":task_only, "task_inactive":task_inactive, "backup_error": self.vault.error}
         if (verb, path) == ("GET", "/ping"):
             return {"ok": True}
         if (verb, path) == ("POST", "/recall"):
@@ -347,7 +358,7 @@ def serve(path):
                 if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + key).encode()):
                     raise Problem(401, "请重新打开记忆库")
                 size = int(self.headers.get("Content-Length", 0))
-                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session","/cloud/taskcommit","/cloud/tasklinkcommit","/cloud/referencecommit","/references/save") else 65536
+                maximum = 46*1024*1024 if self.path in ("/backup/preview","/backup/restore","/cloud/commit","/cloud/session","/cloud/taskcommit","/cloud/tasklinkcommit","/cloud/retentioncommit","/cloud/referencecommit","/references/save") else 65536
                 if self.path in ("/projects/entry","/projects/extract"):
                     maximum = 17*1024*1024
                 if not 0 <= size <= maximum or self.headers.get("Transfer-Encoding"):

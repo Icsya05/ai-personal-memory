@@ -11,7 +11,8 @@ async function test(browser,mobile,large,sharedFull=false){
  const row={id:'a'.repeat(32),topic:'fixture',kind:'experience',text:'synthetic record',occurred_on:'2026-01-01'}
  await p.exposeFunction('synthetic',(op,data)=>{
    if(op==='session'){if(!data)return session;if(data.previous!==session.generation)throw Error('generation');session=data;return {ok:true}}
-   if(op==='stamp')return {stamp}
+   if(op==='retention')return {rows:[],inactive:[],stamp:stamp}
+    if(op==='stamp')return {stamp}
    if(op==='read')return {stamp,records:[row]}
    if(op==='commit'){commits++;return {ok:true,stamp}}
    throw Error('unexpected bridge '+op)
@@ -27,7 +28,8 @@ async function test(browser,mobile,large,sharedFull=false){
    calls.push(path)
    if(path.startsWith('auth/v1/token?'))return send({user:{id:'a',email:'fixture@example.invalid'},access_token:'fake-a',refresh_token:'fake-r',expires_in:3600})
    if(path==='auth/v1/logout?scope=local')return send({})
-   if(path==='rest/v1/rpc/shiyi_read'){
+   if(path==='rest/v1/rpc/shiyi_policy_read')return send({enabled:false,blocked:[],rev:0})
+    if(path==='rest/v1/rpc/shiyi_read'){
      if(!large)return send(vault)
      return send({rev:vault.rev,max_payload_bytes:16777216,requires_capacity:vault.rev>0,payload:null})
    }

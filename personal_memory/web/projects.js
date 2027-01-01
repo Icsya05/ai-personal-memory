@@ -1,5 +1,5 @@
 /* A task selection belongs to this page. An assistant opens its own independent run. */
-const taskArea=$('#projects'), taskTypes={milestone:'里程碑',progress:'进度',attempt:'关键尝试',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
+const taskArea=$('#projects'), taskTypes={milestone:'里程碑',progress:'旧版进度记录',attempt:'旧版尝试记录',material:'资料',link:'关联记忆',ordinary:'普通库补充',archive:'历史题'};
 const milestones={planned:'待开始',active:'进行中',done:'已完成'};
 const taskStatus={active:'进行中',paused:'已暂停',done:'已完成'};
 let taskCloudStatus='可在「账号与同步」单独开启长任务同步';
@@ -190,7 +190,7 @@ function taskEntry(kind,row,parent=null){
   if(kind==='progress')items.push(tInput('下一步（可选）','next_step',row?.next_step,'area',320,false));
   items.push(tInput('记录日期','occurred_on',row?.occurred_on||today(),'date'));
   if(row){
-    const category=tSelect('分类','newKind',{milestone:'里程碑',progress:'进度',attempt:'关键尝试',material:'资料'},kind);
+    const category=tSelect('分类','newKind',{milestone:'里程碑',progress:'旧版进度记录',attempt:'旧版尝试记录',material:'资料'},kind);
     items.unshift(category);
     category.lastChild.onchange=()=>{
       const next=category.lastChild.value;
@@ -247,9 +247,9 @@ function taskLink(links){
   const update=()=>{
     const term=search.lastChild.value.toLowerCase().trim();choices.replaceChildren();
     for(const r of candidates){
-      if(r.subject!=='self'||state(r)||existing.has(r.id)||r.occurred_on>today())continue;
+      if(r.subject!=='self'||r.superseded||r.shadowed||(r.valid_until&&r.valid_until<today())||existing.has(r.id)||r.occurred_on>today())continue;
       if(![r.topic,r.text,r.method].some(x=>x?.toLowerCase().includes(term)))continue;
-      choices.add(new Option(r.topic+' · '+r.text.slice(0,60),r.id));
+      choices.add(new Option(((data.task_inactive||[]).includes(r.id)?'[已失效] ':'')+r.topic+' · '+r.text.slice(0,60),r.id));
     }
     choices.selectedIndex=-1;preview.textContent=choices.length?'选择一条查看原文':'没有可关联的有效本人记忆';
   };
@@ -261,6 +261,21 @@ function taskLink(links){
     if(!memory)throw Error('请重新选择有效记忆');
     await api('/projects/entry','POST',{task_id:id,kind:'link',occurred_on:today(),ref_id:memory.id,ref_version:memory.version});
     taskTerm='';taskFacets={};taskTab='link';
+  });
+}
+
+function taskNewMemory(task){
+  const sourceId=crypto.randomUUID().replaceAll('-','');
+  const kindsForSelf={experience:'经历',exercise:'作答',decision:'决定',skill:'能力',
+    goal:'目标',time:'时间',constraint:'限制条件',preference:'偏好',background:'背景',unclassified:'未分类'};
+  tDialog('记录记忆并关联任务',[
+    tInput('主题','topic',task.title,'text',150),tInput('记忆内容','text','','area',8000),
+    tSelect('类型','kind',kindsForSelf,'experience'),tInput('记录日期','occurred_on',today(),'date',10),
+    node('small','保存为普通记忆并关联此任务，不会另建一份尝试记录。')
+  ],async values=>{
+    await api('/projects/memory-create','POST',{task_id:task.id,task_version:task.version,
+      memory:{...values,subject:'self',source_id:sourceId}});
+    taskTab='link';taskTerm='';taskFacets={};
   });
 }
 
@@ -330,6 +345,15 @@ function taskRow(r,task){
     extract.hidden=!/\.zip(?:$|[?#])/i.test(r.source)&&!/\.zip$/i.test(r.title||'');
     meta.append(download,extract);
     row.append(fileStatus);
+  }
+  if(linked){
+    const temporary=(data.task_only||[]).includes(r.id);
+    meta.append(node('small',r.task_inactive?'任务结束，已失效':temporary?'仅任务期间有效':'长期保留'),
+      tButton(temporary?'改为长期保留':'仅任务期间有效',e=>submit(e.currentTarget,async()=>{
+        if(!temporary&&!confirm('任务全部结束后，这条记忆将退出当前检索，原文仍保留。继续？'))return;
+        await api('/projects/memory-retention','POST',{memory_id:r.id,memory_version:r.version,
+          retention:temporary?'durable':'task_only'});await refresh();
+      })));
   }
   if(linked)meta.append(node('span','','spacer'),tButton('取消关联',e=>submit(e.currentTarget,async()=>{
     await api('/projects/entry','DELETE',{task_id:taskId,id:r.link_id,version:r.link_version});await refresh();
@@ -601,7 +625,7 @@ async function renderProjects(){
   const turn=++taskTurn,tasks=data.projects||[];
   if(!tasks.some(t=>t.id===taskId))taskId='';
   if(!taskId){
-    taskArea.replaceChildren(taskBanner('长任务','把目标、关键尝试和参考资料放在一起，让下一次对话接得上。','PROJECTS   /   任务空间',
+    taskArea.replaceChildren(taskBanner('长任务','把相关记忆、资料和阶段计划放在一起，方便查看与继续规划。','PROJECTS   /   任务空间',
       tButton('＋ 新建长任务',()=>taskEditor())),
       tBox('taskLine',node('h2','我的任务'),node('small',tasks.length+' 个 · 已纳入电脑备份')),
       node('small',taskCloudStatus,'taskCloudStatus'),tBox('taskGrid',...tasks.map(taskCard)));
@@ -625,8 +649,8 @@ async function renderProjects(){
     const latest=tBox('tLatest',node('small','当前进度'+(progress?'  ·  '+progress.occurred_on:'')),
       node('strong',progress?.title||'还没有进度记录'),node('p',progress?.body||'暂无进度记录。'));
     if(progress?.next_step)latest.append(node('p','下一步 · '+progress.next_step,'tResumeTarget'));
-    const actions=tBox('taskLine',tButton('＋ 记录进度',()=>taskEntry('progress'),'primary'),
-      tButton('记一次尝试',()=>taskEntry('attempt')),tButton('导入资料',()=>taskEntry('material')),
+    const actions=tBox('taskLine',tButton('＋ 记录并关联记忆',()=>taskNewMemory(t),'primary'),
+      tButton('导入资料',()=>taskEntry('material')),
       tButton('资料文件夹',e=>submit(e.currentTarget,()=>taskFileFolder(t.id))),
       tButton('加里程碑',()=>taskEntry('milestone')),tButton('关联记忆',()=>taskLink(result.linked)));
     const input=node('input');input.type='search';input.placeholder='搜知识点或做法 · 任务优先，同时查普通记忆';

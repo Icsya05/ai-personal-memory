@@ -38,6 +38,8 @@ async function test(browser, mobile) {
         if(data)session=structuredClone(data)
         return structuredClone(session)
       }
+      if(path.endsWith('retention'))return {rows:[],inactive:[],stamp:'empty'}
+      if(path.endsWith('stamp'))return {stamp:'empty'}
       if(path.endsWith('read'))return {records:[],stamp:'empty'}
       if(path.endsWith('commit'))return {ok:true}
       return {}
@@ -59,6 +61,7 @@ async function test(browser, mobile) {
        r.headers().authorization==='Bearer fresh-login' && r.method()==='POST'){
       const name=url.split('/').pop()
       calls.push(name)
+      if(name==='shiyi_policy_read')return route.fulfill({json:{enabled:false,blocked:[],rev:0},headers:cors})
       if(name==='shiyi_read')return route.fulfill({json:{rev:0},headers:cors})
       if(name==='shiyi_put')return route.fulfill({json:{rev:1,ok:true},headers:cors})
     }
@@ -181,7 +184,7 @@ async function test(browser, mobile) {
   await page.check('#syncConsent')
   await page.click('#syncSignIn')
   await page.locator('#syncStatus').filter({hasText:/已同步/}).waitFor()
-  assert.deepEqual(calls,['POST token?grant_type=password','shiyi_read','shiyi_read','shiyi_put'])
+  assert.deepEqual(calls,['POST token?grant_type=password','shiyi_policy_read','shiyi_read','shiyi_policy_read','shiyi_read','shiyi_put'])
   assert.deepEqual(errors,[])
   await page.close()
   console.log('PASS',mobile?'Android bridge layout':'Windows bridge layout','email request, signup/login, callback, expiry, identity, single submission, failure cleanup')

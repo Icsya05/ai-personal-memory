@@ -83,7 +83,7 @@ async function reloadRows(){
 }
 function render(){
   const q=el('query').value.toLowerCase().trim();
-  const historical=m=>!!(m.shadowed||m.superseded||(m.valid_until&&m.valid_until<today()));
+  const historical=m=>!!(m.shadowed||m.superseded||m.task_inactive||(m.valid_until&&m.valid_until<today()));
   const hasHistory=records.some(historical);
   if(!hasHistory)showingHistory=false;
   el('history').hidden=!hasHistory;
@@ -174,6 +174,21 @@ press('save',async()=>{
   let saved;
   if(mode==='pc'){o.source_id=editing.source_id;saved=await run('remoteSave',o)}
   else{if(editing.id){o.id=editing.id;o.version=editing.version}o.share=el('share').checked;saved=await run('save',o)}
+  const target=typeof taskMemoryTarget!=='undefined'?taskMemoryTarget:null
+  if(target&&mode==='tasks'&&saved.id){
+    // The ordinary record is already saved. Never retry creation if linking fails.
+    let linked=false
+    try{
+      const state=await run('cloudTasks'),memory=(await run('list')).memories.find(m=>m.id===saved.id)
+      const task=state.rows.find(r=>r.id===target.id&&!r.task_id&&r.status==='active')
+      if(!memory||!task)throw Error('任务或记忆已变更')
+      const receipt=await run('taskAttach',{task_id:target.id,expected_stamp:state.stamp,ref_id:memory.id,ref_version:memory.version})
+      linked=!!receipt.ok
+    }catch{}
+    el('edit').close();await refreshTasks();dispatchEvent(new Event('shiyi-write'))
+    notify(linked?'记忆已保存并关联':'记忆已保存，关联未完成；请在任务中选择关联已有记忆')
+    return
+  }
   el('edit').close();tab(mode);notify(saved.superseded?'已存入历史，已有较新的偏好':'已保存');
 });
 press('delete',async()=>{

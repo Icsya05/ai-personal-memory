@@ -15,6 +15,8 @@ import org.json.*;
 final class Engine {
     private final File file;
     private JSONArray rows;
+    private SortedMap<String,MemoryRetention> retention;
+    private static final String RETENTION_FORMAT="android-memory-retention-v1";
     private volatile String pairing, token;
     private volatile ServerSocket listener;
     private boolean writable, desktop, taskAccess, referenceAccess, allSelf;
@@ -24,7 +26,14 @@ final class Engine {
     private static final List<String> KINDS=Arrays.asList("preference","skill","experience","goal","decision","time","constraint","exercise","background","task","unclassified");
     Engine(File file)throws Exception {
         this.file=file;
-        rows=file.exists()?new JSONArray(new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8)):new JSONArray();
+        if(file.exists()){
+            Snapshot saved=readSnapshot(new String(Files.readAllBytes(file.toPath()),StandardCharsets.UTF_8));
+            rows=saved.rows;
+            retention=saved.retention;
+        }else{
+            rows=new JSONArray();
+            retention=new TreeMap<>();
+        }
     }
     static JSONObject obj(Object... kv)throws JSONException {
         JSONObject o=new JSONObject();
@@ -40,25 +49,55 @@ final class Engine {
     static String rnd(){return UUID.randomUUID().toString().replace("-","");}
     interface LocalHistory {void save(byte[] previous)throws Exception;}
     LocalHistory history;
+    private static final class Snapshot {
+        final JSONArray rows;
+        final SortedMap<String,MemoryRetention> retention;
+        Snapshot(JSONArray rows,SortedMap<String,MemoryRetention> retention){
+            this.rows=rows;this.retention=retention;
+        }
+    }
+    private static Snapshot readSnapshot(String clear)throws Exception{
+        Object parsed=new JSONTokener(clear).nextValue();
+        if(parsed instanceof JSONArray)return new Snapshot((JSONArray)parsed,new TreeMap<>());
+        if(!(parsed instanceof JSONObject))throw new IOException("手机记忆格式无效");
+        JSONObject data=(JSONObject)parsed;
+        if(!RETENTION_FORMAT.equals(data.opt("format"))||data.length()!=3)
+            throw new IOException("手机记忆格式无效");
+        return new Snapshot(data.getJSONArray("memories"),MemoryRetention.parse(data.getJSONArray("retention")));
+    }
+    private static byte[] snapshotBytes(JSONArray rows,SortedMap<String,MemoryRetention> retention)throws Exception{
+        String clear=retention.isEmpty()?rows.toString():
+            obj("format",RETENTION_FORMAT,"memories",rows,"retention",MemoryRetention.json(retention)).toString();
+        return clear.getBytes(StandardCharsets.UTF_8);
+    }
     private void commit(JSONArray next)throws Exception{
-        if(history!=null&&rows.length()>0)history.save(rows.toString().getBytes(StandardCharsets.UTF_8));
-        File temp=new File(file.getParentFile(),"saving.tmp");
-        Files.write(temp.toPath(),next.toString().getBytes(StandardCharsets.UTF_8));
-        Files.move(temp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
-        rows=next;
-        revision=rnd();
+        commit(next,retention);
+    }
+    private void commit(JSONArray next,SortedMap<String,MemoryRetention> policies)throws Exception{
+        if(policies.size()>MemoryRetention.MAX_ROWS)throw new IOException("保留策略条目过多");
+        byte[] data=snapshotBytes(next,policies);
+        try{
+            if(history!=null&&(rows.length()>0||!retention.isEmpty()))history.save(snapshotBytes(rows,retention));
+            File temp=new File(file.getParentFile(),"saving.tmp");
+            Files.write(temp.toPath(),data);
+            Files.move(temp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+            rows=next;
+            retention=policies;
+            revision=rnd();
+        }finally{Arrays.fill(data,(byte)0);}
     }
     static final class Preview {
-        final JSONArray baseline, pending;
+        private final String baseline;
+        private final Snapshot pending;
         final int count;
-        Preview(JSONArray baseline,JSONArray pending,int count){
+        Preview(String baseline,Snapshot pending,int count){
             this.baseline=baseline;this.pending=pending;this.count=count;
         }
     }
 
     byte[] exportArchive(char[] password)throws Exception{
         byte[] clear;
-        synchronized(this){clear=rows.toString().getBytes(StandardCharsets.UTF_8);}
+        synchronized(this){clear=snapshotBytes(rows,retention);}
         try{return Archive.pack(clear,password);}finally{Arrays.fill(clear,(byte)0);}
     }
 
@@ -68,9 +107,10 @@ final class Engine {
 
     synchronized Preview preview(byte[] clear)throws Exception{
         if(listener!=null)throw new IOException("恢复前请先停止本机服务");
-        JSONArray next;
-        try{next=new JSONArray(new String(clear,StandardCharsets.UTF_8));}
+        Snapshot pending;
+        try{pending=readSnapshot(new String(clear,StandardCharsets.UTF_8));}
         finally{Arrays.fill(clear,(byte)0);}
+        JSONArray next=pending.rows;
         int count=0;
         Set<String> ids=new HashSet<>(),sources=new HashSet<>();
         for(int i=0;i<next.length();i++){
@@ -88,14 +128,15 @@ final class Engine {
             m.put("share",false);
             count++;
         }
-        return new Preview(rows,next,count);
+        return new Preview(stamp(),pending,count);
     }
 
     synchronized void restore(Preview preview)throws Exception{
-        if(preview.baseline!=rows||listener!=null)
+        if(!preview.baseline.equals(stamp())||listener!=null)
             throw new IOException("记忆或连接状态已变化，请重新预览");
-        for(int i=0;i<preview.pending.length();i++)preview.pending.getJSONObject(i).put("restoring",true);
-        commit(preview.pending);
+        JSONArray pending=preview.pending.rows;
+        for(int i=0;i<pending.length();i++)pending.getJSONObject(i).put("restoring",true);
+        commit(pending,preview.pending.retention);
     }
     static final java.util.regex.Pattern SIMPLE=java.util.regex.Pattern.compile(
         "(?:我(?:现在|如今|已经|最近)?|(?:现在|如今|最近)我?)?(?:不再|不太|很|非常|不)?喜欢"+
@@ -272,10 +313,12 @@ final class Engine {
     private synchronized JSONArray local(String q,String task,boolean byMethod,boolean allSelf,Set<String> linked)throws Exception{
         JSONArray found=new JSONArray();
         Map<String,JSONObject> current=new HashMap<>();
+        Set<String> inactive=inactiveTaskMemories();
         String today=LocalDate.now().toString();
         for(int i=0;i<rows.length();i++){
             JSONObject r=rows.getJSONObject(i);
-            if(r.optBoolean("deleted")||r.optBoolean("superseded")||(q!=null&&(!allSelf&&!r.optBoolean("share")||allSelf&&!ReferenceStore.safeAI(r.optString("topic"),r.optString("text")))))continue;
+            if(r.optBoolean("deleted")||r.optBoolean("superseded")||inactive.contains(r.getString("id"))||
+               (q!=null&&(!allSelf&&!r.optBoolean("share")||allSelf&&!ReferenceStore.safeAI(r.optString("topic"),r.optString("text")))))continue;
             String until=r.optString("valid_until"), key=currentKey(r);
             if(key.isEmpty()||r.getString("occurred_on").compareTo(today)>0||(!until.isEmpty()&&until.compareTo(today)<0))continue;
             JSONObject previous=current.get(key);
@@ -295,8 +338,17 @@ final class Engine {
             JSONObject m=rows.getJSONObject(i);
             if(m.optBoolean("deleted"))continue;
             String key=currentKey(m);
-            boolean hidden=m.optBoolean("superseded")||(!key.isEmpty()&&current.get(key)!=m);
-            if(q==null){found.put(hidden?new JSONObject(m.toString()).put("shadowed",true):m);continue;}
+            boolean taskInactive=inactive.contains(m.getString("id"));
+            boolean shadowed=m.optBoolean("superseded")||(!key.isEmpty()&&current.containsKey(key)&&current.get(key)!=m);
+            boolean hidden=taskInactive||shadowed;
+            if(q==null){
+                MemoryRetention policy=retention.get(m.getString("id"));
+                JSONObject item=new JSONObject(m.toString()).put("task_retention",policy==null?"durable":policy.retention);
+                if(shadowed)item.put("shadowed",true);
+                if(taskInactive)item.put("task_inactive",true);
+                found.put(item);
+                continue;
+            }
             if(hidden)continue;
             String until=m.optString("valid_until");
             if((!allSelf&&!m.optBoolean("share"))||(allSelf&&!ReferenceStore.safeAI(m.optString("topic"),m.optString("text")))||(!until.isEmpty()&&LocalDate.parse(until).isBefore(LocalDate.now())))continue;
@@ -355,8 +407,34 @@ final class Engine {
         }
         Set<JSONObject> selected=new LinkedHashSet<>();
         for(String kind:priority)if(best.containsKey(kind))selected.add(best.get(kind));
+        if(!byMethod&&!matches.isEmpty()){
+            JSONObject anchor=matches.firstEntry().getValue().get(0);
+            String anchorTopic=anchor.getString("topic");
+            selected.add(anchor);
+            List<JSONObject> prefs=new ArrayList<>();
+            for(JSONObject r:allowed){
+                if(!"preference".equals(r.optString("kind"))||
+                   !"self".equals(r.optString("subject","self"))||
+                   (!anchorTopic.equals(r.optString("topic"))&&!r.optString("fact_key").startsWith("preference.global."))||
+                   r.getString("id").equals(anchor.getString("id")))continue;
+                prefs.add(r);
+            }
+            prefs.sort((a,b)->{
+                int same=Boolean.compare(anchorTopic.equals(b.optString("topic")),anchorTopic.equals(a.optString("topic")));
+                return same!=0?same:b.optString("occurred_on").compareTo(a.optString("occurred_on"));
+            });
+            for(int i=0;i<Math.min(2,prefs.size());i++){
+                JSONObject r=prefs.get(i);
+                selected.add(obj("id",r.get("id"),"topic",r.get("topic"),"text",r.get("text"),
+                    "kind","preference","occurred_on",r.get("occurred_on"),
+                    "fact_key",r.optString("fact_key"),"valid_until",r.optString("valid_until"),
+                    "reason",anchorTopic.equals(r.optString("topic"))?"同主题偏好":"明确标记的通用偏好"));
+            }
+        }
         for(List<JSONObject> list:matches.values())selected.addAll(list);
+        Set<String> emitted=new HashSet<>();
         for(JSONObject m:selected){
+            if(!emitted.add(m.getString("id")))continue;
             practice(m,allowed);
             found.put(m);
             if(found.length()==6)return found;
@@ -367,13 +445,68 @@ final class Engine {
     private String stamp(){
         return revision;
     }
+    private Set<String> inactiveTaskMemories()throws Exception{
+        Set<String> inactive=new HashSet<>();
+        for(MemoryRetention row:retention.values())if(row.taskOnly())inactive.add(row.id);
+        if(!inactive.isEmpty()&&tasks!=null)inactive.removeAll(tasks.activeLinkedMemoryIds());
+        return inactive;
+    }
+    private String retentionStamp()throws Exception{
+        return stamp()+"/"+tasks.run("cloudTaskstamp",obj()).getString("stamp");
+    }
+    private synchronized JSONObject cloudRetention()throws Exception{
+        synchronized(tasks){
+            List<String> ids=new ArrayList<>(inactiveTaskMemories());
+            Collections.sort(ids);
+            JSONArray inactive=new JSONArray();
+            for(String id:ids)inactive.put(id);
+            return obj("stamp",retentionStamp(),"rows",MemoryRetention.json(retention),"inactive",inactive);
+        }
+    }
+    private synchronized JSONObject cloudRetentionCommit(JSONObject input)throws Exception{
+        // Keep the same Engine -> TaskStore ordering as native link and recall operations.
+        synchronized(tasks){
+            if(!retentionStamp().equals(input.opt("stamp")))return obj("ok",false);
+            SortedMap<String,MemoryRetention> next=MemoryRetention.parse(input.optJSONArray("rows"));
+            if(!next.keySet().containsAll(retention.keySet()))throw new IOException("不能省略已有保留策略");
+            commit(rows,next);
+            return obj("ok",true);
+        }
+    }
+    private synchronized JSONObject taskRetention(JSONObject input)throws Exception{
+        Object memoryId=input.opt("memory_id"),version=input.opt("memory_version"),mode=input.opt("retention");
+        if(input.length()!=3||!MemoryRetention.validId(memoryId)||!(version instanceof Integer)||!MemoryRetention.validMode(mode))
+            throw new IOException("请提供记忆编号、版本和保留方式");
+        String id=(String)memoryId;
+        synchronized(tasks){
+            JSONObject memory=null;
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.getJSONObject(i);
+                if(id.equals(row.getString("id"))){memory=row;break;}
+            }
+            if(memory==null||memory.optBoolean("deleted")||!"self".equals(memory.optString("subject"))||
+               memory.getInt("version")!=(Integer)version)
+                throw new IOException("记忆已变更，请重新核对");
+            MemoryRetention policy=new MemoryRetention(id,(String)mode,rnd());
+            if(policy.taskOnly()&&!tasks.activeLinkedMemoryIds().contains(id))
+                throw new IOException("请先关联至少一个未结束的任务");
+            SortedMap<String,MemoryRetention> next=new TreeMap<>(retention);
+            next.put(id,policy);
+            commit(rows,next);
+            return obj("ok",true);
+        }
+    }
     private synchronized JSONObject cloudRead()throws Exception{
         JSONArray out=new JSONArray();
+        Set<String> inactive=inactiveTaskMemories();
         for(int i=rows.length()-1;i>=0;i--){
             JSONObject m=rows.getJSONObject(i), clean=obj("id",m.getString("id"));
             if(m.optBoolean("deleted"))clean.put("deleted",true);
-            else for(String k:new String[]{"text","topic","kind","method","occurred_on","valid_until","fact_key","superseded"})
-                if(m.has(k))clean.put(k,m.get(k));
+            else{
+                for(String k:new String[]{"text","topic","kind","subject","method","occurred_on","valid_until","fact_key","superseded"})
+                    if(m.has(k))clean.put(k,m.get(k));
+                if(inactive.contains(m.getString("id")))clean.put("task_inactive",true);
+            }
             if(m.optBoolean("restoring"))clean.put("restoring",true);
             out.put(clean);
         }
@@ -387,13 +520,20 @@ final class Engine {
         }
         JSONArray changes=input.getJSONArray("changes"), next=new JSONArray();
         boolean pending=false;
+        SortedMap<String,MemoryRetention> policies=retention;
         for(JSONObject row:original.values())if(row.optBoolean("restoring"))pending=true;
         for(int i=0;i<changes.length();i++){
             JSONObject m=changes.getJSONObject(i);
             if(!m.has("recoveredFrom"))continue;
-            JSONObject old=original.remove(m.getString("recoveredFrom"));
+            String from=m.getString("recoveredFrom"), id=m.getString("id");
+            JSONObject old=original.remove(from);
             if(old==null||!old.optBoolean("restoring")||old.optBoolean("deleted")
-               ||original.put(m.getString("id"),old)!=null)throw new IOException("恢复状态已变更");
+               ||original.put(id,old)!=null)throw new IOException("恢复状态已变更");
+            MemoryRetention policy=retention.get(from);
+            if(policy!=null&&!policies.containsKey(id)&&!m.optBoolean("deleted")){
+                if(policies==retention)policies=new TreeMap<>(retention);
+                policies.put(id,new MemoryRetention(id,policy.retention,policy.changeId));
+            }
         }
         Set<String> seen=new HashSet<>();
         for(int i=changes.length()-1;i>=0;i--){
@@ -426,7 +566,7 @@ final class Engine {
             }
             next.put(row);
         }
-        if(changes.length()>0||pending)commit(next);
+        if(changes.length()>0||pending)commit(next,policies);
         return obj("ok",true);
     }
     synchronized JSONObject commitAssociations(JSONObject input)throws Exception{
@@ -451,8 +591,11 @@ final class Engine {
     JSONObject run(String action,JSONObject in)throws Exception{
         switch(action){
             case "taskAttach":return attachMemory(in,false,false);
+            case "taskRetention":return taskRetention(in);
             case "cloudStamp":synchronized(this){return obj("stamp",stamp());}
             case "cloudRead":return cloudRead();
+            case "cloudRetention":return cloudRetention();
+            case "cloudRetentionCommit":return cloudRetentionCommit(in);
             case "cloudCommit":return cloudCommit(in);
             case "list": return obj("memories",local(null,"general",false));
             case "save": return change(in,false,false);
@@ -703,7 +846,7 @@ final class Engine {
         case "task_milestones":
             properties.put("task_id",string.apply("task_id")).put("offset",obj("type","integer","minimum",0));
             if(name.equals("task_milestones"))required.put("task_id");
-            description="打开真实长任务或查询里程碑；省略 task_id 列出任务。返回 stamp 用于有冲突保护的编辑；next_offset 非空可继续分页。";
+            description="打开真实长任务或查询里程碑；省略 task_id 列出任务。返回 stamp 用于有冲突保护的编辑；next_offset 非空可继续分页。任务结束不代表目标已达成。";
             break;
         case "task_files":
             properties.put("task_id",string.apply("task_id")).put("query",string.apply("query"))
@@ -728,7 +871,7 @@ final class Engine {
             for(String field:new String[]{"task_id","expected_stamp","title","goal","target_on"})properties.put(field,string.apply(field));
             properties.put("status",obj("type","string","enum",new JSONArray(Arrays.asList("active","paused","done"))));
             required.put("task_id").put("expected_stamp");
-            description="更新任务名称、目标、日期或状态；先打开任务获取 stamp，冲突后重新读取。";
+            description="更新任务名称、目标、日期或状态；先打开任务获取 stamp，冲突后重新读取。仅用户明确要求结束时设置 done，结束不代表目标达成。";
             break;
         case "task_add_progress":
             for(String field:new String[]{"task_id","request_id","title","body","occurred_on","next_step"})properties.put(field,string.apply(field));

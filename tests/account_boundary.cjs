@@ -22,6 +22,7 @@ async function exercise(browser,mobile,channel,disable=false){
       session=data
       return {ok:true}
     }
+    if(op==='retention')return {rows:[],inactive:[],stamp:stamp}
     if(op==='stamp'||op==='taskstamp')return {stamp}
     if(op==='read')return {stamp,records:[{...record,text:record.text+stamp}]}
     if(op==='tasks')return {stamp,rows:disable&&!stamp?[]:[task],rev:0,base:null}
@@ -56,6 +57,7 @@ async function exercise(browser,mobile,channel,disable=false){
     if(!path.startsWith('rest/v1/rpc/')||req.headers().authorization!=='Bearer fake-a'){
       errors.push('unexpected RPC');return route.abort()
     }
+    if(path==='rest/v1/rpc/shiyi_policy_read')return send({enabled:false,blocked:[],rev:0})
     const [name,action]=path.split('/').pop().split(/_(?=put$|read$)/)
     rpc.push(name)
     if(action==='read'){
@@ -150,7 +152,7 @@ async function exercise(browser,mobile,channel,disable=false){
   console.log('PASS',mobile?'Android panel':'Windows panel',channel,'logout in flight, different user, re-login, wrong refresh identity')
 }
 ;(async()=>{
-  const browser=await chromium.launch({channel:'msedge',headless:true})
+  const browser=await chromium.launch(process.env.SHIYI_EDGE?{executablePath:process.env.SHIYI_EDGE,headless:true,args:['--no-sandbox']}:{channel:'msedge',headless:true})
   try{
     for(const phone of [false,true]){
       for(const channel of ['shiyi','shiyi_task'])await exercise(browser,phone,channel)

@@ -27,6 +27,7 @@ attempt 是一次具体实践或解题，包括失败、卡住、看了解答。
 progress 是项目整体的里程碑、阶段计划、范围或目标变更。具体困难优先归入 attempt。
 preference 仅限本人明确且跨场景稳定的喜好。必须使用普通 remember 工具，其他类别不得当偏好。"""
 CLASSIFY = """先按消息的用途分流，再单独判断作答阶段。只看原文，不补充事实。
+新记录优先使用普通记忆；明确属于当前任务时通过 run_id 关联。attempt、progress 为旧版兼容分类，不为同一经历重复写任务正文。
 skip 跳过当前的提问、一次性指令、他人喜好和拒绝记录的内容。
 material 带来源的规则、公告、教材内容、经验文章等，属于外部依据。
 attempt 本人动手做的具体一件事、遇到的困难或参考解答的过程，不要求完成。
@@ -705,7 +706,7 @@ def read_material(lib,client,run,entry,part,entry_version=None):
 
 def backlinks(db):
     """Owner UI only. Resolve both ends in the same SQLite snapshot."""
-    where,args=index.scope(OWNER,date.today().isoformat(),None,None)
+    where,args=index.scope(OWNER,date.today().isoformat(),None,None,include_task_history=True)
     rows=db.execute(f"""SELECT e.task_id,m.id FROM project_entries e
         JOIN projects p ON p.id=e.task_id AND p.user_id=e.user_id
         JOIN memories m ON m.id=e.ref_id AND m.user_id=e.user_id
@@ -717,10 +718,10 @@ def backlinks(db):
 
 
 def linked(db,client,ident,query=""):
-    where,args=index.scope(client,date.today().isoformat(),None,None)
+    where,args=index.scope(client,date.today().isoformat(),None,None,include_task_history=not query)
     args.update(task=ident)
     sql=f"""SELECT e.id AS link_id,e.version AS link_version,m.id,m.text,m.kind,m.topic,
-             m.occurred_on,m.method,m.version FROM project_entries e JOIN memories m ON m.id=e.ref_id AND m.user_id=e.user_id
+             m.occurred_on,m.method,m.version,EXISTS(SELECT 1 FROM memory_task_only rt WHERE rt.memory_id=m.id AND rt.inactive=1) AS task_inactive FROM project_entries e JOIN memories m ON m.id=e.ref_id AND m.user_id=e.user_id
              WHERE e.task_id=:task AND e.kind='link' AND {where}"""
     if query:
         keys=sorted(index.terms(query))[:64]
@@ -748,6 +749,8 @@ def context(db,client,header,query,facets=None,explain=False):
     today=date.today().isoformat()
     result=dict(task=header,progress=None,attempts=[],materials=[],history=[],
                 linked=linked(db,client,ident,query))
+    # Closure is a lifecycle decision. A cancelled task may still have open stages.
+    result["lifecycle"]={"ended":header["status"]=="done","goal_achievement":"unverified"}
     result["milestones"]=[dict(r) for r in db.execute(f"""SELECT id,title,milestone_state,due_on
         FROM project_entries WHERE {MILESTONE_ACTUAL} AND milestone_state!='done'
         ORDER BY milestone_state='active' DESC,due_on='',due_on,updated_at DESC,id LIMIT 2""",
@@ -871,7 +874,9 @@ def save_entry(db,client,header,data,old=None):
     if old and "link" in (old["kind"],values["kind"]):
         raise Problem(400,"请单独添加或解除关联")
     if values["kind"]=="link":
-        where,args=index.scope(client,date.today().isoformat(),None,None)
+        # The owner may explicitly reattach an expired task-only memory to a
+        # new task. AI cannot use this path to read or revive inactive records.
+        where,args=index.scope(client,date.today().isoformat(),None,None,include_task_history=True)
         args["ref"]=values["ref_id"]
         if client["role"]!="owner":
             _task_writer(db,client)

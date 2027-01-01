@@ -15,7 +15,8 @@ async function run(browser,mobile){
  let session={},stamp=1,vault={rev:0},grants=[],selectedText='APPROVED-FIXTURE',calls=[],errors=[]
  const bridge=(op,data)=>{
   if(op==='session'){if(!data)return session;if(session.generation!==data.previous)throw Error('generation');session=data;return {ok:true}}
-  if(op==='stamp')return {stamp}
+  if(op==='retention')return {rows:[],inactive:[],stamp:stamp}
+    if(op==='stamp')return {stamp}
   if(op==='read')return {stamp,records:[
     {id,topic:'APPROVED-TOPIC',kind:'experience',text:selectedText,occurred_on:'2026-01-01'},
     {id:other,topic:'PRIVATE-TOPIC',kind:'experience',text:'PRIVATE-FIXTURE',occurred_on:'2026-01-01'}]}
@@ -32,7 +33,8 @@ async function run(browser,mobile){
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers})
   const body=req.postDataJSON(),path=url.slice(backend.length)
   if(path.startsWith('auth/v1/token?'))return send({user:{id:'a',email:'fixture@example.invalid'},access_token:'fake-a',refresh_token:'fake-r',expires_in:3600})
-  if(path==='rest/v1/rpc/shiyi_read')return send({...vault,site_projection_ready:true})
+  if(path==='rest/v1/rpc/shiyi_policy_read')return send({enabled:false,blocked:[],rev:0})
+    if(path==='rest/v1/rpc/shiyi_read')return send({...vault,site_projection_ready:true})
   if(path==='rest/v1/rpc/shiyi_put'){vault={rev:body.expected+1,payload:body.payload};return send({ok:true,rev:vault.rev})}
   if(path==='rest/v1/rpc/shiyi_site_grants')return send({grants})
   if(path==='rest/v1/rpc/shiyi_site_pair_create'){

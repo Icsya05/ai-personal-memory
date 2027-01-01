@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import backup, index, topics, task_cloud
+from . import backup, index, topics, task_cloud, retention_exchange
 from .store import Problem, now
 
 
@@ -10,6 +10,7 @@ def read(db):
     stamp = db.execute("SELECT n FROM vault_revision WHERE id=1").fetchone()[0]
     pending = {r[0] for r in db.execute("SELECT id FROM restore_pending")}
     records = []
+    inactive={r[0] for r in db.execute("SELECT memory_id FROM memory_task_only WHERE inactive=1")}
     for row in db.execute("""SELECT id,deleted,subject,topic,text,method,kind,fact_key,occurred_on,
                             valid_until,superseded_by FROM memories WHERE user_id='local' ORDER BY rowid"""):
         if row["deleted"] or row["subject"] != "self":
@@ -18,6 +19,7 @@ def read(db):
         else:
             item = dict(row)
             item["superseded"] = bool(item.pop("superseded_by"))
+            if item["id"] in inactive: item["task_inactive"]=True
             records.append(item)
         if row["id"] in pending:
             records[-1]["restoring"] = True
@@ -38,6 +40,14 @@ def commit_changes(lib, db, changes):
         for table in ("notion_documents","memory_terms","memory_readers","memory_vectors","memory_method_vectors"):
             db.execute(f"UPDATE {table} SET memory_id=? WHERE memory_id=?", (new,old))
         db.execute("UPDATE memories SET superseded_by=? WHERE superseded_by=?", (new,old))
+        # A recovered copy is not the old task link. Preserve a temporary
+        # policy on the new ID, initially inactive until explicitly linked.
+        policy=db.execute("SELECT retention FROM memory_retention_register WHERE id=?",(old,)).fetchone()
+        if policy and policy[0]=="task_only":
+            from .retention_exchange import write_local
+            write_local(db,new,"task_only")
+            db.execute("DELETE FROM memory_task_only WHERE memory_id=?",(old,))
+            db.execute("INSERT OR REPLACE INTO memory_task_only VALUES (?,1)",(new,))
     for change in changes:
         apply(lib, db, change)
     db.execute("DELETE FROM restore_pending")
@@ -106,6 +116,19 @@ def dispatch(lib, verb, path, body):
                     raise Problem(409, "账号状态已变更，请刷新页面")
                 backup.write_file(lib.vault.home / "cloud.bin", backup.protect(backup.dump(body)))
             return {"ok":True}
+        if (verb,path) in (("GET","/cloud/retention"),("POST","/cloud/retentioncommit")):
+            active=session(lib)
+            if not active.get("key") or (verb=="POST" and (
+                    not active.get("taskEnabled") or active.get("generation")!=body.get("generation"))):
+                raise Problem(409,"请先登录并开启长任务同步")
+            with lib.connection(write=verb=="POST") as db:
+                if verb=="GET":
+                    db.execute("BEGIN")
+                    state=retention_exchange.read(db)
+                    state["inactive"]=[r[0] for r in db.execute(
+                        "SELECT memory_id FROM memory_task_only WHERE inactive=1 ORDER BY memory_id")]
+                    return state
+                return {"ok":retention_exchange.commit(db,body)}
         if (verb,path) in (("GET","/cloud/tasks"),("POST","/cloud/taskcommit"),
                            ("GET","/cloud/tasklinks"),("POST","/cloud/tasklinkcommit")):
             active=session(lib)

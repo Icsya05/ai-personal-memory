@@ -227,6 +227,21 @@ final class TaskStore {
             if(!headers.contains(task)||!pairs.add(task+"/"+row.getString("ref_id")))throw new IOException("重复或失效的关联");
         }
     }
+    synchronized Set<String> activeLinkedMemoryIds()throws Exception{
+        JSONArray rows=read().getJSONArray("rows");
+        Set<String> open=new HashSet<>(),linked=new HashSet<>();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(!row.has("task_id")&&row.has("status")&&!"done".equals(row.getString("status")))
+                open.add(row.getString("id"));
+        }
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if("link".equals(row.optString("kind"))&&open.contains(row.optString("task_id")))
+                linked.add(row.getString("ref_id"));
+        }
+        return linked;
+    }
     synchronized Set<String> linkedIds(String task)throws Exception{
         JSONArray rows=read().getJSONArray("rows");
         aiHeader(rows,task);
@@ -546,7 +561,13 @@ final class TaskStore {
             for(int i=offset;i<end;i++)page.put(selected.get(i));
             JSONObject out=Engine.obj("stamp",stamp,"next_offset",end<selected.size()?end:JSONObject.NULL);
             if(header==null)out.put("tasks",page);
-            else out.put("task",aiView(header,true)).put("entries",page);
+            else {
+                out.put("task",aiView(header,true)).put("entries",page);
+                // Ending or cancelling a task is not evidence that its goal was met.
+                if(op.equals("task_open")&&Arrays.asList("active","paused","done").contains(header.optString("status")))
+                    out.put("lifecycle",Engine.obj("ended","done".equals(header.optString("status")),
+                        "goal_achievement","unverified"));
+            }
             return out;
         }
         if(op.equals("task_create")){
